@@ -491,4 +491,6 @@ COMMIT;`,
 	// only under the opt-in rerun_resume. NULL means no digest, so a rerun can
 	// never carry that Test.
 	`ALTER TABLE step_results ADD COLUMN evidence_digest TEXT`,
+	`ALTER TABLE step_results ADD COLUMN validation_base_branch TEXT`,
+	`ALTER TABLE step_results ADD COLUMN validation_base_tip TEXT`,
 }

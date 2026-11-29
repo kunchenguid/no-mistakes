@@ -13,6 +13,7 @@ import (
 	"github.com/kunchenguid/no-mistakes/internal/ipc"
 	"github.com/kunchenguid/no-mistakes/internal/paths"
 	"github.com/kunchenguid/no-mistakes/internal/pipeline"
+	"github.com/kunchenguid/no-mistakes/internal/pipeline/steps"
 	"github.com/kunchenguid/no-mistakes/internal/types"
 )
 
@@ -32,6 +33,15 @@ func (s *resumeStep) Name() types.StepName { return s.name }
 
 func (s *resumeStep) Execute(sctx *pipeline.StepContext) (*pipeline.StepOutcome, error) {
 	s.runs.Add(1)
+	if sctx.Config.RerunResume && s.name.Order() >= types.StepReview.Order() {
+		branch, tip, err := steps.ResolveValidationBase(sctx.Ctx, sctx)
+		if err != nil {
+			return nil, err
+		}
+		if err := sctx.DB.SetStepValidationBase(sctx.StepResultID, branch, tip); err != nil {
+			return nil, err
+		}
+	}
 	s.mu.Lock()
 	fail, park, block := s.fail, s.park, s.block
 	s.fail, s.park, s.block = false, false, nil
@@ -311,6 +321,53 @@ func TestRerunValidatesFromTheStartWhenTheFenceBreaks(t *testing.T) {
 			f.assertFullValidation(t, f.rerun(t), before)
 		})
 	}
+}
+
+func TestRerunValidatesAgainWhenReleaseMovesButMainDoesNot(t *testing.T) {
+	for _, moved := range []bool{false, true} {
+		t.Run(map[bool]string{false: "unchanged", true: "moved"}[moved], func(t *testing.T) {
+			f := newResumeFixture(t, rerunResumeOn)
+			gitCmd(t, f.repo.WorkingPath, "branch", "release", f.main)
+			gitCmd(t, f.repo.WorkingPath, "push", "gate", "release")
+			f.steps[types.StepLint].arm(true, nil)
+			var result ipc.PushReceivedResult
+			if err := f.client.Call(ipc.MethodPushReceived, &ipc.PushReceivedParams{Gate: f.p.RepoDir(f.repo.ID), Ref: "refs/heads/feature", Old: f.main, New: f.head, PRBaseBranch: "release"}, &result); err != nil {
+				t.Fatal(err)
+			}
+			source := waitForRunTerminalState(t, f.d, result.RunID)
+			if source.Status != types.RunFailed || source.PRBaseBranch == nil || *source.PRBaseBranch != "release" {
+				t.Fatalf("source = %+v, want a release-targeted failure", source)
+			}
+			before := f.counts()
+			if moved {
+				gitCmd(t, f.repo.WorkingPath, "checkout", "release")
+				f.commit(t, "release-only.txt")
+			}
+			if got := gitOutput(t, f.p.RepoDir(f.repo.ID), "rev-parse", "refs/heads/main"); got != f.main {
+				t.Fatal("main moved")
+			}
+			if moved {
+				f.assertFullValidation(t, f.rerun(t), before)
+			} else {
+				f.assertResumed(t, source, f.rerun(t), types.StepLint, before)
+			}
+		})
+	}
+}
+
+func TestRerunFallsBackWhenCarriedConversationWasRemoved(t *testing.T) {
+	f := newResumeFixture(t, rerunResumeOn)
+	source := f.failAt(t, types.StepTest)
+	rows, err := f.d.GetStepsByRun(source.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	findings := reviewQuestionFindings
+	if _, err := f.d.InsertReviewStepRound(rows[1].ID, 2, "initial", &findings, nil, source.HeadSHA, 1); err != nil {
+		t.Fatal(err)
+	}
+	before := f.counts()
+	f.assertFullValidation(t, f.rerun(t), before)
 }
 
 func TestRerunWithoutRerunResumeValidatesFromTheStart(t *testing.T) {

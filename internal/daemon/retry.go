@@ -508,6 +508,26 @@ func (m *RunManager) proveConfigurationMatches(ctx context.Context, source *db.R
 		return err
 	}
 	if checkpoint.Resume {
+		repo, err := m.db.GetRepo(source.RepoID)
+		if err != nil || repo == nil {
+			return fmt.Errorf("read validation base repository: %v", err)
+		}
+		branch, tip, err := steps.ResolveValidationBase(ctx, &pipeline.StepContext{Ctx: ctx, Run: source, Repo: repo, Config: cfg, WorkDir: m.paths.RepoDir(repo.ID)})
+		if err != nil {
+			return fmt.Errorf("resolve live validation base: %w", err)
+		}
+		for _, row := range checkpoint.Steps[:checkpoint.Index+1] {
+			if row.StepName != types.StepReview && (row == checkpoint.Failed() || row.StepName.Order() < types.StepReview.Order()) {
+				continue
+			}
+			origin, err := m.db.GetStepResult(row.RoundsStepID())
+			if err != nil {
+				return err
+			}
+			if origin == nil || origin.ValidationBaseBranch == nil || origin.ValidationBaseTip == nil || *origin.ValidationBaseBranch != branch || *origin.ValidationBaseTip != tip {
+				return fmt.Errorf("step %s has no matching live validation base", row.StepName)
+			}
+		}
 		if err := m.proveResumeReview(globalCfg, currentRepoCfg, cfg.TrustedConfigSHA, checkpoint); err != nil {
 			return err
 		}

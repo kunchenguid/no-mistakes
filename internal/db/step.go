@@ -55,7 +55,9 @@ type StepResult struct {
 	// EvidenceDigest is the digest of the run's evidence files recorded when
 	// this Test step completed under rerun_resume; nil means none was recorded.
 	// A carried row has none of its own: read the RoundsStepID row's.
-	EvidenceDigest *string
+	EvidenceDigest       *string
+	ValidationBaseBranch *string
+	ValidationBaseTip    *string
 }
 
 // StepFailureCauseAgentInvocation records a step that failed because an
@@ -63,7 +65,7 @@ type StepResult struct {
 // agent-process failure - rather than because of what the step judged.
 const StepFailureCauseAgentInvocation = "agent_invocation"
 
-const stepResultColumns = `id, run_id, step_name, step_order, status, exit_code, duration_ms, log_path, findings_json, error, started_at, completed_at, last_activity_at, last_activity, agent_pid, auto_fix_limit, round_started_at, override_reason, skip_reason, approval_reason, failure_cause, carried_from, review_max_fix_rounds, response_origin, evidence_digest`
+const stepResultColumns = `id, run_id, step_name, step_order, status, exit_code, duration_ms, log_path, findings_json, error, started_at, completed_at, last_activity_at, last_activity, agent_pid, auto_fix_limit, round_started_at, override_reason, skip_reason, approval_reason, failure_cause, carried_from, review_max_fix_rounds, response_origin, evidence_digest, validation_base_branch, validation_base_tip`
 
 // readableStepResultColumns tolerates databases that predate the optional
 // columns. The ci_fix_attempts column is no longer read: the CI step's fix
@@ -75,7 +77,7 @@ func (d *DB) readableStepResultColumns() (string, error) {
 }
 
 func stepScanTargets(s *StepResult) []any {
-	return []any{&s.ID, &s.RunID, &s.StepName, &s.StepOrder, &s.Status, &s.ExitCode, &s.DurationMS, &s.LogPath, &s.FindingsJSON, &s.Error, &s.StartedAt, &s.CompletedAt, &s.LastActivityAt, &s.LastActivity, &s.AgentPID, &s.AutoFixLimit, &s.RoundStartedAt, &s.OverrideReason, &s.SkipReason, &s.ApprovalReason, &s.FailureCause, &s.CarriedFrom, &s.ReviewMaxFixRounds, &s.ResponseOrigin, &s.EvidenceDigest}
+	return []any{&s.ID, &s.RunID, &s.StepName, &s.StepOrder, &s.Status, &s.ExitCode, &s.DurationMS, &s.LogPath, &s.FindingsJSON, &s.Error, &s.StartedAt, &s.CompletedAt, &s.LastActivityAt, &s.LastActivity, &s.AgentPID, &s.AutoFixLimit, &s.RoundStartedAt, &s.OverrideReason, &s.SkipReason, &s.ApprovalReason, &s.FailureCause, &s.CarriedFrom, &s.ReviewMaxFixRounds, &s.ResponseOrigin, &s.EvidenceDigest, &s.ValidationBaseBranch, &s.ValidationBaseTip}
 }
 
 func scanStepResult(row interface{ Scan(...any) error }, s *StepResult) error {
@@ -210,7 +212,7 @@ func (d *DB) ResetStepsFrom(runID string, stepOrder int) error {
 			findings_json = NULL, error = NULL, started_at = NULL,
 			round_started_at = NULL, completed_at = NULL, last_activity_at = NULL, last_activity = NULL,
 			agent_pid = NULL, auto_fix_limit = NULL, override_reason = NULL, approval_reason = NULL, response_origin = 'unknown',
-			failure_cause = NULL, carried_from = NULL, evidence_digest = NULL
+			failure_cause = NULL, carried_from = NULL, evidence_digest = NULL, validation_base_branch = NULL, validation_base_tip = NULL
 		WHERE run_id = ? AND step_order >= ? AND status != ?`, types.StepStatusPending, runID, stepOrder, types.StepStatusSkipped)
 	if err != nil {
 		return fmt.Errorf("reset steps for revalidation: %w", err)
@@ -523,6 +525,17 @@ func (d *DB) FailStepWithCause(id string, errMsg string, durationMS int64, cause
 	)
 	if err != nil {
 		return fmt.Errorf("fail step: %w", err)
+	}
+	return nil
+}
+
+func (d *DB) SetStepValidationBase(id, branch, tip string) error {
+	result, err := d.sql.Exec(`UPDATE step_results SET validation_base_branch = ?, validation_base_tip = ? WHERE id = ? AND (validation_base_branch IS NULL OR (validation_base_branch = ? AND validation_base_tip = ?))`, branch, tip, id, branch, tip)
+	if err != nil {
+		return err
+	}
+	if n, err := result.RowsAffected(); err != nil || n != 1 {
+		return fmt.Errorf("validation base changed or step is unavailable")
 	}
 	return nil
 }

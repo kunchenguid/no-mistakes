@@ -60,6 +60,15 @@ func resolveBranchBaseSHA(ctx context.Context, sctx *pipeline.StepContext, fallb
 			return "", fmt.Errorf("fetch default branch %q to resolve branch base: %w", defaultBranch, err)
 		}
 	}
+	if sctx.Config != nil && sctx.Config.RerunResume && sctx.DB != nil && sctx.StepResultID != "" {
+		tip, err := git.Run(ctx, sctx.WorkDir, "rev-parse", "--verify", runIntegrationRef(sctx, defaultBranch)+"^{commit}")
+		if err != nil {
+			return "", err
+		}
+		if err := sctx.DB.SetStepValidationBase(sctx.StepResultID, defaultBranch, tip); err != nil {
+			return "", err
+		}
+	}
 	baseSHA, err := mergeBaseWithRunBranch(ctx, sctx, defaultBranch)
 	if err != nil {
 		return "", err
@@ -71,6 +80,15 @@ func resolveBranchBaseSHA(ctx context.Context, sctx *pipeline.StepContext, fallb
 		return "", err
 	}
 	return baseSHA, nil
+}
+
+func ResolveValidationBase(ctx context.Context, sctx *pipeline.StepContext) (string, string, error) {
+	branch := effectivePRBaseBranch(sctx)
+	if err := fetchRunUpstreamBranch(ctx, sctx, branch); err != nil {
+		return "", "", err
+	}
+	tip, err := git.Run(ctx, sctx.WorkDir, "rev-parse", "--verify", runIntegrationRef(sctx, branch)+"^{commit}")
+	return branch, tip, err
 }
 
 // mergeBaseWithRunBranch uses the ref fetched for this run. A selected branch

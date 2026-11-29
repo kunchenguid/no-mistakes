@@ -10,9 +10,51 @@ import (
 	"github.com/kunchenguid/no-mistakes/internal/agent"
 	"github.com/kunchenguid/no-mistakes/internal/config"
 	"github.com/kunchenguid/no-mistakes/internal/db"
+	"github.com/kunchenguid/no-mistakes/internal/integration"
 	"github.com/kunchenguid/no-mistakes/internal/pipeline"
 	"github.com/kunchenguid/no-mistakes/internal/scm"
+	"github.com/kunchenguid/no-mistakes/internal/types"
 )
+
+func TestResumeBaseRecordsEffectiveBranchAndTip(t *testing.T) {
+	for _, selected := range []bool{false, true} {
+		name := "origin"
+		if selected {
+			name = "integration"
+		}
+		t.Run(name, func(t *testing.T) {
+			dir, base, head := setupGitRepo(t)
+			sctx := newTestContextWithDBRecords(t, nil, dir, base, head, config.Commands{})
+			sctx.Config.RerunResume = true
+			branch := "release"
+			sctx.Run.PRBaseBranch = &branch
+			ensureLocalBranch(t, dir, branch, base)
+			if selected {
+				sctx.Run.Integration = &integration.Destination{Remote: "origin", URL: dir, TransportURL: dir, DefaultBranch: "main", Key: "0123456789abcdef"}
+			}
+			row, err := sctx.DB.InsertStepResult(sctx.Run.ID, types.StepReview)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sctx.StepResultID = row.ID
+			if got, err := resolveBranchBaseSHA(sctx.Ctx, sctx, sctx.Run.BaseSHA, effectivePRBaseBranch(sctx)); err != nil || got != base {
+				t.Fatalf("initial base = %q, %v; want %s", got, err, base)
+			}
+			row, err = sctx.DB.GetStepResult(row.ID)
+			if err != nil || row.ValidationBaseBranch == nil || *row.ValidationBaseBranch != branch || row.ValidationBaseTip == nil || *row.ValidationBaseTip != base {
+				t.Fatalf("recorded base = %+v, %v; want release at %s", row, err, base)
+			}
+			gitCmd(t, dir, "update-ref", "refs/heads/release", head)
+			if _, err := resolveBranchBaseSHA(sctx.Ctx, sctx, sctx.Run.BaseSHA, branch); err == nil {
+				t.Fatal("same validation step accepted a moved effective base")
+			}
+			gotBranch, tip, err := ResolveValidationBase(context.Background(), sctx)
+			if err != nil || gotBranch != branch || tip != head {
+				t.Fatalf("live base = %q %q, %v; want release at %s", gotBranch, tip, err, head)
+			}
+		})
+	}
+}
 
 func TestEffectivePRBaseBranch_PerRunOverrideWinsOverRepoConfig(t *testing.T) {
 	t.Parallel()

@@ -3,11 +3,14 @@ package pipeline
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/kunchenguid/no-mistakes/internal/config"
+	"github.com/kunchenguid/no-mistakes/internal/ipc"
 	"github.com/kunchenguid/no-mistakes/internal/types"
 )
 
@@ -61,6 +64,94 @@ func (s *evidenceReadingResumer) evidenceDirs() []string {
 // for a conversation with nothing to resume - so the recovered gate parks
 // forever with no error anywhere. The live loop sets EvidenceDir, so a test
 // driving Execute passes on the broken code and proves nothing.
+func TestExecutor_RecoveredTestCompletionRecordsEvidence(t *testing.T) {
+	for _, mode := range []string{"approval", "reconciliation", "fix", "remainder"} {
+		t.Run(mode, func(t *testing.T) {
+			database, p, run, repo := setupTest(t)
+			workDir := t.TempDir()
+			initGitRepo(t, workDir)
+			if err := database.UpdateRunStatus(run.ID, types.RunRunning); err != nil {
+				t.Fatal(err)
+			}
+			gateName := types.StepTest
+			if mode == "remainder" {
+				gateName = types.StepReview
+			}
+			row, err := database.InsertStepResult(run.ID, gateName)
+			if err != nil {
+				t.Fatal(err)
+			}
+			findings := `{"findings":[{"id":"decision","severity":"warning","description":"needs a decision","action":"auto-fix"}]}`
+			if err := database.StartStep(row.ID); err != nil {
+				t.Fatal(err)
+			}
+			if err := database.SetStepFindings(row.ID, findings); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := database.InsertReviewStepRound(row.ID, 1, "initial", &findings, nil, run.HeadSHA, 1); err != nil {
+				t.Fatal(err)
+			}
+			if err := database.UpdateStepStatusWithDuration(row.ID, types.StepStatusAwaitingApproval, 1); err != nil {
+				t.Fatal(err)
+			}
+			if err := database.SetRunAwaitingAgent(run.ID); err != nil {
+				t.Fatal(err)
+			}
+			run, err = database.GetRun(run.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			evidence := p.RunEvidenceDir("", run.ID)
+			if err := os.MkdirAll(evidence, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(evidence, "result.txt"), []byte("live test evidence"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			var steps []Step
+			if mode == "reconciliation" {
+				step := &reconcilingApprovalStep{name: gateName}
+				step.resolved.Store(true)
+				steps = []Step{step}
+			} else {
+				steps = []Step{newPassStep(gateName)}
+			}
+			if mode == "remainder" {
+				if _, err := database.InsertStepResult(run.ID, types.StepTest); err != nil {
+					t.Fatal(err)
+				}
+				steps = append(steps, newPassStep(types.StepTest))
+			}
+			var exec *Executor
+			exec = NewExecutor(database, p, &config.Config{RerunResume: true}, nil, steps, func(event ipc.Event) {
+				if event.Status != nil && *event.Status == string(types.StepStatusAwaitingApproval) {
+					action := types.ActionApprove
+					var ids []string
+					if mode == "fix" {
+						action, ids = types.ActionFix, []string{"decision"}
+					}
+					if err := exec.Respond(gateName, action, ids); err != nil {
+						t.Errorf("respond: %v", err)
+					}
+				}
+			})
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			if err := exec.Resume(ctx, run, repo, workDir); err != nil {
+				t.Fatal(err)
+			}
+			rows, err := database.GetStepsByRun(run.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			test := rows[len(rows)-1]
+			if test.StepName != types.StepTest || test.Status != types.StepStatusCompleted || test.EvidenceDigest == nil || *test.EvidenceDigest == "" {
+				t.Fatalf("recovered Test lacks completed evidence: %+v", test)
+			}
+		})
+	}
+}
+
 func TestExecutor_RecoveredGateResumerReceivesTheRunsEvidenceDir(t *testing.T) {
 	database, p, run, repo := setupTest(t)
 	if err := database.UpdateRunStatus(run.ID, types.RunRunning); err != nil {

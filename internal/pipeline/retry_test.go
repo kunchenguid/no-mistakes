@@ -293,6 +293,46 @@ func TestExecutor_RetryCarriesTheStepsBeforeTheFailedOneAndRestartsIt(t *testing
 	}
 }
 
+func TestExecutor_ResumeFallsBackWhenTheCheckpointChanges(t *testing.T) {
+	database, p, run, repo := setupTest(t)
+	source := failedSourceRun(t, database, repo, []types.StepName{types.StepReview, types.StepTest}, types.StepTest)
+	shared := filepath.Join(p.EvidenceDir(), source.ID)
+	if err := os.MkdirAll(shared, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	artifact := filepath.Join(shared, "source.txt")
+	if err := os.WriteFile(artifact, []byte("source evidence"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.SetRunEvidenceDir(run.ID, shared); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.InsertRunRetry(db.RunRetry{RunID: run.ID, SourceRunID: source.ID, StepName: types.StepTest}); err != nil {
+		t.Fatal(err)
+	}
+	review, test, lint := newPassStep(types.StepReview), newPassStep(types.StepTest), newPassStep(types.StepLint)
+	exec := NewExecutor(database, p, &config.Config{RerunResume: true}, nil, []Step{review, test, lint}, nil)
+	exec.SetResumeSource(source.ID)
+	if err := exec.Execute(context.Background(), run, repo, t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []*mockStep{review, test, lint} {
+		if step.callCount() != 1 {
+			t.Fatalf("step %s ran %d times, want full validation", step.Name(), step.callCount())
+		}
+	}
+	if link, err := database.GetRunRetry(run.ID); err != nil || link != nil {
+		t.Fatalf("fallback retained retry link: %+v, %v", link, err)
+	}
+	got, err := database.GetRun(run.ID)
+	if err != nil || got.Status != types.RunCompleted || got.EvidencePath() != filepath.Join(p.EvidenceDir(), run.ID) {
+		t.Fatalf("fallback run = %+v, %v", got, err)
+	}
+	if data, err := os.ReadFile(artifact); err != nil || string(data) != "source evidence" {
+		t.Fatalf("source evidence changed: %q, %v", data, err)
+	}
+}
+
 func TestExecutor_RetryFailsClosedWhenTheSourceNoLongerMatchesThePipeline(t *testing.T) {
 	database, p, _, repo := setupTest(t)
 	source := failedSourceRun(t, database, repo, []types.StepName{types.StepRebase, types.StepReview, types.StepTest}, types.StepReview)

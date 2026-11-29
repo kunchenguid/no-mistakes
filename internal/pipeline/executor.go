@@ -565,10 +565,24 @@ func (e *Executor) Execute(ctx context.Context, run *db.Run, repo *db.Repo, work
 	if e.retrySource != "" {
 		checkpoint, err := e.planRetry(ctx, run)
 		if err != nil {
-			return e.failRun(run, repo, err, ctx)
+			if !e.resumeSource {
+				return e.failRun(run, repo, err, ctx)
+			}
+			slog.Info("resume checkpoint refused; validating from the start", "run_id", run.ID, "error", err)
+			dir := filepath.Join(filepath.Dir(e.runEvidenceDir(run.ID)), run.ID)
+			if clearErr := e.db.ClearRunResume(run.ID, dir); clearErr != nil {
+				return e.failRun(run, repo, clearErr, ctx)
+			}
+			run.EvidenceDir, run.ReviewApprovedHeadSHA = &dir, nil
+			if clearErr := os.RemoveAll(reviewqa.Dir(dir)); clearErr != nil {
+				return e.failRun(run, repo, clearErr, ctx)
+			}
+			ctx = agent.WithEvidenceRoot(ctx, dir)
+			e.retrySource, e.resumeSource = "", false
+		} else {
+			start, carried = checkpoint.Index, checkpoint.Steps
+			e.deliveryRetry = checkpoint.Delivery
 		}
-		start, carried = checkpoint.Index, checkpoint.Steps
-		e.deliveryRetry = checkpoint.Delivery
 	}
 
 	// Record every requested skip before any step can park. Recovery and
@@ -630,9 +644,6 @@ func (e *Executor) Execute(ctx context.Context, run *db.Run, repo *db.Repo, work
 		skipRemaining, restartFrom, err := e.executeStep(ctx, step, sr, run, repo, workDir, logDir, state)
 		if err != nil {
 			return e.failRun(run, repo, err, ctx)
-		}
-		if step.Name() == types.StepTest {
-			e.recordEvidenceDigest(ctx, run, sr)
 		}
 		if skipRemaining {
 			// Mark all subsequent steps as skipped
@@ -712,7 +723,7 @@ func (e *Executor) planRetry(ctx context.Context, run *db.Run) (*RetryCheckpoint
 // unchanged before it carries the step. A failure only logs: the step is left
 // without a digest, which a rerun never carries.
 func (e *Executor) recordEvidenceDigest(ctx context.Context, run *db.Run, sr *db.StepResult) {
-	if e.config == nil || !e.config.RerunResume {
+	if sr.StepName != types.StepTest || e.config == nil || !e.config.RerunResume {
 		return
 	}
 	row, err := e.db.GetStepResult(sr.ID)
@@ -882,7 +893,11 @@ func (e *Executor) Resume(ctx context.Context, run *db.Run, repo *db.Repo, workD
 			ClearUncertifiedPipelineRangeIfCertified(ctx, e.db, repo.ID, run.Branch, reviewedHead, workDir)
 			return nil
 		}
-		return e.db.CompleteStepWithStatus(gate.stepResult.ID, types.StepStatusCompleted, recoveredExitCode(gate.stepResult), duration, recoveredLogPath(gate.stepResult))
+		if err := e.db.CompleteStepWithStatus(gate.stepResult.ID, types.StepStatusCompleted, recoveredExitCode(gate.stepResult), duration, recoveredLogPath(gate.stepResult)); err != nil {
+			return err
+		}
+		e.recordEvidenceDigest(ctx, run, gate.stepResult)
+		return nil
 	}
 	completeReconciledGate := func() error {
 		if err := completeRecoveredGate(); err != nil {
@@ -1700,6 +1715,7 @@ rounds:
 				if dbErr := e.db.CompleteStep(sr.ID, 0, durationMS, logPath); dbErr != nil {
 					return false, "", dbErr
 				}
+				e.recordEvidenceDigest(ctx, run, sr)
 				e.emitStepEventWithFindingsAndError(ipc.EventStepCompleted, run, repo, stepName, string(types.StepStatusCompleted), "", "", &durationMS)
 				return false, "", ErrHandoff
 			}
@@ -2153,6 +2169,7 @@ done:
 	} else if err := e.db.CompleteStepWithStatus(sr.ID, status, finalExitCode, durationMS, logPath); err != nil {
 		return false, "", fmt.Errorf("complete step %s: %w", stepName, err)
 	}
+	e.recordEvidenceDigest(ctx, run, sr)
 	e.emitStepEventWithFindingsAndError(ipc.EventStepCompleted, run, repo, stepName, string(status), "", "", &durationMS)
 	if stepName == types.StepCI && !stepSkipped && ciReadyNoCIOnCompletion != nil {
 		ciReadinessChanged(true, *ciReadyNoCIOnCompletion)

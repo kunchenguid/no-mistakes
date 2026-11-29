@@ -2232,10 +2232,24 @@ func (m *RunManager) startRunWithIntentSourceLocked(ctx context.Context, repo *d
 	}
 	if retry != nil {
 		if err := retry.proveAtLaunch(ctx, m, globalCfg, cfg, effectiveRepoCfg, trustedSHA, run.ID); err != nil {
-			m.discardRefusedRetryRun(run.ID, cfg, retry)
-			trackStartFailure("retry_proof")
-			return "", err
+			if !retry.checkpoint.Resume {
+				m.discardRefusedRetryRun(run.ID, cfg, retry)
+				trackStartFailure("retry_proof")
+				return "", err
+			}
+			slog.Info("resume refused; validating from the start", "run_id", run.ID, "error", err)
+			dir := filepath.Join(filepath.Dir(run.EvidencePath()), run.ID)
+			if err := m.db.ClearRunResume(run.ID, dir); err != nil {
+				return "", err
+			}
+			run.EvidenceDir, run.ReviewApprovedHeadSHA = &dir, nil
+			if err := os.RemoveAll(reviewqa.Dir(dir)); err != nil {
+				return "", err
+			}
+			retry = nil
 		}
+	}
+	if retry != nil {
 		if err := retry.record(m.db, run); err != nil {
 			m.discardRefusedRetryRun(run.ID, cfg, retry)
 			trackStartFailure("record_retry")
