@@ -129,3 +129,57 @@ func TestRedactLeavesHeaderShapedProse(t *testing.T) {
 		t.Errorf("Redact(%q) = %q, want it unchanged", in, got)
 	}
 }
+
+// fakeSupabaseSecret is built at runtime for the same reason as fakeGitHubPAT.
+var fakeSupabaseSecret = "sb_" + "secret_" + "N7UND0UgjKTVK-Uodkm0Hg_xSvEMPvz"
+
+// TestRedactSecretKeyAssignments covers a Supabase secret key and values
+// assigned to names ending in _KEY, _SECRET, _TOKEN or _PASSWORD, in source,
+// JSON, YAML and dotenv form, through both entry points.
+func TestRedactSecretKeyAssignments(t *testing.T) {
+	tests := []struct {
+		name   string
+		in     string
+		secret string
+	}{
+		{"supabase secret key", "key " + fakeSupabaseSecret + " inline", fakeSupabaseSecret},
+		{"supabase key in a js object", "env: { SOME_SERVICE_ROLE_KEY: '" + fakeSupabaseSecret + "' }", fakeSupabaseSecret},
+		{"quoted _KEY in a js object", "env: { SOME_SERVICE_ROLE_KEY: 'opaque-role-1234567' }", "opaque-role-1234567"},
+		{"json _secret", `{"name_secret": "opaque-json-1234567"}`, "opaque-json-1234567"},
+		{"yaml _TOKEN", "DEPLOY_TOKEN: \"opaque-yaml-1234567\"", "opaque-yaml-1234567"},
+		{"quoted _PASSWORD assignment", `db_password = 'opaque-pass-1234567'`, "opaque-pass-1234567"},
+		{"dotenv _TOKEN", "NAME_TOKEN=opaque-env-12345678", "opaque-env-12345678"},
+		{"shell export _KEY", "export STRIPE_SECRET_KEY=opaque-sh-123456789", "opaque-sh-123456789"},
+	}
+	for _, tt := range tests {
+		for name, redact := range map[string]func(string) string{"Redact": Redact, "RedactEvidence": RedactEvidence} {
+			t.Run(tt.name+"/"+name, func(t *testing.T) {
+				if got := redact(tt.in); strings.Contains(got, tt.secret) || !strings.Contains(got, "[REDACTED]") {
+					t.Errorf("%s(%q) = %q, want %q replaced by [REDACTED]", name, tt.in, got, tt.secret)
+				}
+			})
+		}
+	}
+}
+
+// TestRedactKeepsNonSecretKeyAssignments pins what the _KEY/_SECRET/_TOKEN/
+// _PASSWORD form leaves alone: short values, unquoted code with spaces around
+// the separator, references to other variables, names without the suffix, and
+// Supabase's public publishable key.
+func TestRedactKeepsNonSecretKeyAssignments(t *testing.T) {
+	for _, in := range []string{
+		"PUBLIC_KEY: 'abc'",
+		"const MAX_TOKEN = 4096",
+		"const SESSION_TOKEN = generateSessionToken()",
+		"SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY,",
+		"key: primary_database_name",
+		"monkey: 'bananas-are-yellow'",
+		"anon: " + "sb_" + "publishable_" + "ACJWlzQHlZjBrEguHvfOxg_3BJgxAaH",
+	} {
+		for name, redact := range map[string]func(string) string{"Redact": Redact, "RedactEvidence": RedactEvidence} {
+			if got := redact(in); got != in {
+				t.Errorf("%s(%q) = %q, want it unchanged", name, in, got)
+			}
+		}
+	}
+}
