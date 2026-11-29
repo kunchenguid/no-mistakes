@@ -231,6 +231,11 @@ type GlobalConfig struct {
 	StepQuietWarning  time.Duration `yaml:"-"`
 	AgentTimeout      time.Duration `yaml:"-"`
 	AgentCrashRetries int           `yaml:"-"`
+	// RerunResume lets a rerun continue the branch's failed or superseded
+	// run from its failed step when the same-SHA fence holds. Global-only
+	// like AgentCrashRetries: it decides how much validation a run may
+	// reuse, so no pushed branch may enable it.
+	RerunResume bool `yaml:"-"`
 	// MaxConcurrentRuns caps how many pipeline runs may execute at once on
 	// this machine. A newly submitted run past the cap waits in the pending
 	// queue in submission order until a running run finishes, fails, or is
@@ -320,6 +325,7 @@ type globalConfigRaw struct {
 	StepQuietWarning          string                     `yaml:"step_quiet_warning"`
 	AgentTimeout              string                     `yaml:"agent_timeout"`
 	AgentCrashRetries         int                        `yaml:"agent_crash_retries"`
+	RerunResume               bool                       `yaml:"rerun_resume"`
 	MaxConcurrentRuns         int                        `yaml:"max_concurrent_runs"`
 	ReviewAgentTimeout        string                     `yaml:"review_agent_timeout"`
 	TestAgentTimeout          string                     `yaml:"test_agent_timeout"`
@@ -1012,6 +1018,7 @@ type Config struct {
 	StepQuietWarning          time.Duration
 	AgentTimeout              time.Duration
 	AgentCrashRetries         int
+	RerunResume               bool
 	AgentTimeoutsConfigured   bool
 	ReviewAgentTimeout        time.Duration
 	TestAgentTimeout          time.Duration
@@ -1718,6 +1725,10 @@ agent_timeout: "30m"
 # Additional attempts for an agent-crashed validation step (0-3, opt-in).
 # Requires unchanged head, base, config, clean worktree and evidence.
 agent_crash_retries: 0
+
+# Let rerun continue a failed or superseded run from its failed step (opt-in).
+# Requires unchanged head, base, config and evidence; else full validation.
+rerun_resume: false
 
 # Optional cap on how many pipeline runs execute at once on this machine.
 # Past the cap, newly submitted runs wait in submission order (pending)
@@ -3005,6 +3016,7 @@ func LoadGlobalFromBytes(data []byte) (*GlobalConfig, error) {
 		return nil, fmt.Errorf("agent_crash_retries must be between 0 and 3")
 	}
 	cfg.AgentCrashRetries = raw.AgentCrashRetries
+	cfg.RerunResume = raw.RerunResume
 	if raw.MaxConcurrentRuns < 0 {
 		return nil, fmt.Errorf("max_concurrent_runs must be 0 or greater (0 means unlimited)")
 	}
@@ -4439,6 +4451,7 @@ func merge(global *GlobalConfig, repo *RepoConfig, override *RepositoryOverride)
 		StepQuietWarning:          global.StepQuietWarning,
 		AgentTimeout:              global.AgentTimeout,
 		AgentCrashRetries:         global.AgentCrashRetries,
+		RerunResume:               global.RerunResume,
 		AgentTimeoutsConfigured:   global.AgentTimeoutsConfigured,
 		ReviewAgentTimeout:        global.ReviewAgentTimeout,
 		TestAgentTimeout:          global.TestAgentTimeout,

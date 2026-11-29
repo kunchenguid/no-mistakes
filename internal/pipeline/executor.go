@@ -94,6 +94,9 @@ type Executor struct {
 	// retrySource is the failed run Execute continues instead of starting the
 	// pipeline from the beginning (SetRetrySource).
 	retrySource string
+	// resumeSource marks retrySource as a rerun's resume (SetResumeSource),
+	// proven with PlanResumeCheckpoint instead of PlanRetryCheckpoint.
+	resumeSource bool
 	// deliveryRetry is set once planRetry proves the retry source already
 	// pushed: the continuation then never publishes a repair.
 	deliveryRetry bool
@@ -211,6 +214,13 @@ func (e *Executor) SetSkippedSteps(steps []types.StepName) {
 // source's record no longer matches them.
 func (e *Executor) SetRetrySource(sourceRunID string) {
 	e.retrySource = sourceRunID
+}
+
+// SetResumeSource is SetRetrySource for a rerun under rerun_resume: Execute
+// re-proves the source with PlanResumeCheckpoint.
+func (e *Executor) SetResumeSource(sourceRunID string) {
+	e.retrySource = sourceRunID
+	e.resumeSource = true
 }
 
 // NewExecutor creates a pipeline executor.
@@ -553,7 +563,7 @@ func (e *Executor) Execute(ctx context.Context, run *db.Run, repo *db.Repo, work
 	start := 0
 	var carried []*db.StepResult
 	if e.retrySource != "" {
-		checkpoint, err := e.planRetry(run)
+		checkpoint, err := e.planRetry(ctx, run)
 		if err != nil {
 			return e.failRun(run, repo, err, ctx)
 		}
@@ -621,6 +631,9 @@ func (e *Executor) Execute(ctx context.Context, run *db.Run, repo *db.Repo, work
 		if err != nil {
 			return e.failRun(run, repo, err, ctx)
 		}
+		if step.Name() == types.StepTest {
+			e.recordEvidenceDigest(ctx, run, sr)
+		}
 		if skipRemaining {
 			// Mark all subsequent steps as skipped
 			for _, remaining := range e.steps[i+1:] {
@@ -657,7 +670,7 @@ func (e *Executor) Execute(ctx context.Context, run *db.Run, repo *db.Repo, work
 // adopts what the source carries forward: its per-run skips of steps that never
 // ran, and the review approval of a carried Review step, which still names the
 // head that step approved.
-func (e *Executor) planRetry(run *db.Run) (*RetryCheckpoint, error) {
+func (e *Executor) planRetry(ctx context.Context, run *db.Run) (*RetryCheckpoint, error) {
 	source, err := e.db.GetRun(e.retrySource)
 	if err != nil {
 		return nil, fmt.Errorf("retry run %s: read the failed run: %w", e.retrySource, err)
@@ -665,7 +678,12 @@ func (e *Executor) planRetry(run *db.Run) (*RetryCheckpoint, error) {
 	if source == nil {
 		return nil, fmt.Errorf("retry run %s: the failed run is not recorded", e.retrySource)
 	}
-	checkpoint, err := PlanRetryCheckpoint(e.db, source, e.steps)
+	var checkpoint *RetryCheckpoint
+	if e.resumeSource {
+		checkpoint, err = PlanResumeCheckpoint(ctx, e.db, source, e.steps, e.runEvidenceDir(source.ID))
+	} else {
+		checkpoint, err = PlanRetryCheckpoint(e.db, source, e.steps)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("retry run %s: %w", e.retrySource, err)
 	}
@@ -687,6 +705,27 @@ func (e *Executor) planRetry(run *db.Run) (*RetryCheckpoint, error) {
 		}
 	}
 	return checkpoint, nil
+}
+
+// recordEvidenceDigest stamps a completed Test step with the digest of the
+// run's evidence under rerun_resume, so a rerun can prove that evidence is
+// unchanged before it carries the step. A failure only logs: the step is left
+// without a digest, which a rerun never carries.
+func (e *Executor) recordEvidenceDigest(ctx context.Context, run *db.Run, sr *db.StepResult) {
+	if e.config == nil || !e.config.RerunResume {
+		return
+	}
+	row, err := e.db.GetStepResult(sr.ID)
+	if err != nil || row == nil || row.Status != types.StepStatusCompleted {
+		return
+	}
+	digest, err := EvidenceDigest(ctx, e.runEvidenceDir(run.ID))
+	if err == nil {
+		err = e.db.SetStepEvidenceDigest(sr.ID, digest)
+	}
+	if err != nil {
+		slog.Warn("test evidence digest not recorded; a rerun will validate this run from the start", "run_id", run.ID, "error", err)
+	}
 }
 
 func (e *Executor) stepIndex(name types.StepName) (int, error) {

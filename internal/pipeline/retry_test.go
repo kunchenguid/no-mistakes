@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -317,6 +319,71 @@ var deliverySteps = []types.StepName{types.StepReview, types.StepTest, types.Ste
 
 // publishedSourceRun records a run that pushed its head and then failed at
 // failedStep with an ordinary error, recording no agent invocation cause.
+func TestPlanResumeCheckpointCarriesTestOnlyWithUnchangedEvidence(t *testing.T) {
+	core := []types.StepName{types.StepRebase, types.StepReview, types.StepTest, types.StepDocument, types.StepLint}
+	steps := stepsNamed(core...)
+	database, _, _, repo := setupTest(t)
+	evidence := t.TempDir()
+	if err := os.WriteFile(filepath.Join(evidence, "result.txt"), []byte("ok"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	digest, err := EvidenceDigest(context.Background(), evidence)
+	if err != nil {
+		t.Fatal(err)
+	}
+	failedWithoutCause := func(failedStep types.StepName, skipped ...types.StepName) *db.Run {
+		run := failedSourceRun(t, database, repo, core, failedStep, skipped...)
+		rows, _ := database.GetStepsByRun(run.ID)
+		for _, row := range rows {
+			if row.StepName == failedStep {
+				if err := database.FailStep(row.ID, "2 tests failed", 1); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if row.StepName == types.StepTest && row.Status == types.StepStatusCompleted {
+				if err := database.SetStepEvidenceDigest(row.ID, digest); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		return run
+	}
+
+	for _, failed := range []types.StepName{types.StepReview, types.StepTest, types.StepDocument, types.StepLint} {
+		checkpoint, err := PlanResumeCheckpoint(context.Background(), database, failedWithoutCause(failed), steps, evidence)
+		if err != nil || checkpoint.Failed().StepName != failed || !checkpoint.Resume {
+			t.Fatalf("failed %s: checkpoint = %+v, err = %v; want a resume from %s whatever the cause", failed, checkpoint, err, failed)
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		run  func() *db.Run
+		dir  string
+		want string
+	}{
+		{name: "a failure before Review", run: func() *db.Run { return failedWithoutCause(types.StepRebase) }, dir: evidence, want: "resumes only from a failed review"},
+		{name: "a skipped step", run: func() *db.Run { return failedWithoutCause(types.StepLint, types.StepDocument) }, dir: evidence, want: "step document was skipped"},
+		{name: "changed evidence", run: func() *db.Run { return failedWithoutCause(types.StepLint) }, dir: t.TempDir(), want: "evidence changed since step test completed"},
+		{name: "no evidence directory", run: func() *db.Run { return failedWithoutCause(types.StepLint) }, want: "evidence cannot be read"},
+		{name: "no recorded digest", run: func() *db.Run { return failedSourceRun(t, database, repo, core, types.StepLint) }, dir: evidence, want: "recorded no evidence digest"},
+		{name: "a pushed run", run: func() *db.Run {
+			run := failedWithoutCause(types.StepLint)
+			if err := database.UpdateRunPublication(run.ID, db.PushBinding{HeadSHA: run.HeadSHA, TargetKind: "upstream", TargetFingerprint: "fp", Ref: "refs/heads/feature"}); err != nil {
+				t.Fatal(err)
+			}
+			published, _ := database.GetRun(run.ID)
+			return published
+		}, dir: evidence, want: "already pushed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := PlanResumeCheckpoint(context.Background(), database, tc.run(), steps, tc.dir)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v, want it to contain %q", err, tc.want)
+			}
+		})
+	}
+}
+
 func publishedSourceRun(t *testing.T, database *db.DB, repo *db.Repo, failedStep types.StepName) *db.Run {
 	t.Helper()
 	run := failedSourceRun(t, database, repo, deliverySteps, failedStep)

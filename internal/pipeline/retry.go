@@ -71,6 +71,19 @@ type RetryCheckpoint struct {
 	Round int
 	// Delivery marks the continuation of a run that already pushed.
 	Delivery bool
+	// Resume marks a rerun's continuation under rerun_resume
+	// (PlanResumeCheckpoint).
+	Resume bool
+}
+
+// CarriesTest reports whether the continuation carries the Test step.
+func (c *RetryCheckpoint) CarriesTest() bool {
+	for _, row := range c.Steps[:c.Index] {
+		if row.StepName == types.StepTest {
+			return true
+		}
+	}
+	return false
 }
 
 // Failed is the failed step's record.
@@ -106,32 +119,9 @@ func refuseCheckpoint(proof, format string, args ...any) error {
 // kept after a run ends. A run that pushed continues only its delivery (see
 // planDeliveryCheckpoint).
 func PlanRetryCheckpoint(database *db.DB, run *db.Run, steps []Step) (*RetryCheckpoint, error) {
-	rows, err := database.GetStepsByRun(run.ID)
+	rows, failed, err := checkpointRows(database, run, steps)
 	if err != nil {
-		return nil, fmt.Errorf("read the run's step records: %w", err)
-	}
-	if len(rows) != len(steps) {
-		return nil, refuseCheckpoint(RetryProofCheckpoint, "the run recorded %d steps but its pipeline has %d", len(rows), len(steps))
-	}
-	failed := -1
-	for index, row := range rows {
-		if row.StepName != steps[index].Name() {
-			return nil, refuseCheckpoint(RetryProofCheckpoint, "the run's step %d is %q, but the pipeline's is %q", index, row.StepName, steps[index].Name())
-		}
-		switch {
-		case row.Status == types.StepStatusFailed:
-			if failed >= 0 {
-				return nil, refuseCheckpoint(RetryProofCheckpoint, "steps %s and %s both failed", rows[failed].StepName, row.StepName)
-			}
-			failed = index
-		case failed < 0 && row.Status != types.StepStatusCompleted && row.Status != types.StepStatusSkipped:
-			return nil, refuseCheckpoint(RetryProofCheckpoint, "step %s is %s before the failed step", row.StepName, row.Status)
-		case failed >= 0 && row.Status != types.StepStatusPending && row.Status != types.StepStatusSkipped:
-			return nil, refuseCheckpoint(RetryProofCheckpoint, "step %s is %s after the failed step", row.StepName, row.Status)
-		}
-	}
-	if failed < 0 {
-		return nil, refuseCheckpoint(RetryProofCheckpoint, "no step failed")
+		return nil, err
 	}
 	row := rows[failed]
 	if run.LastPushedSHA != nil || run.PushGeneration != nil {
@@ -145,6 +135,96 @@ func PlanRetryCheckpoint(database *db.DB, run *db.Run, steps []Step) (*RetryChec
 			return nil, refuseCheckpoint(RetryProofEvidence, "step %s failed after %s, and a continuation cannot carry %s or any later step because their evidence is not kept after a run ends", row.StepName, carried.StepName, types.StepTest)
 		}
 	}
+	return failedStepCheckpoint(database, rows, failed)
+}
+
+// PlanResumeCheckpoint is PlanRetryCheckpoint for a rerun under the opt-in
+// rerun_resume: a run that never pushed continues from a failed Review, Test,
+// Document or Lint step whatever the cause, and may carry Test and Document,
+// but only while Test's evidence is exactly what it recorded when it
+// completed. evidenceDir is the run's evidence directory. A run that pushed is
+// never resumed, and neither is one with a skipped step, because a per-run
+// skip is not recorded apart from the step's outcome.
+func PlanResumeCheckpoint(ctx context.Context, database *db.DB, run *db.Run, steps []Step, evidenceDir string) (*RetryCheckpoint, error) {
+	rows, failed, err := checkpointRows(database, run, steps)
+	if err != nil {
+		return nil, err
+	}
+	row := rows[failed]
+	if run.LastPushedSHA != nil || run.PushGeneration != nil {
+		return nil, refuseCheckpoint(RetryProofCause, "the run already pushed, so a rerun validates it from the start")
+	}
+	if !crashRetryStep(row.StepName) {
+		return nil, refuseCheckpoint(RetryProofCause, "step %s failed, and a rerun resumes only from a failed %s, %s, %s or %s step", row.StepName, types.StepReview, types.StepTest, types.StepDocument, types.StepLint)
+	}
+	for _, step := range rows {
+		if step.Status == types.StepStatusSkipped {
+			return nil, refuseCheckpoint(RetryProofCheckpoint, "step %s was skipped, and a rerun cannot tell whether it would skip it too", step.StepName)
+		}
+	}
+	for _, carried := range rows[:failed] {
+		if carried.StepName != types.StepTest {
+			continue
+		}
+		origin, err := database.GetStepResult(carried.RoundsStepID())
+		if err != nil {
+			return nil, fmt.Errorf("read step %s: %w", carried.StepName, err)
+		}
+		if origin == nil || origin.EvidenceDigest == nil {
+			return nil, refuseCheckpoint(RetryProofEvidence, "step %s recorded no evidence digest when it completed, so its evidence cannot be proven unchanged", carried.StepName)
+		}
+		digest, err := EvidenceDigest(ctx, evidenceDir)
+		if err != nil {
+			return nil, refuseCheckpoint(RetryProofEvidence, "the run's evidence cannot be read: %v", err)
+		}
+		if digest != *origin.EvidenceDigest {
+			return nil, refuseCheckpoint(RetryProofEvidence, "the run's evidence changed since step %s completed", carried.StepName)
+		}
+	}
+	checkpoint, err := failedStepCheckpoint(database, rows, failed)
+	if err != nil {
+		return nil, err
+	}
+	checkpoint.Resume = true
+	return checkpoint, nil
+}
+
+// checkpointRows reads run's step record and proves its shape against steps:
+// one row per step in order, completed or skipped rows, exactly one failed
+// row, then rows that never ran. It returns the rows and the failed index.
+func checkpointRows(database *db.DB, run *db.Run, steps []Step) ([]*db.StepResult, int, error) {
+	rows, err := database.GetStepsByRun(run.ID)
+	if err != nil {
+		return nil, 0, fmt.Errorf("read the run's step records: %w", err)
+	}
+	if len(rows) != len(steps) {
+		return nil, 0, refuseCheckpoint(RetryProofCheckpoint, "the run recorded %d steps but its pipeline has %d", len(rows), len(steps))
+	}
+	failed := -1
+	for index, row := range rows {
+		if row.StepName != steps[index].Name() {
+			return nil, 0, refuseCheckpoint(RetryProofCheckpoint, "the run's step %d is %q, but the pipeline's is %q", index, row.StepName, steps[index].Name())
+		}
+		switch {
+		case row.Status == types.StepStatusFailed:
+			if failed >= 0 {
+				return nil, 0, refuseCheckpoint(RetryProofCheckpoint, "steps %s and %s both failed", rows[failed].StepName, row.StepName)
+			}
+			failed = index
+		case failed < 0 && row.Status != types.StepStatusCompleted && row.Status != types.StepStatusSkipped:
+			return nil, 0, refuseCheckpoint(RetryProofCheckpoint, "step %s is %s before the failed step", row.StepName, row.Status)
+		case failed >= 0 && row.Status != types.StepStatusPending && row.Status != types.StepStatusSkipped:
+			return nil, 0, refuseCheckpoint(RetryProofCheckpoint, "step %s is %s after the failed step", row.StepName, row.Status)
+		}
+	}
+	if failed < 0 {
+		return nil, 0, refuseCheckpoint(RetryProofCheckpoint, "no step failed")
+	}
+	return rows, failed, nil
+}
+
+func failedStepCheckpoint(database *db.DB, rows []*db.StepResult, failed int) (*RetryCheckpoint, error) {
+	row := rows[failed]
 	rounds, err := database.GetRoundsByStep(row.ID)
 	if err != nil {
 		return nil, fmt.Errorf("read step %s rounds: %w", row.StepName, err)

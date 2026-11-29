@@ -487,4 +487,8 @@ COMMIT;`,
 	// and never reverts later edits on the live PR.
 	`ALTER TABLE runs ADD COLUMN pr_text_applied_at INTEGER`,
 	`ALTER TABLE runs ADD COLUMN integration_destination TEXT`,
+	// Digest of the run's evidence files when its Test step completed, recorded
+	// only under the opt-in rerun_resume. NULL means no digest, so a rerun can
+	// never carry that Test.
+	`ALTER TABLE step_results ADD COLUMN evidence_digest TEXT`,
 }

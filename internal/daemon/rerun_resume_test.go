@@ -1,0 +1,368 @@
+package daemon
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"sync"
+	"sync/atomic"
+	"testing"
+
+	"github.com/kunchenguid/no-mistakes/internal/agentcfg"
+	"github.com/kunchenguid/no-mistakes/internal/db"
+	"github.com/kunchenguid/no-mistakes/internal/ipc"
+	"github.com/kunchenguid/no-mistakes/internal/paths"
+	"github.com/kunchenguid/no-mistakes/internal/pipeline"
+	"github.com/kunchenguid/no-mistakes/internal/types"
+)
+
+// resumeStep passes, failing or blocking only on the execution it is armed
+// for. Test also writes an evidence file, so a carried Test has evidence to
+// prove.
+type resumeStep struct {
+	name  types.StepName
+	runs  atomic.Int32
+	mu    sync.Mutex
+	fail  bool
+	park  bool
+	block chan struct{}
+}
+
+func (s *resumeStep) Name() types.StepName { return s.name }
+
+func (s *resumeStep) Execute(sctx *pipeline.StepContext) (*pipeline.StepOutcome, error) {
+	s.runs.Add(1)
+	s.mu.Lock()
+	fail, park, block := s.fail, s.park, s.block
+	s.fail, s.park, s.block = false, false, nil
+	s.mu.Unlock()
+	if park {
+		return &pipeline.StepOutcome{NeedsApproval: true, Findings: `{"findings":[],"summary":"needs a decision"}`}, nil
+	}
+	if block != nil {
+		close(block)
+		<-sctx.Ctx.Done()
+		return nil, sctx.Ctx.Err()
+	}
+	if fail {
+		return nil, errors.New("2 tests failed")
+	}
+	if s.name == types.StepTest {
+		if err := os.MkdirAll(sctx.EvidenceDir, 0o755); err != nil {
+			return nil, err
+		}
+		if err := os.WriteFile(filepath.Join(sctx.EvidenceDir, "result.txt"), []byte("ok"), 0o644); err != nil {
+			return nil, err
+		}
+	}
+	return &pipeline.StepOutcome{}, nil
+}
+
+func (s *resumeStep) arm(fail bool, block chan struct{}) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.fail, s.block = fail, block
+}
+
+// resumeFixture is a feature branch on top of main whose pipeline is Rebase,
+// Review, Test, Document and Lint, with rerun_resume on unless the global
+// configuration says otherwise.
+type resumeFixture struct {
+	p      *paths.Paths
+	d      *db.DB
+	repo   *db.Repo
+	main   string
+	head   string
+	steps  map[types.StepName]*resumeStep
+	client *ipc.Client
+}
+
+var resumeSteps = []types.StepName{types.StepRebase, types.StepReview, types.StepTest, types.StepDocument, types.StepLint}
+
+func newResumeFixture(t *testing.T, globalYAML string) *resumeFixture {
+	t.Helper()
+	f := &resumeFixture{steps: map[types.StepName]*resumeStep{}}
+	var pipelineSteps []pipeline.Step
+	for _, name := range resumeSteps {
+		step := &resumeStep{name: name}
+		f.steps[name] = step
+		pipelineSteps = append(pipelineSteps, step)
+	}
+	f.p, f.d = startTestDaemonWithSteps(t, func() []pipeline.Step { return pipelineSteps })
+	f.repo, f.main = setupTestGitRepo(t, f.p, f.d, "resume-repo")
+	if err := os.WriteFile(f.p.ConfigFile(), []byte(globalYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitCmd(t, f.repo.WorkingPath, "checkout", "-b", "feature")
+	f.head = f.commit(t, "feature.txt")
+	client, err := ipc.Dial(f.p.Socket())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { client.Close() })
+	f.client = client
+	return f
+}
+
+// commit commits a new file on the checked-out branch and pushes it to the
+// gate without starting a run.
+func (f *resumeFixture) commit(t *testing.T, name string) string {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(f.repo.WorkingPath, name), []byte(name), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitCmd(t, f.repo.WorkingPath, "add", name)
+	gitCmd(t, f.repo.WorkingPath, "commit", "-m", name)
+	branch := gitOutput(t, f.repo.WorkingPath, "rev-parse", "--abbrev-ref", "HEAD")
+	gitCmd(t, f.repo.WorkingPath, "push", "gate", "HEAD:refs/heads/"+branch)
+	return gitOutput(t, f.repo.WorkingPath, "rev-parse", "HEAD")
+}
+
+func (f *resumeFixture) push(t *testing.T) string {
+	t.Helper()
+	var result ipc.PushReceivedResult
+	if err := f.client.Call(ipc.MethodPushReceived, &ipc.PushReceivedParams{Gate: f.p.RepoDir(f.repo.ID), Ref: "refs/heads/feature", Old: f.main, New: f.head}, &result); err != nil {
+		t.Fatal(err)
+	}
+	return result.RunID
+}
+
+func (f *resumeFixture) rerun(t *testing.T) *db.Run {
+	t.Helper()
+	var result ipc.RerunResult
+	if err := f.client.Call(ipc.MethodRerun, &ipc.RerunParams{RepoID: f.repo.ID, Branch: "feature"}, &result); err != nil {
+		t.Fatalf("rerun: %v", err)
+	}
+	return waitForRunTerminalState(t, f.d, result.RunID)
+}
+
+// failAt runs the pipeline once with step failing on a change-level error.
+func (f *resumeFixture) failAt(t *testing.T, step types.StepName) *db.Run {
+	t.Helper()
+	f.steps[step].arm(true, nil)
+	run := waitForRunTerminalState(t, f.d, f.push(t))
+	if run.Status != types.RunFailed {
+		t.Fatalf("first run = %s, want failed in %s", run.Status, step)
+	}
+	return run
+}
+
+func (f *resumeFixture) counts() map[types.StepName]int32 {
+	counts := map[types.StepName]int32{}
+	for name, step := range f.steps {
+		counts[name] = step.runs.Load()
+	}
+	return counts
+}
+
+// assertResumed requires rerun to have carried every step before from and
+// executed from and every later step exactly once more.
+func (f *resumeFixture) assertResumed(t *testing.T, source, rerun *db.Run, from types.StepName, before map[types.StepName]int32) {
+	t.Helper()
+	if rerun.Status != types.RunCompleted {
+		t.Fatalf("rerun = %s (%v), want completed", rerun.Status, rerun.Error)
+	}
+	rows, err := f.d.GetStepsByRun(rerun.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	after := f.counts()
+	for _, row := range rows {
+		carried := row.StepName.Order() < from.Order()
+		if carried != (row.CarriedFrom != nil) {
+			t.Errorf("step %s carried_from = %v, want carried %v", row.StepName, row.CarriedFrom, carried)
+		}
+		want := before[row.StepName] + 1
+		if carried {
+			want = before[row.StepName]
+		}
+		if after[row.StepName] != want {
+			t.Errorf("step %s executed %d times in all, want %d", row.StepName, after[row.StepName], want)
+		}
+	}
+	link, err := f.d.GetRunRetry(rerun.ID)
+	if err != nil || link == nil || link.SourceRunID != source.ID || link.StepName != from {
+		t.Fatalf("resume link = %+v (err %v), want %s of run %s", link, err, from, source.ID)
+	}
+}
+
+// assertFullValidation requires rerun to have executed every step again.
+func (f *resumeFixture) assertFullValidation(t *testing.T, rerun *db.Run, before map[types.StepName]int32) {
+	t.Helper()
+	if rerun.Status != types.RunCompleted {
+		t.Fatalf("rerun = %s (%v), want completed", rerun.Status, rerun.Error)
+	}
+	after := f.counts()
+	for _, name := range resumeSteps {
+		if after[name] != before[name]+1 {
+			t.Errorf("step %s executed %d times in all, want %d: a full validation runs it again", name, after[name], before[name]+1)
+		}
+	}
+	if link, err := f.d.GetRunRetry(rerun.ID); err != nil || link != nil {
+		t.Fatalf("rerun link = %+v (err %v), want none", link, err)
+	}
+}
+
+const rerunResumeOn = "rerun_resume: true\n"
+
+func TestRerunResumesFromTheFailedStepWhateverItsCause(t *testing.T) {
+	for _, step := range []types.StepName{types.StepTest, types.StepDocument, types.StepLint} {
+		t.Run(string(step), func(t *testing.T) {
+			f := newResumeFixture(t, rerunResumeOn)
+			source := f.failAt(t, step)
+			before := f.counts()
+			f.assertResumed(t, source, f.rerun(t), step, before)
+		})
+	}
+}
+
+// The fence reads the configuration provenance Review rounds record, so
+// rerun_resume records it even when eval capture is off.
+func TestRerunResumesWithEvalProvenanceCaptureOff(t *testing.T) {
+	f := newResumeFixture(t, rerunResumeOn+"eval:\n  capture_provenance: false\n")
+	source := f.failAt(t, types.StepLint)
+	before := f.counts()
+	f.assertResumed(t, source, f.rerun(t), types.StepLint, before)
+}
+
+func TestRerunResumesAReviewThatFailedAfterItRecordedARound(t *testing.T) {
+	f := newResumeFixture(t, rerunResumeOn)
+	source := f.failAt(t, types.StepTest)
+	rows, err := f.d.GetStepsByRun(source.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Review recorded its round and then failed, so Test never ran.
+	if err := f.d.ResetStepsFrom(source.ID, types.StepTest.Order()); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.d.FailStep(rows[1].ID, "review findings could not be parsed", 1); err != nil {
+		t.Fatal(err)
+	}
+	before := f.counts()
+	f.assertResumed(t, source, f.rerun(t), types.StepReview, before)
+}
+
+func TestRerunResumesTheRunItSupersedes(t *testing.T) {
+	f := newResumeFixture(t, rerunResumeOn)
+	blocked := make(chan struct{})
+	f.steps[types.StepTest].arm(false, blocked)
+	sourceID := f.push(t)
+	<-blocked
+	before := f.counts()
+	rerun := f.rerun(t)
+	source, err := f.d.GetRun(sourceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if source.Status != types.RunCancelled || source.Error == nil || *source.Error != types.RunCancelReasonSuperseded {
+		t.Fatalf("source = %s (%v), want superseded", source.Status, source.Error)
+	}
+	f.assertResumed(t, source, rerun, types.StepTest, before)
+}
+
+func TestRerunResumesARunItSupersedesAtAGate(t *testing.T) {
+	f := newResumeFixture(t, rerunResumeOn)
+	f.steps[types.StepTest].mu.Lock()
+	f.steps[types.StepTest].park = true
+	f.steps[types.StepTest].mu.Unlock()
+	sourceID := f.push(t)
+	waitForParked(t, f.d, sourceID)
+	before := f.counts()
+	rerun := f.rerun(t)
+	source, err := f.d.GetRun(sourceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if source.Status != types.RunCancelled {
+		t.Fatalf("source = %s, want superseded", source.Status)
+	}
+	f.assertResumed(t, source, rerun, types.StepTest, before)
+}
+
+func TestRerunValidatesFromTheStartWhenTheFenceBreaks(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		break_ func(t *testing.T, f *resumeFixture, source *db.Run)
+	}{
+		{name: "head", break_: func(t *testing.T, f *resumeFixture, _ *db.Run) {
+			f.head = f.commit(t, "later.txt")
+		}},
+		{name: "base", break_: func(t *testing.T, f *resumeFixture, _ *db.Run) {
+			gitCmd(t, f.repo.WorkingPath, "checkout", "main")
+			f.commit(t, "upstream.txt")
+		}},
+		{name: "config", break_: func(t *testing.T, f *resumeFixture, _ *db.Run) {
+			if err := os.WriteFile(f.p.ConfigFile(), []byte(rerunResumeOn+"agent_timeout: 31m\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "evidence", break_: func(t *testing.T, f *resumeFixture, source *db.Run) {
+			if err := os.WriteFile(filepath.Join(source.EvidencePath(), "late.txt"), []byte("late"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newResumeFixture(t, rerunResumeOn)
+			source := f.failAt(t, types.StepLint)
+			tc.break_(t, f, source)
+			before := f.counts()
+			f.assertFullValidation(t, f.rerun(t), before)
+		})
+	}
+}
+
+func TestRerunWithoutRerunResumeValidatesFromTheStart(t *testing.T) {
+	f := newResumeFixture(t, "rerun_resume: false\n")
+	f.failAt(t, types.StepTest)
+	before := f.counts()
+	f.assertFullValidation(t, f.rerun(t), before)
+}
+
+func TestTestRecordsNoEvidenceDigestWithoutRerunResume(t *testing.T) {
+	f := newResumeFixture(t, "rerun_resume: false\n")
+	source := f.failAt(t, types.StepLint)
+	rows, err := f.d.GetStepsByRun(source.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rows[2].EvidenceDigest != nil {
+		t.Fatalf("test evidence digest = %q, want none recorded without rerun_resume", *rows[2].EvidenceDigest)
+	}
+	f = newResumeFixture(t, rerunResumeOn)
+	source = f.failAt(t, types.StepLint)
+	if rows, err = f.d.GetStepsByRun(source.ID); err != nil || rows[2].EvidenceDigest == nil {
+		t.Fatalf("test row = %+v (err %v), want an evidence digest under rerun_resume", rows[2], err)
+	}
+}
+
+func TestProveResumeLaunchRequiresTheRunsOwnLaunch(t *testing.T) {
+	intent, base := "keep it", "  release  "
+	pin := &agentcfg.PiProfile{Model: "m", Effort: "high"}
+	source := &db.Run{HeadSHA: "head", BaseSHA: "base", Intent: &intent, PRBaseBranch: &base, PiProfile: pin}
+	same := resumeRequest{headSHA: "head", baseSHA: "base", intent: intent, prBaseBranch: "release", pin: &agentcfg.PiProfile{Model: "m", Effort: "high"}}
+	if err := proveResumeLaunch(source, same); err != nil {
+		t.Fatalf("same launch refused: %v", err)
+	}
+	adopt := same
+	adopt.intent = ""
+	if err := proveResumeLaunch(source, adopt); err != nil {
+		t.Fatalf("a launch adopting the run's intent refused: %v", err)
+	}
+	for name, change := range map[string]func(*resumeRequest){
+		"head":           func(r *resumeRequest) { r.headSHA = "other" },
+		"base":           func(r *resumeRequest) { r.baseSHA = "other" },
+		"intent":         func(r *resumeRequest) { r.intent = "something else" },
+		"pr base branch": func(r *resumeRequest) { r.prBaseBranch = "main" },
+		"skip":           func(r *resumeRequest) { r.skipSteps = []types.StepName{types.StepTest} },
+		"model profile":  func(r *resumeRequest) { r.pin = nil },
+		"reviewer":       func(r *resumeRequest) { r.reviewer = &agentcfg.ReviewerProfile{Agent: types.AgentClaude} },
+	} {
+		req := same
+		change(&req)
+		if err := proveResumeLaunch(source, req); err == nil {
+			t.Errorf("%s change: resume proven, want refused", name)
+		}
+	}
+}
