@@ -1285,7 +1285,7 @@ func TestCIStep_FixPromptVerification(t *testing.T) {
 						return nil, err
 					}
 				}
-				return &agent.Result{Output: []byte(`{"summary":"repair check fixture","code_change_needed":true}`)}, nil
+				return &agent.Result{Output: []byte(`{"status":"completed","summary":"repair check fixture","code_change_needed":true}`)}, nil
 			}}
 			sctx := newTestContextWithDBRecords(t, ag, dir, baseSHA, headSHA, config.Commands{})
 			sctx.Config = config.Merge(config.DefaultGlobalConfig(), repo)
