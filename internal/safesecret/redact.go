@@ -20,7 +20,23 @@ var patterns = []*regexp.Regexp{
 	regexp.MustCompile(`xox[abprs]-[A-Za-z0-9-]{10,}`),
 	regexp.MustCompile(`AKIA[0-9A-Z]{16}`),
 	regexp.MustCompile(`eyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+`),
+	// Supabase secret keys. The sb_publishable_ keys are public.
+	regexp.MustCompile(`sb_secret_[A-Za-z0-9_\-]{16,}`),
+	// A quoted value assigned to a name ending in _KEY, _SECRET, _TOKEN or
+	// _PASSWORD, in source, JSON or YAML form: SOME_SERVICE_ROLE_KEY: '...',
+	// "name_secret": "...", DEPLOY_TOKEN = "...".
+	regexp.MustCompile(`(?i)\b` + secretSuffixName + `['"]?\s*[:=]\s*['"]` + secretValue),
+	// The same names in dotenv / shell form, NAME_TOKEN=..., with no space
+	// around the '=', so code such as SESSION_TOKEN = newToken() stays.
+	regexp.MustCompile(`(?i)\b` + secretSuffixName + `=` + secretValue),
 }
+
+const (
+	// secretSuffixName needs at least one word before the suffix, so a bare
+	// "key:" or "token =" is left to the patterns above.
+	secretSuffixName = `[a-z0-9]+(?:_[a-z0-9]+)*_(?:key|secret|token|password)`
+	secretValue      = `[A-Za-z0-9_\-./+=]{12,}`
+)
 
 // headerPatterns redact the whole value of an HTTP header that carries a
 // session or auth token, whatever the scheme ("Bearer", "Basic", "SSWS",
