@@ -13,6 +13,21 @@ import "regexp"
 // patterns are intentionally loose - we'd rather redact a few innocent strings
 // than leak a real key.
 var patterns = []*regexp.Regexp{
+	// A value assigned to a name ending in _KEY, _SECRET, _TOKEN or
+	// _PASSWORD. These run first so the generic pattern below cannot cut such
+	// a value at its first symbol and leave the tail. The quoted form, in
+	// source, JSON or YAML (SOME_SERVICE_ROLE_KEY: '...', "name_secret":
+	// "...", DEPLOY_TOKEN = "..."), takes the value up to the closing quote.
+	regexp.MustCompile(`(?i)\b` + secretSuffixName + `['"]?\s*[:=]\s*(?:'[^'\r\n]{12,}|"[^"\r\n]{12,})`),
+	// The dotenv / shell form, NAME_TOKEN=..., with no space around the '=',
+	// so code such as SESSION_TOKEN = newToken() stays. A leading $ is a
+	// reference to another variable, not a value.
+	regexp.MustCompile(`(?i)\b` + secretSuffixName + `=[^\s'"$][^\s'"]{11,}`),
+	// The unquoted YAML form, DEPLOY_TOKEN: opaque..., where the value is the
+	// last thing on its line (a trailing # comment aside). A value that starts
+	// with $ (${{ secrets.X }}, $VAR) or ends in ',', ';' or ')' is a
+	// reference or code (process.env.X_KEY,), not a value.
+	regexp.MustCompile(`(?im)\b` + secretSuffixName + `['"]?:[ \t]+[^\s'"$]\S{10,}[^\s,;)](?:[ \t]+#[^\r\n]*)?[ \t\r]*$`),
 	regexp.MustCompile(`(?i)(api[_-]?key|access[_-]?token|secret[_-]?(?:key|token)?|password|passwd|bearer|authorization)\s*[:=]\s*['"]?([A-Za-z0-9_\-./+=]{12,})`),
 	regexp.MustCompile(`sk-[A-Za-z0-9]{20,}`),
 	regexp.MustCompile(`ghp_[A-Za-z0-9]{20,}`),
@@ -22,21 +37,11 @@ var patterns = []*regexp.Regexp{
 	regexp.MustCompile(`eyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+`),
 	// Supabase secret keys. The sb_publishable_ keys are public.
 	regexp.MustCompile(`sb_secret_[A-Za-z0-9_\-]{16,}`),
-	// A quoted value assigned to a name ending in _KEY, _SECRET, _TOKEN or
-	// _PASSWORD, in source, JSON or YAML form: SOME_SERVICE_ROLE_KEY: '...',
-	// "name_secret": "...", DEPLOY_TOKEN = "...".
-	regexp.MustCompile(`(?i)\b` + secretSuffixName + `['"]?\s*[:=]\s*['"]` + secretValue),
-	// The same names in dotenv / shell form, NAME_TOKEN=..., with no space
-	// around the '=', so code such as SESSION_TOKEN = newToken() stays.
-	regexp.MustCompile(`(?i)\b` + secretSuffixName + `=` + secretValue),
 }
 
-const (
-	// secretSuffixName needs at least one word before the suffix, so a bare
-	// "key:" or "token =" is left to the patterns above.
-	secretSuffixName = `[a-z0-9]+(?:_[a-z0-9]+)*_(?:key|secret|token|password)`
-	secretValue      = `[A-Za-z0-9_\-./+=]{12,}`
-)
+// secretSuffixName needs at least one word before the suffix, so a bare
+// "key:" or "token =" is left to the generic pattern.
+const secretSuffixName = `[a-z0-9]+(?:_[a-z0-9]+)*_(?:key|secret|token|password)`
 
 // headerPatterns redact the whole value of an HTTP header that carries a
 // session or auth token, whatever the scheme ("Bearer", "Basic", "SSWS",
