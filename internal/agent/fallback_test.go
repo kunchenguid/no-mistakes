@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -415,5 +416,31 @@ func TestFallbackAgent_LastCandidateSilentDoesNotApplyStartupTimeout(t *testing.
 	}
 	if first.calls != 1 || second.calls != 1 {
 		t.Fatalf("calls = first %d second %d, want 1/1", first.calls, second.calls)
+	}
+}
+
+func TestFallbackAgent_CandidateStartupTimeoutPreservesReplayUnsafe(t *testing.T) {
+	first := &fallbackTestAgent{
+		name: "opencode",
+		runCtx: func(ctx context.Context) (*Result, error) {
+			<-ctx.Done()
+			return nil, fmt.Errorf("aborted: %w", errOpencodeToolsAlreadyRan)
+		},
+	}
+	second := &fallbackTestAgent{
+		name: "claude",
+		run: func() (*Result, error) {
+			return &Result{Text: "must not run"}, nil
+		},
+	}
+	_, err := NewFallback([]Agent{first, second}, WithCandidateStartupTimeout(20*time.Millisecond)).Run(context.Background(), RunOpts{})
+	if !errors.Is(err, ErrCandidateStartupTimeout) {
+		t.Fatalf("Run() error = %v, want ErrCandidateStartupTimeout", err)
+	}
+	if !errors.Is(err, errOpencodeToolsAlreadyRan) {
+		t.Fatalf("Run() error = %v, want errOpencodeToolsAlreadyRan", err)
+	}
+	if first.calls != 1 || second.calls != 0 {
+		t.Fatalf("calls = first %d second %d, want 1/0 (must not fall back on replay-unsafe error)", first.calls, second.calls)
 	}
 }

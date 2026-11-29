@@ -272,7 +272,7 @@ func (a *fallbackAgent) Run(ctx context.Context, opts RunOpts) (result *Result, 
 				if err == nil {
 					err = ErrCandidateStartupTimeout
 				} else {
-					err = fmt.Errorf("%w: %v", ErrCandidateStartupTimeout, err)
+					err = fmt.Errorf("%w: %w", ErrCandidateStartupTimeout, err)
 				}
 			}
 		}
