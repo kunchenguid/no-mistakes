@@ -17,8 +17,10 @@ var patterns = []*regexp.Regexp{
 	// _PASSWORD. These run first so the generic pattern below cannot cut such
 	// a value at its first symbol and leave the tail. The quoted form, in
 	// source, JSON or YAML (SOME_SERVICE_ROLE_KEY: '...', "name_secret":
-	// "...", DEPLOY_TOKEN = "..."), takes the value up to the closing quote.
-	regexp.MustCompile(`(?i)\b` + secretSuffixName + `['"]?\s*[:=]\s*(?:'[^'\r\n]{12,}|"[^"\r\n]{12,})`),
+	// "...", DEPLOY_TOKEN = "..."), takes the value up to the closing quote;
+	// a backslash-escaped character, an escaped quote included, is part of
+	// the value.
+	regexp.MustCompile(`(?i)\b` + secretSuffixName + `['"]?\s*[:=]\s*(?:'(?:[^'\\\r\n]|\\.){12,}|"(?:[^"\\\r\n]|\\.){12,})`),
 	// The dotenv / shell form, NAME_TOKEN=..., with no space around the '=',
 	// so code such as SESSION_TOKEN = newToken() stays. A leading $ is a
 	// reference to another variable, not a value.
@@ -84,13 +86,27 @@ func Redact(text string) string {
 	return text
 }
 
+// terminalEscape matches whole terminal escape sequences: CSI, OSC
+// (terminated by BEL or ST) and two-byte escapes.
+var terminalEscape = regexp.MustCompile(`\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])`)
+
+// StripTerminalEscapes drops every terminal escape sequence (colour, cursor,
+// OSC) from s.
+func StripTerminalEscapes(s string) string {
+	return terminalEscape.ReplaceAllString(s, "")
+}
+
 // RedactEvidence is Redact plus whole-value redaction of credential-bearing
 // HTTP headers (Authorization, Cookie, Set-Cookie, X-Auth-Token). Use it for
 // agent-captured evidence (logs, traces, saved pages) before it leaves the
-// machine. The header patterns run first: the generic authorization pattern
-// replaces only the name and first token, which would hide the header name
-// and let the rest of a multi-part value through.
+// machine. Terminal escapes are dropped first: colored output such as
+// "Authorization\x1b[0m: Bearer ..." matches no pattern until they are gone,
+// and the PR body drops them anyway, which would publish the clean header.
+// The header patterns then run before Redact: the generic authorization
+// pattern replaces only the name and first token, which would hide the
+// header name and let the rest of a multi-part value through.
 func RedactEvidence(text string) string {
+	text = StripTerminalEscapes(text)
 	for _, pat := range headerPatterns {
 		text = pat.ReplaceAllString(text, "[REDACTED]")
 	}

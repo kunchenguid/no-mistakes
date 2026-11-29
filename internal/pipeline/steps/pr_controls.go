@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+
+	"github.com/kunchenguid/no-mistakes/internal/safesecret"
 )
 
 // Published PR text must be a fixed point of the read path. `gh pr view --json`
@@ -16,10 +18,6 @@ import (
 // at the publication boundary, before the digest is stamped.
 
 var (
-	// ansiSequencePattern matches whole terminal escape sequences: CSI, OSC
-	// (terminated by BEL or ST) and two-byte escapes. They are dropped rather
-	// than rewritten so captured output stays readable.
-	ansiSequencePattern = regexp.MustCompile(`\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])`)
 	// jsonControlEscapePattern matches the literal text `\u001b` (any case) that
 	// gh also rewrites, because it cannot tell it from an encoded control byte.
 	// Captured JSON output carries it routinely.
@@ -31,7 +29,9 @@ var (
 // tab and carriage return are untouched. Literal `\u00XX` escapes of the
 // rewritten characters become `\u{00XX}`. It is idempotent.
 func neutralizePRControls(s string) string {
-	s = ansiSequencePattern.ReplaceAllString(s, "")
+	// Terminal escapes are dropped rather than rewritten so captured output
+	// stays readable.
+	s = safesecret.StripTerminalEscapes(s)
 	s = strings.Map(func(r rune) rune {
 		if rewrittenByGH(r) {
 			return '�'
