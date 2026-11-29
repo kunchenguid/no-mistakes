@@ -22,6 +22,7 @@ import (
 // zero after submitting its structured result. Git's trace records attempted
 // commands, so a rejecting hook cannot masquerade as a controller refusal.
 func TestCIRepair_ResultContract(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name       string
 		output     string
@@ -154,6 +155,7 @@ func TestCIRepair_ResultContract(t *testing.T) {
 // consumer must enforce the same completion contract before any mutation,
 // including publication of a commit the child made before it was blocked.
 func TestCIRepair_UnsuccessfulResultConsumer(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		result *agent.Result
@@ -198,6 +200,7 @@ func TestCIRepair_UnsuccessfulResultConsumer(t *testing.T) {
 }
 
 func TestCIRepair_AgentErrorsNeverCommitPartialWork(t *testing.T) {
+	t.Parallel()
 	for _, cause := range []error{
 		errors.New("provider refused repair"),
 		context.Canceled,
@@ -227,6 +230,7 @@ func TestCIRepair_AgentErrorsNeverCommitPartialWork(t *testing.T) {
 }
 
 func TestCIRepair_CanceledParentPreservesItsCause(t *testing.T) {
+	t.Parallel()
 	f := newCIGuardFixture(t, false, func(string) {}, `{}`)
 	writeCIFix(f.dir)
 	trace := filepath.Join(t.TempDir(), "git.jsonl")

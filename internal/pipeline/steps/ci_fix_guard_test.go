@@ -75,6 +75,7 @@ func gitPathPresent(t *testing.T, dir, name string) bool {
 }
 
 func TestCIRepair_UnfinishedGitOperationIsNotConcluded(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		start   func(dir string)
@@ -121,6 +122,7 @@ func TestCIRepair_UnfinishedGitOperationIsNotConcluded(t *testing.T) {
 }
 
 func TestStagePipelineChanges_RefusesUnfinishedMerge(t *testing.T) {
+	t.Parallel()
 	f := newCIGuardFixture(t, true, func(string) {}, `{}`)
 	if _, err := runGit(t, f.dir, "merge", "--no-edit", "main"); err == nil || !gitPathPresent(t, f.dir, "MERGE_HEAD") {
 		t.Fatal("fixture error: no unfinished merge")
@@ -141,6 +143,7 @@ func TestStagePipelineChanges_RefusesUnfinishedMerge(t *testing.T) {
 }
 
 func TestCIRepair_DeclinedDirtyWorkIsNotCommitted(t *testing.T) {
+	t.Parallel()
 	f := newCIGuardFixture(t, false, func(dir string) {
 		if err := os.WriteFile(filepath.Join(dir, "dirty.txt"), []byte("keep these bytes\n"), 0o600); err != nil {
 			t.Fatal(err)
@@ -173,6 +176,7 @@ func TestCIRepair_DeclinedDirtyWorkIsNotCommitted(t *testing.T) {
 }
 
 func TestCIRepair_DeclinedAgentCommitIsNotPublished(t *testing.T) {
+	t.Parallel()
 	f := newCIGuardFixture(t, false, func(dir string) {
 		if err := os.WriteFile(filepath.Join(dir, "agent.txt"), []byte("agent commit\n"), 0o600); err != nil {
 			t.Fatal(err)
@@ -194,6 +198,7 @@ func TestCIRepair_DeclinedAgentCommitIsNotPublished(t *testing.T) {
 }
 
 func TestCIRepair_ResolvedMergeStillPublishes(t *testing.T) {
+	t.Parallel()
 	// Rebase repairs historically do not define code_change_needed; a
 	// completed resolution must still publish when that flag is false.
 	f := newCIGuardFixture(t, true, func(dir string) {
