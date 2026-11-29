@@ -150,6 +150,14 @@ func TestRedactSecretKeyAssignments(t *testing.T) {
 		{"quoted _PASSWORD assignment", `db_password = 'opaque-pass-1234567'`, "opaque-pass-1234567"},
 		{"dotenv _TOKEN", "NAME_TOKEN=opaque-env-12345678", "opaque-env-12345678"},
 		{"shell export _KEY", "export STRIPE_SECRET_KEY=opaque-sh-123456789", "opaque-sh-123456789"},
+		{"quoted _PASSWORD with symbols", `DB_PASSWORD: "hunter2!Secret#2024"`, "hunter2!Secret#2024"},
+		{"quoted _TOKEN with a late symbol", `API_TOKEN: "abcdefghijklmnop!rest-of-secret"`, "rest-of-secret"},
+		{"quoted _PASSWORD with a late symbol", `DB_PASSWORD: "abcdefghijklmnop!rest-of-secret"`, "rest-of-secret"},
+		{"quoted _SECRET with every symbol", `"app_secret": '!@#$%&*()opaque-1234'`, "opaque-1234"},
+		{"dotenv _PASSWORD with symbols", "DB_PASSWORD=p@ssw0rd!2024xyz", "p@ssw0rd!2024xyz"},
+		{"unquoted yaml _TOKEN", "env:\n  DEPLOY_TOKEN: opaque1234567890abcdef\n  OTHER: x", "opaque1234567890abcdef"},
+		{"unquoted yaml _KEY with symbols", "SERVICE_ROLE_KEY: s3cr3t!@#$%&*value", "s3cr3t!@#$%&*value"},
+		{"unquoted yaml _KEY with a comment", "SERVICE_ROLE_KEY: opaque1234567890abcdef  # rotated monthly\r\n", "opaque1234567890abcdef"},
 	}
 	for _, tt := range tests {
 		for name, redact := range map[string]func(string) string{"Redact": Redact, "RedactEvidence": RedactEvidence} {
@@ -172,6 +180,10 @@ func TestRedactKeepsNonSecretKeyAssignments(t *testing.T) {
 		"const MAX_TOKEN = 4096",
 		"const SESSION_TOKEN = generateSessionToken()",
 		"SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY,",
+		"  SESSION_TOKEN: generateSessionToken()",
+		"  DEPLOY_TOKEN: ${{ secrets.DEPLOY_TOKEN }}",
+		"X_KEY=$OTHER_VAR_NAME_LONG",
+		"DEPLOY_TOKEN: short",
 		"key: primary_database_name",
 		"monkey: 'bananas-are-yellow'",
 		"anon: " + "sb_" + "publishable_" + "ACJWlzQHlZjBrEguHvfOxg_3BJgxAaH",
