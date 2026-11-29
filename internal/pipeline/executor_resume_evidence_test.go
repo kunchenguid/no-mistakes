@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -10,6 +11,8 @@ import (
 	"time"
 
 	"github.com/kunchenguid/no-mistakes/internal/config"
+	"github.com/kunchenguid/no-mistakes/internal/db"
+	"github.com/kunchenguid/no-mistakes/internal/git"
 	"github.com/kunchenguid/no-mistakes/internal/ipc"
 	"github.com/kunchenguid/no-mistakes/internal/types"
 )
@@ -70,6 +73,15 @@ func TestExecutor_RecoveredTestCompletionRecordsEvidence(t *testing.T) {
 			database, p, run, repo := setupTest(t)
 			workDir := t.TempDir()
 			initGitRepo(t, workDir)
+			head, err := git.HeadSHA(context.Background(), workDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := database.UpdateRunHeadSHA(run.ID, head); err != nil {
+				t.Fatal(err)
+			}
+			run.HeadSHA = head
+			stamp := &db.ValidationStamp{HeadSHA: head, Destination: "origin:fixture", BaseRef: "main", BaseSHA: "base", TrustedConfigSHA: "trusted", ConfigDigest: "config"}
 			if err := database.UpdateRunStatus(run.ID, types.RunRunning); err != nil {
 				t.Fatal(err)
 			}
@@ -79,6 +91,14 @@ func TestExecutor_RecoveredTestCompletionRecordsEvidence(t *testing.T) {
 			}
 			row, err := database.InsertStepResult(run.ID, gateName)
 			if err != nil {
+				t.Fatal(err)
+			}
+			encoded, err := json.Marshal(stamp)
+			if err != nil {
+				t.Fatal(err)
+			}
+			value := string(encoded)
+			if err := database.SetStepValidationStamp(row.ID, &value); err != nil {
 				t.Fatal(err)
 			}
 			findings := `{"findings":[{"id":"decision","severity":"warning","description":"needs a decision","action":"auto-fix"}]}`
@@ -135,6 +155,7 @@ func TestExecutor_RecoveredTestCompletionRecordsEvidence(t *testing.T) {
 					}
 				}
 			})
+			exec.SetValidationResolver(func(*StepContext) (*db.ValidationStamp, error) { copy := *stamp; return &copy, nil })
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
 			if err := exec.Resume(ctx, run, repo, workDir); err != nil {
@@ -145,7 +166,8 @@ func TestExecutor_RecoveredTestCompletionRecordsEvidence(t *testing.T) {
 				t.Fatal(err)
 			}
 			test := rows[len(rows)-1]
-			if test.StepName != types.StepTest || test.Status != types.StepStatusCompleted || test.EvidenceDigest == nil || *test.EvidenceDigest == "" {
+			var completed db.ValidationStamp
+			if test.StepName != types.StepTest || test.Status != types.StepStatusCompleted || test.ValidationStamp == nil || json.Unmarshal([]byte(*test.ValidationStamp), &completed) != nil || completed.HeadSHA != head || completed.EvidenceDigest == "" {
 				t.Fatalf("recovered Test lacks completed evidence: %+v", test)
 			}
 		})

@@ -51,13 +51,8 @@ type StepResult struct {
 	FailureCause *string
 	// CarriedFrom names the source run's step row that a retried run carried
 	// instead of executing.
-	CarriedFrom *string
-	// EvidenceDigest is the digest of the run's evidence files recorded when
-	// this Test step completed under rerun_resume; nil means none was recorded.
-	// A carried row has none of its own: read the RoundsStepID row's.
-	EvidenceDigest       *string
-	ValidationBaseBranch *string
-	ValidationBaseTip    *string
+	CarriedFrom     *string
+	ValidationStamp *string
 }
 
 // StepFailureCauseAgentInvocation records a step that failed because an
@@ -65,7 +60,7 @@ type StepResult struct {
 // agent-process failure - rather than because of what the step judged.
 const StepFailureCauseAgentInvocation = "agent_invocation"
 
-const stepResultColumns = `id, run_id, step_name, step_order, status, exit_code, duration_ms, log_path, findings_json, error, started_at, completed_at, last_activity_at, last_activity, agent_pid, auto_fix_limit, round_started_at, override_reason, skip_reason, approval_reason, failure_cause, carried_from, review_max_fix_rounds, response_origin, evidence_digest, validation_base_branch, validation_base_tip`
+const stepResultColumns = `id, run_id, step_name, step_order, status, exit_code, duration_ms, log_path, findings_json, error, started_at, completed_at, last_activity_at, last_activity, agent_pid, auto_fix_limit, round_started_at, override_reason, skip_reason, approval_reason, failure_cause, carried_from, review_max_fix_rounds, response_origin, validation_stamp`
 
 // readableStepResultColumns tolerates databases that predate the optional
 // columns. The ci_fix_attempts column is no longer read: the CI step's fix
@@ -77,7 +72,7 @@ func (d *DB) readableStepResultColumns() (string, error) {
 }
 
 func stepScanTargets(s *StepResult) []any {
-	return []any{&s.ID, &s.RunID, &s.StepName, &s.StepOrder, &s.Status, &s.ExitCode, &s.DurationMS, &s.LogPath, &s.FindingsJSON, &s.Error, &s.StartedAt, &s.CompletedAt, &s.LastActivityAt, &s.LastActivity, &s.AgentPID, &s.AutoFixLimit, &s.RoundStartedAt, &s.OverrideReason, &s.SkipReason, &s.ApprovalReason, &s.FailureCause, &s.CarriedFrom, &s.ReviewMaxFixRounds, &s.ResponseOrigin, &s.EvidenceDigest, &s.ValidationBaseBranch, &s.ValidationBaseTip}
+	return []any{&s.ID, &s.RunID, &s.StepName, &s.StepOrder, &s.Status, &s.ExitCode, &s.DurationMS, &s.LogPath, &s.FindingsJSON, &s.Error, &s.StartedAt, &s.CompletedAt, &s.LastActivityAt, &s.LastActivity, &s.AgentPID, &s.AutoFixLimit, &s.RoundStartedAt, &s.OverrideReason, &s.SkipReason, &s.ApprovalReason, &s.FailureCause, &s.CarriedFrom, &s.ReviewMaxFixRounds, &s.ResponseOrigin, &s.ValidationStamp}
 }
 
 func scanStepResult(row interface{ Scan(...any) error }, s *StepResult) error {
@@ -120,24 +115,25 @@ func (d *DB) InsertCarriedStepResult(runID string, source *StepResult) (*StepRes
 	}
 	origin := source.RoundsStepID()
 	s := &StepResult{
-		ID:             newID(),
-		RunID:          runID,
-		StepName:       source.StepName,
-		StepOrder:      source.StepName.Order(),
-		Status:         source.Status,
-		ExitCode:       source.ExitCode,
-		DurationMS:     source.DurationMS,
-		StartedAt:      source.StartedAt,
-		CompletedAt:    source.CompletedAt,
-		AutoFixLimit:   source.AutoFixLimit,
-		OverrideReason: source.OverrideReason,
-		ApprovalReason: source.ApprovalReason,
-		SkipReason:     source.SkipReason,
-		CarriedFrom:    &origin,
+		ID:              newID(),
+		RunID:           runID,
+		StepName:        source.StepName,
+		StepOrder:       source.StepName.Order(),
+		Status:          source.Status,
+		ExitCode:        source.ExitCode,
+		DurationMS:      source.DurationMS,
+		StartedAt:       source.StartedAt,
+		CompletedAt:     source.CompletedAt,
+		AutoFixLimit:    source.AutoFixLimit,
+		OverrideReason:  source.OverrideReason,
+		ApprovalReason:  source.ApprovalReason,
+		SkipReason:      source.SkipReason,
+		CarriedFrom:     &origin,
+		ValidationStamp: source.ValidationStamp,
 	}
 	_, err := d.sql.Exec(
-		`INSERT INTO step_results (id, run_id, step_name, step_order, status, exit_code, duration_ms, started_at, completed_at, auto_fix_limit, override_reason, approval_reason, skip_reason, carried_from) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		s.ID, s.RunID, s.StepName, s.StepOrder, s.Status, s.ExitCode, s.DurationMS, s.StartedAt, s.CompletedAt, s.AutoFixLimit, s.OverrideReason, s.ApprovalReason, s.SkipReason, s.CarriedFrom,
+		`INSERT INTO step_results (id, run_id, step_name, step_order, status, exit_code, duration_ms, started_at, completed_at, auto_fix_limit, override_reason, approval_reason, skip_reason, carried_from, validation_stamp) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		s.ID, s.RunID, s.StepName, s.StepOrder, s.Status, s.ExitCode, s.DurationMS, s.StartedAt, s.CompletedAt, s.AutoFixLimit, s.OverrideReason, s.ApprovalReason, s.SkipReason, s.CarriedFrom, s.ValidationStamp,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("insert carried step result: %w", err)
@@ -212,7 +208,7 @@ func (d *DB) ResetStepsFrom(runID string, stepOrder int) error {
 			findings_json = NULL, error = NULL, started_at = NULL,
 			round_started_at = NULL, completed_at = NULL, last_activity_at = NULL, last_activity = NULL,
 			agent_pid = NULL, auto_fix_limit = NULL, override_reason = NULL, approval_reason = NULL, response_origin = 'unknown',
-			failure_cause = NULL, carried_from = NULL, evidence_digest = NULL, validation_base_branch = NULL, validation_base_tip = NULL
+			failure_cause = NULL, carried_from = NULL, validation_stamp = NULL
 		WHERE run_id = ? AND step_order >= ? AND status != ?`, types.StepStatusPending, runID, stepOrder, types.StepStatusSkipped)
 	if err != nil {
 		return fmt.Errorf("reset steps for revalidation: %w", err)
@@ -529,23 +525,19 @@ func (d *DB) FailStepWithCause(id string, errMsg string, durationMS int64, cause
 	return nil
 }
 
-func (d *DB) SetStepValidationBase(id, branch, tip string) error {
-	result, err := d.sql.Exec(`UPDATE step_results SET validation_base_branch = ?, validation_base_tip = ? WHERE id = ? AND (validation_base_branch IS NULL OR (validation_base_branch = ? AND validation_base_tip = ?))`, branch, tip, id, branch, tip)
-	if err != nil {
-		return err
-	}
-	if n, err := result.RowsAffected(); err != nil || n != 1 {
-		return fmt.Errorf("validation base changed or step is unavailable")
-	}
-	return nil
+type ValidationStamp struct {
+	HeadSHA          string
+	Destination      string
+	BaseRef          string
+	BaseSHA          string
+	TrustedConfigSHA string
+	ConfigDigest     string
+	EvidenceDigest   string
 }
 
-// SetStepEvidenceDigest records the evidence digest of a completed Test step.
-func (d *DB) SetStepEvidenceDigest(id, digest string) error {
-	if _, err := d.sql.Exec(`UPDATE step_results SET evidence_digest = ? WHERE id = ?`, digest, id); err != nil {
-		return fmt.Errorf("record step evidence digest: %w", err)
-	}
-	return nil
+func (d *DB) SetStepValidationStamp(id string, stamp *string) error {
+	_, err := d.sql.Exec(`UPDATE step_results SET validation_stamp = ? WHERE id = ?`, stamp, id)
+	return err
 }
 
 // TouchStepActivity records the latest meaningful activity for an active step

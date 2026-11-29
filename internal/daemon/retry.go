@@ -240,26 +240,12 @@ func (m *RunManager) proveRetry(ctx context.Context, repo *db.Repo, branch, runI
 // resumeRequest is what a rerun launches with. Under the opt-in
 // rerun_resume, the run it continues must have validated exactly that.
 type resumeRequest struct {
-	headSHA, baseSHA, intent, prBaseBranch, planID string
-	skipSteps                                      []types.StepName
-	pin                                            *agentcfg.PiProfile
-	reviewer                                       *agentcfg.ReviewerProfile
+	intent, planID string
+	skipSteps      []types.StepName
 }
 
-// RetryProofResume names the proof that a rerun launches with what the run
-// it would resume validated: the same head, base, intent, PR base branch, and
-// profiles, with no skips and no verification plan.
 const RetryProofResume = "same launch"
 
-// proveResume decides whether a rerun under rerun_resume continues the
-// branch's latest run instead of validating from the start. That run must have
-// failed, or been superseded (by this rerun, once cancelActiveRuns returned),
-// before it pushed, in Review, Test, Document or Lint, and the same-SHA fence
-// must hold: the rerun's head is the run's preserved head and its recorded base
-// is the run's, the trusted default branch is the commit the run's review
-// recorded, every configuration proof axi retry makes holds, and a carried
-// Test's evidence is unchanged. Any refusal names the proof, and the rerun then
-// validates from the start.
 func (m *RunManager) proveResume(ctx context.Context, repo *db.Repo, branch string, req resumeRequest) (*retryLaunch, error) {
 	runs, err := m.db.GetRunsByRepo(repo.ID)
 	if err != nil {
@@ -299,7 +285,7 @@ func (m *RunManager) proveResume(ctx context.Context, repo *db.Repo, branch stri
 	if err != nil {
 		return nil, refuseRetry(source.ID, pipeline.RetryProofCheckpoint, "%v", err)
 	}
-	checkpoint, err := pipeline.PlanResumeCheckpoint(ctx, m.db, source, steps.WithCustomGates(m.steps(), gates), source.EvidencePath())
+	checkpoint, err := pipeline.PlanResumeCheckpoint(m.db, source, steps.WithCustomGates(m.steps(), gates))
 	if err != nil {
 		var refusal *pipeline.RetryRefusal
 		if errors.As(err, &refusal) {
@@ -307,21 +293,12 @@ func (m *RunManager) proveResume(ctx context.Context, repo *db.Repo, branch stri
 		}
 		return nil, err
 	}
-	intentCheck, err := m.proveRetryConfiguration(ctx, repo, source, gates, checkpoint)
-	if err != nil {
-		return nil, refuseRetry(source.ID, "compatible configuration", "%v", err)
-	}
-	if source.Intent != nil && intentCheck.Mode == config.IntentCheckReject {
-		if matches := intentCheck.Match(*source.Intent); len(matches) > 0 {
-			return nil, refuseRetry(source.ID, "compatible configuration", "the run's intent is rejected by configured rules: %s", strings.Join(matches, ", "))
-		}
-	}
 	failed := checkpoint.Failed()
 	sourceError := ""
 	if failed.Error != nil {
 		sourceError = *failed.Error
 	}
-	return &retryLaunch{source: source, gates: gates, checkpoint: checkpoint, intentCheck: intentCheck, link: db.RunRetry{
+	return &retryLaunch{source: source, gates: gates, checkpoint: checkpoint, link: db.RunRetry{
 		SourceRunID:       source.ID,
 		StepName:          failed.StepName,
 		SourceRound:       checkpoint.Round,
@@ -333,30 +310,11 @@ func (m *RunManager) proveResume(ctx context.Context, repo *db.Repo, branch stri
 // proveResumeLaunch requires the rerun to launch with what source validated.
 // An empty intent adopts the source's, as a carried Intent step would.
 func proveResumeLaunch(source *db.Run, req resumeRequest) error {
-	if req.headSHA != source.HeadSHA {
-		return fmt.Errorf("the rerun's head %s is not the run's head %s", req.headSHA, source.HeadSHA)
-	}
-	if req.baseSHA != source.BaseSHA {
-		return fmt.Errorf("the rerun's base %s is not the run's base %s", req.baseSHA, source.BaseSHA)
-	}
 	if req.intent != "" && (source.Intent == nil || *source.Intent != req.intent) {
 		return fmt.Errorf("the rerun's intent is not the run's intent")
 	}
-	sourceBase := ""
-	if source.PRBaseBranch != nil {
-		sourceBase = strings.TrimSpace(*source.PRBaseBranch)
-	}
-	if strings.TrimSpace(req.prBaseBranch) != sourceBase {
-		return fmt.Errorf("the rerun's PR base branch is not the run's")
-	}
 	if len(req.skipSteps) > 0 {
 		return fmt.Errorf("the rerun skips steps")
-	}
-	if !reflect.DeepEqual(req.pin, source.PiProfile) {
-		return fmt.Errorf("the rerun's model profile is not the run's")
-	}
-	if !reflect.DeepEqual(req.reviewer, source.ReviewerProfile) {
-		return fmt.Errorf("the rerun's reviewer profile is not the run's")
 	}
 	return nil
 }
@@ -507,74 +465,7 @@ func (m *RunManager) proveConfigurationMatches(ctx context.Context, source *db.R
 	if err := m.proveCarriedReviewConfig(globalCfg, currentRepoCfg, carried); err != nil {
 		return err
 	}
-	if checkpoint.Resume {
-		repo, err := m.db.GetRepo(source.RepoID)
-		if err != nil || repo == nil {
-			return fmt.Errorf("read validation base repository: %v", err)
-		}
-		branch, tip, err := steps.ResolveValidationBase(ctx, &pipeline.StepContext{Ctx: ctx, Run: source, Repo: repo, Config: cfg, WorkDir: m.paths.RepoDir(repo.ID)})
-		if err != nil {
-			return fmt.Errorf("resolve live validation base: %w", err)
-		}
-		for _, row := range checkpoint.Steps[:checkpoint.Index+1] {
-			if row.StepName != types.StepReview && (row == checkpoint.Failed() || row.StepName.Order() < types.StepReview.Order()) {
-				continue
-			}
-			origin, err := m.db.GetStepResult(row.RoundsStepID())
-			if err != nil {
-				return err
-			}
-			if origin == nil || origin.ValidationBaseBranch == nil || origin.ValidationBaseTip == nil || *origin.ValidationBaseBranch != branch || *origin.ValidationBaseTip != tip {
-				return fmt.Errorf("step %s has no matching live validation base", row.StepName)
-			}
-		}
-		if err := m.proveResumeReview(globalCfg, currentRepoCfg, cfg.TrustedConfigSHA, checkpoint); err != nil {
-			return err
-		}
-	}
 	return m.proveCarriedAgent(ctx, source, cfg, carried)
-}
-
-// proveResumeReview is a resume's base and configuration proof: the run's
-// Review, carried or the failed step itself, must have recorded the trusted
-// default-branch commit and the configuration it ran under, the trusted
-// default branch must still be exactly that commit, and a failed Review's
-// recorded configuration must still be the one a new run would use (a carried
-// Review's is proven by proveCarriedReviewConfig).
-func (m *RunManager) proveResumeReview(globalCfg *config.GlobalConfig, current *config.RepoConfig, trustedSHA string, checkpoint *pipeline.RetryCheckpoint) error {
-	var review *db.StepResult
-	for _, row := range checkpoint.Steps[:checkpoint.Index+1] {
-		if row.StepName == types.StepReview {
-			review = row
-		}
-	}
-	if review == nil {
-		return fmt.Errorf("the run has no %s step to prove its base by", types.StepReview)
-	}
-	rounds, err := m.db.GetRoundsByStep(review.RoundsStepID())
-	if err != nil {
-		return fmt.Errorf("read the review rounds: %w", err)
-	}
-	recorded := ""
-	for _, round := range rounds {
-		if round.TrustedConfigSHA != nil && *round.TrustedConfigSHA != "" {
-			recorded = *round.TrustedConfigSHA
-		}
-	}
-	if recorded == "" {
-		return fmt.Errorf("the run's review recorded no trusted default-branch commit, so its base cannot be proven unchanged")
-	}
-	if trustedSHA != recorded {
-		current := trustedSHA
-		if current == "" {
-			current = "unresolved"
-		}
-		return fmt.Errorf("the trusted default branch is now %s, not %s as when the run's review ran, so a fresh run would validate against a different base", current, recorded)
-	}
-	if checkpoint.Failed() != review {
-		return nil
-	}
-	return m.proveReviewRoundsConfig(globalCfg, current, rounds)
 }
 
 // proveCarriedReviewConfig compares the configuration a carried Review ran
@@ -760,10 +651,30 @@ func reviewCandidateConfigs(cfg *config.Config, entry config.ReviewAgent) []*con
 // then carries the failed run's Review conversation into the run's own
 // evidence directory. It refuses, naming the proof, before the audit link or
 // any carried step exists.
-func (r *retryLaunch) proveAtLaunch(ctx context.Context, m *RunManager, globalCfg *config.GlobalConfig, cfg *config.Config, repoCfg *config.RepoConfig, trustedSHA, runID string) error {
+func (r *retryLaunch) proveAtLaunch(ctx context.Context, m *RunManager, globalCfg *config.GlobalConfig, cfg *config.Config, repoCfg *config.RepoConfig, trustedSHA, workDir string, repo *db.Repo, run *db.Run) error {
+	runID := run.ID
 	launched := *cfg
 	launched.TrustedConfigSHA = trustedSHA
-	if err := m.proveConfigurationMatches(ctx, r.source, globalCfg, &launched, repoCfg, r.gates, r.checkpoint); err != nil {
+	if r.checkpoint.Resume {
+		if !steps.IsDemoMode() {
+			if err := launched.ResolveAgent(ctx, exec.LookPath); err != nil {
+				return err
+			}
+		}
+		checkpoint, err := pipeline.PlanResumeCheckpoint(m.db, r.source, steps.WithCustomGates(m.steps(), cfg.Gates))
+		if err != nil {
+			return err
+		}
+		stamp, err := steps.ResolveValidationStamp(&pipeline.StepContext{Ctx: ctx, Run: run, Repo: repo, Config: &launched, WorkDir: workDir})
+		if err != nil {
+			return err
+		}
+		if err := pipeline.ProveResumeStamps(ctx, checkpoint, stamp, r.source.EvidencePath()); err != nil {
+			return err
+		}
+		r.checkpoint = checkpoint
+		r.link.CheckpointHeadSHA = stamp.HeadSHA
+	} else if err := m.proveConfigurationMatches(ctx, r.source, globalCfg, &launched, repoCfg, r.gates, r.checkpoint); err != nil {
 		return refuseRetry(r.source.ID, "compatible configuration", "%v", err)
 	}
 	if r.delivery {

@@ -13,10 +13,9 @@ import (
 	"github.com/kunchenguid/no-mistakes/internal/integration"
 	"github.com/kunchenguid/no-mistakes/internal/pipeline"
 	"github.com/kunchenguid/no-mistakes/internal/scm"
-	"github.com/kunchenguid/no-mistakes/internal/types"
 )
 
-func TestResumeBaseRecordsEffectiveBranchAndTip(t *testing.T) {
+func TestResumeStampDoesNotEnforceAnImmutableLiveBase(t *testing.T) {
 	for _, selected := range []bool{false, true} {
 		name := "origin"
 		if selected {
@@ -26,31 +25,23 @@ func TestResumeBaseRecordsEffectiveBranchAndTip(t *testing.T) {
 			dir, base, head := setupGitRepo(t)
 			sctx := newTestContextWithDBRecords(t, nil, dir, base, head, config.Commands{})
 			sctx.Config.RerunResume = true
+			sctx.Config.ReplayGlobalYAML, sctx.Config.ReplayRepoYAML = []byte("global"), []byte("repo")
 			branch := "release"
 			sctx.Run.PRBaseBranch = &branch
 			ensureLocalBranch(t, dir, branch, base)
 			if selected {
 				sctx.Run.Integration = &integration.Destination{Remote: "origin", URL: dir, TransportURL: dir, DefaultBranch: "main", Key: "0123456789abcdef"}
 			}
-			row, err := sctx.DB.InsertStepResult(sctx.Run.ID, types.StepReview)
-			if err != nil {
-				t.Fatal(err)
-			}
-			sctx.StepResultID = row.ID
-			if got, err := resolveBranchBaseSHA(sctx.Ctx, sctx, sctx.Run.BaseSHA, effectivePRBaseBranch(sctx)); err != nil || got != base {
+			if got, err := resolveBranchBaseSHA(sctx.Ctx, sctx, sctx.Run.BaseSHA, branch); err != nil || got != base {
 				t.Fatalf("initial base = %q, %v; want %s", got, err, base)
 			}
-			row, err = sctx.DB.GetStepResult(row.ID)
-			if err != nil || row.ValidationBaseBranch == nil || *row.ValidationBaseBranch != branch || row.ValidationBaseTip == nil || *row.ValidationBaseTip != base {
-				t.Fatalf("recorded base = %+v, %v; want release at %s", row, err, base)
-			}
+			first := *sctx.ValidationStamp
 			gitCmd(t, dir, "update-ref", "refs/heads/release", head)
-			if _, err := resolveBranchBaseSHA(sctx.Ctx, sctx, sctx.Run.BaseSHA, branch); err == nil {
-				t.Fatal("same validation step accepted a moved effective base")
+			if got, err := resolveBranchBaseSHA(sctx.Ctx, sctx, sctx.Run.BaseSHA, branch); err != nil || got != head {
+				t.Fatalf("live turn rejected new base: %q, %v; want %s", got, err, head)
 			}
-			gotBranch, tip, err := ResolveValidationBase(context.Background(), sctx)
-			if err != nil || gotBranch != branch || tip != head {
-				t.Fatalf("live base = %q %q, %v; want release at %s", gotBranch, tip, err, head)
+			if first.BaseRef != branch || first.BaseSHA != base || sctx.ValidationStamp.BaseRef != branch || sctx.ValidationStamp.BaseSHA != head {
+				t.Fatalf("validation did not capture each turn's actual base: first=%+v latest=%+v", first, sctx.ValidationStamp)
 			}
 		})
 	}

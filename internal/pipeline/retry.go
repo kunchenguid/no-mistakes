@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 
@@ -140,12 +141,10 @@ func PlanRetryCheckpoint(database *db.DB, run *db.Run, steps []Step) (*RetryChec
 
 // PlanResumeCheckpoint is PlanRetryCheckpoint for a rerun under the opt-in
 // rerun_resume: a run that never pushed continues from a failed Review, Test,
-// Document or Lint step whatever the cause, and may carry Test and Document,
-// but only while Test's evidence is exactly what it recorded when it
-// completed. evidenceDir is the run's evidence directory. A run that pushed is
-// never resumed, and neither is one with a skipped step, because a per-run
-// skip is not recorded apart from the step's outcome.
-func PlanResumeCheckpoint(ctx context.Context, database *db.DB, run *db.Run, steps []Step, evidenceDir string) (*RetryCheckpoint, error) {
+// Document or Lint step whatever the cause. A run that pushed is never
+// resumed, and neither is one with a skipped step, because a per-run skip is
+// not recorded apart from the step's outcome.
+func PlanResumeCheckpoint(database *db.DB, run *db.Run, steps []Step) (*RetryCheckpoint, error) {
 	rows, failed, err := checkpointRows(database, run, steps)
 	if err != nil {
 		return nil, err
@@ -162,31 +161,36 @@ func PlanResumeCheckpoint(ctx context.Context, database *db.DB, run *db.Run, ste
 			return nil, refuseCheckpoint(RetryProofCheckpoint, "step %s was skipped, and a rerun cannot tell whether it would skip it too", step.StepName)
 		}
 	}
-	for _, carried := range rows[:failed] {
-		if carried.StepName != types.StepTest {
-			continue
-		}
-		origin, err := database.GetStepResult(carried.RoundsStepID())
-		if err != nil {
-			return nil, fmt.Errorf("read step %s: %w", carried.StepName, err)
-		}
-		if origin == nil || origin.EvidenceDigest == nil {
-			return nil, refuseCheckpoint(RetryProofEvidence, "step %s recorded no evidence digest when it completed, so its evidence cannot be proven unchanged", carried.StepName)
-		}
-		digest, err := EvidenceDigest(ctx, evidenceDir)
-		if err != nil {
-			return nil, refuseCheckpoint(RetryProofEvidence, "the run's evidence cannot be read: %v", err)
-		}
-		if digest != *origin.EvidenceDigest {
-			return nil, refuseCheckpoint(RetryProofEvidence, "the run's evidence changed since step %s completed", carried.StepName)
-		}
-	}
 	checkpoint, err := failedStepCheckpoint(database, rows, failed)
 	if err != nil {
 		return nil, err
 	}
 	checkpoint.Resume = true
 	return checkpoint, nil
+}
+
+func ProveResumeStamps(ctx context.Context, checkpoint *RetryCheckpoint, candidate *db.ValidationStamp, evidenceDir string) error {
+	if candidate == nil || candidate.HeadSHA == "" || candidate.Destination == "" || candidate.BaseRef == "" || candidate.BaseSHA == "" || candidate.TrustedConfigSHA == "" || candidate.ConfigDigest == "" {
+		return refuseCheckpoint(RetryProofCheckpoint, "replacement validation identity is unavailable")
+	}
+	for _, carried := range checkpoint.Steps[:checkpoint.Index] {
+		var stamp db.ValidationStamp
+		if carried.ValidationStamp == nil || json.Unmarshal([]byte(*carried.ValidationStamp), &stamp) != nil {
+			return refuseCheckpoint(RetryProofCheckpoint, "step %s recorded no validation stamp", carried.StepName)
+		}
+		expected := *candidate
+		var err error
+		if carried.StepName == types.StepTest {
+			expected.EvidenceDigest, err = EvidenceDigest(ctx, evidenceDir)
+			if err != nil {
+				return refuseCheckpoint(RetryProofEvidence, "the run's evidence cannot be read: %v", err)
+			}
+		}
+		if stamp != expected {
+			return refuseCheckpoint(RetryProofCheckpoint, "step %s validated a different head, destination, base, configuration or evidence", carried.StepName)
+		}
+	}
+	return nil
 }
 
 // checkpointRows reads run's step record and proves its shape against steps:

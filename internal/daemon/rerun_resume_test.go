@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -8,12 +9,11 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/kunchenguid/no-mistakes/internal/agentcfg"
 	"github.com/kunchenguid/no-mistakes/internal/db"
+	"github.com/kunchenguid/no-mistakes/internal/git"
 	"github.com/kunchenguid/no-mistakes/internal/ipc"
 	"github.com/kunchenguid/no-mistakes/internal/paths"
 	"github.com/kunchenguid/no-mistakes/internal/pipeline"
-	"github.com/kunchenguid/no-mistakes/internal/pipeline/steps"
 	"github.com/kunchenguid/no-mistakes/internal/types"
 )
 
@@ -27,24 +27,16 @@ type resumeStep struct {
 	fail  bool
 	park  bool
 	block chan struct{}
+	after func(*pipeline.StepContext) error
 }
 
 func (s *resumeStep) Name() types.StepName { return s.name }
 
 func (s *resumeStep) Execute(sctx *pipeline.StepContext) (*pipeline.StepOutcome, error) {
 	s.runs.Add(1)
-	if sctx.Config.RerunResume && s.name.Order() >= types.StepReview.Order() {
-		branch, tip, err := steps.ResolveValidationBase(sctx.Ctx, sctx)
-		if err != nil {
-			return nil, err
-		}
-		if err := sctx.DB.SetStepValidationBase(sctx.StepResultID, branch, tip); err != nil {
-			return nil, err
-		}
-	}
 	s.mu.Lock()
-	fail, park, block := s.fail, s.park, s.block
-	s.fail, s.park, s.block = false, false, nil
+	fail, park, block, after := s.fail, s.park, s.block, s.after
+	s.fail, s.park, s.block, s.after = false, false, nil, nil
 	s.mu.Unlock()
 	if park {
 		return &pipeline.StepOutcome{NeedsApproval: true, Findings: `{"findings":[],"summary":"needs a decision"}`}, nil
@@ -53,6 +45,11 @@ func (s *resumeStep) Execute(sctx *pipeline.StepContext) (*pipeline.StepOutcome,
 		close(block)
 		<-sctx.Ctx.Done()
 		return nil, sctx.Ctx.Err()
+	}
+	if after != nil {
+		if err := after(sctx); err != nil {
+			return nil, err
+		}
 	}
 	if fail {
 		return nil, errors.New("2 tests failed")
@@ -78,13 +75,16 @@ func (s *resumeStep) arm(fail bool, block chan struct{}) {
 // Review, Test, Document and Lint, with rerun_resume on unless the global
 // configuration says otherwise.
 type resumeFixture struct {
-	p      *paths.Paths
-	d      *db.DB
-	repo   *db.Repo
-	main   string
-	head   string
-	steps  map[types.StepName]*resumeStep
-	client *ipc.Client
+	p          *paths.Paths
+	d          *db.DB
+	repo       *db.Repo
+	main       string
+	head       string
+	steps      map[types.StepName]*resumeStep
+	client     *ipc.Client
+	prBase     string
+	baseRemote string
+	rerunBase  string
 }
 
 var resumeSteps = []types.StepName{types.StepRebase, types.StepReview, types.StepTest, types.StepDocument, types.StepLint}
@@ -131,7 +131,7 @@ func (f *resumeFixture) commit(t *testing.T, name string) string {
 func (f *resumeFixture) push(t *testing.T) string {
 	t.Helper()
 	var result ipc.PushReceivedResult
-	if err := f.client.Call(ipc.MethodPushReceived, &ipc.PushReceivedParams{Gate: f.p.RepoDir(f.repo.ID), Ref: "refs/heads/feature", Old: f.main, New: f.head}, &result); err != nil {
+	if err := f.client.Call(ipc.MethodPushReceived, &ipc.PushReceivedParams{Gate: f.p.RepoDir(f.repo.ID), Ref: "refs/heads/feature", Old: f.main, New: f.head, PRBaseBranch: f.prBase}, &result); err != nil {
 		t.Fatal(err)
 	}
 	return result.RunID
@@ -140,7 +140,7 @@ func (f *resumeFixture) push(t *testing.T) string {
 func (f *resumeFixture) rerun(t *testing.T) *db.Run {
 	t.Helper()
 	var result ipc.RerunResult
-	if err := f.client.Call(ipc.MethodRerun, &ipc.RerunParams{RepoID: f.repo.ID, Branch: "feature"}, &result); err != nil {
+	if err := f.client.Call(ipc.MethodRerun, &ipc.RerunParams{RepoID: f.repo.ID, Branch: "feature", BaseRemote: f.baseRemote, PRBaseBranch: f.rerunBase}, &result); err != nil {
 		t.Fatalf("rerun: %v", err)
 	}
 	return waitForRunTerminalState(t, f.d, result.RunID)
@@ -226,8 +226,6 @@ func TestRerunResumesFromTheFailedStepWhateverItsCause(t *testing.T) {
 	}
 }
 
-// The fence reads the configuration provenance Review rounds record, so
-// rerun_resume records it even when eval capture is off.
 func TestRerunResumesWithEvalProvenanceCaptureOff(t *testing.T) {
 	f := newResumeFixture(t, rerunResumeOn+"eval:\n  capture_provenance: false\n")
 	source := f.failAt(t, types.StepLint)
@@ -290,69 +288,123 @@ func TestRerunResumesARunItSupersedesAtAGate(t *testing.T) {
 	f.assertResumed(t, source, rerun, types.StepTest, before)
 }
 
-func TestRerunValidatesFromTheStartWhenTheFenceBreaks(t *testing.T) {
+func TestRerunResumeStampFence(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		break_ func(t *testing.T, f *resumeFixture, source *db.Run)
+		name    string
+		prepare func(t *testing.T, f *resumeFixture)
+		change  func(t *testing.T, f *resumeFixture, source *db.Run)
+		failed  types.StepName
+		resumes bool
 	}{
-		{name: "head", break_: func(t *testing.T, f *resumeFixture, _ *db.Run) {
+		{name: "all equal", resumes: true},
+		{name: "head", change: func(t *testing.T, f *resumeFixture, _ *db.Run) {
 			f.head = f.commit(t, "later.txt")
 		}},
-		{name: "base", break_: func(t *testing.T, f *resumeFixture, _ *db.Run) {
-			gitCmd(t, f.repo.WorkingPath, "checkout", "main")
+		{name: "housekeeping head", prepare: armHousekeepingCommit},
+		{name: "failed housekeeping head", prepare: armHousekeepingCommit, failed: types.StepDocument},
+		{name: "base ref", change: func(t *testing.T, f *resumeFixture, _ *db.Run) { f.rerunBase = "main" }},
+		{name: "release base", change: func(t *testing.T, f *resumeFixture, _ *db.Run) {
+			gitCmd(t, f.repo.WorkingPath, "checkout", "release")
 			f.commit(t, "upstream.txt")
+			if got := gitOutput(t, f.p.RepoDir(f.repo.ID), "rev-parse", "refs/heads/main"); got != f.main {
+				t.Fatal("main moved")
+			}
 		}},
-		{name: "config", break_: func(t *testing.T, f *resumeFixture, _ *db.Run) {
+		{name: "destination", change: func(t *testing.T, f *resumeFixture, _ *db.Run) {
+			custom := filepath.Join(t.TempDir(), "custom.git")
+			gitCmd(t, "", "clone", "--bare", f.p.RepoDir(f.repo.ID), custom)
+			gitCmd(t, custom, "symbolic-ref", "HEAD", "refs/heads/main")
+			gitCmd(t, f.repo.WorkingPath, "remote", "add", "custom", custom)
+			f.baseRemote = "custom"
+		}},
+		{name: "destination and base", change: func(t *testing.T, f *resumeFixture, _ *db.Run) {
+			custom := filepath.Join(t.TempDir(), "custom.git")
+			gitCmd(t, "", "clone", "--bare", f.p.RepoDir(f.repo.ID), custom)
+			gitCmd(t, custom, "symbolic-ref", "HEAD", "refs/heads/main")
+			gitCmd(t, custom, "update-ref", "refs/heads/release", f.head)
+			gitCmd(t, f.repo.WorkingPath, "remote", "add", "custom", custom)
+			f.baseRemote = "custom"
+		}},
+		{name: "config", change: func(t *testing.T, f *resumeFixture, _ *db.Run) {
 			if err := os.WriteFile(f.p.ConfigFile(), []byte(rerunResumeOn+"agent_timeout: 31m\n"), 0o644); err != nil {
 				t.Fatal(err)
 			}
 		}},
-		{name: "evidence", break_: func(t *testing.T, f *resumeFixture, source *db.Run) {
+		{name: "trusted config", change: func(t *testing.T, f *resumeFixture, _ *db.Run) {
+			gitCmd(t, f.repo.WorkingPath, "checkout", "main")
+			f.commit(t, "trusted-only.txt")
+		}},
+		{name: "evidence", change: func(t *testing.T, f *resumeFixture, source *db.Run) {
 			if err := os.WriteFile(filepath.Join(source.EvidencePath(), "late.txt"), []byte("late"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "missing stamp", change: func(t *testing.T, f *resumeFixture, source *db.Run) {
+			rows, err := f.d.GetStepsByRun(source.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := f.d.SetStepValidationStamp(rows[2].ID, nil); err != nil {
 				t.Fatal(err)
 			}
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newResumeFixture(t, rerunResumeOn)
-			source := f.failAt(t, types.StepLint)
-			tc.break_(t, f, source)
+			f.prBase = "release"
+			gitCmd(t, f.repo.WorkingPath, "branch", "release", f.main)
+			gitCmd(t, f.repo.WorkingPath, "push", "gate", "release")
+			if tc.prepare != nil {
+				tc.prepare(t, f)
+			}
+			failed := tc.failed
+			if failed == "" {
+				failed = types.StepLint
+			}
+			source := f.failAt(t, failed)
+			rows, err := f.d.GetStepsByRun(source.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var tested db.ValidationStamp
+			if rows[2].ValidationStamp == nil || json.Unmarshal([]byte(*rows[2].ValidationStamp), &tested) != nil || tested.HeadSHA != f.head || tested.BaseRef != "release" || tested.BaseSHA != f.main || tested.EvidenceDigest == "" {
+				t.Fatalf("Test did not stamp its actual input and evidence: %+v", tested)
+			}
+			if tc.change != nil {
+				tc.change(t, f, source)
+			}
 			before := f.counts()
-			f.assertFullValidation(t, f.rerun(t), before)
+			if tc.resumes {
+				f.assertResumed(t, source, f.rerun(t), failed, before)
+			} else {
+				f.assertFullValidation(t, f.rerun(t), before)
+			}
 		})
 	}
 }
 
-func TestRerunValidatesAgainWhenReleaseMovesButMainDoesNot(t *testing.T) {
-	for _, moved := range []bool{false, true} {
-		t.Run(map[bool]string{false: "unchanged", true: "moved"}[moved], func(t *testing.T) {
-			f := newResumeFixture(t, rerunResumeOn)
-			gitCmd(t, f.repo.WorkingPath, "branch", "release", f.main)
-			gitCmd(t, f.repo.WorkingPath, "push", "gate", "release")
-			f.steps[types.StepLint].arm(true, nil)
-			var result ipc.PushReceivedResult
-			if err := f.client.Call(ipc.MethodPushReceived, &ipc.PushReceivedParams{Gate: f.p.RepoDir(f.repo.ID), Ref: "refs/heads/feature", Old: f.main, New: f.head, PRBaseBranch: "release"}, &result); err != nil {
-				t.Fatal(err)
-			}
-			source := waitForRunTerminalState(t, f.d, result.RunID)
-			if source.Status != types.RunFailed || source.PRBaseBranch == nil || *source.PRBaseBranch != "release" {
-				t.Fatalf("source = %+v, want a release-targeted failure", source)
-			}
-			before := f.counts()
-			if moved {
-				gitCmd(t, f.repo.WorkingPath, "checkout", "release")
-				f.commit(t, "release-only.txt")
-			}
-			if got := gitOutput(t, f.p.RepoDir(f.repo.ID), "rev-parse", "refs/heads/main"); got != f.main {
-				t.Fatal("main moved")
-			}
-			if moved {
-				f.assertFullValidation(t, f.rerun(t), before)
-			} else {
-				f.assertResumed(t, source, f.rerun(t), types.StepLint, before)
-			}
-		})
+func armHousekeepingCommit(t *testing.T, f *resumeFixture) {
+	t.Helper()
+	step := f.steps[types.StepDocument]
+	step.mu.Lock()
+	step.after = func(sctx *pipeline.StepContext) error {
+		if err := os.WriteFile(filepath.Join(sctx.WorkDir, "housekeeping.txt"), []byte("housekeeping"), 0o644); err != nil {
+			return err
+		}
+		if err := git.CommitAll(sctx.Ctx, sctx.WorkDir, "housekeeping"); err != nil {
+			return err
+		}
+		head, err := git.HeadSHA(sctx.Ctx, sctx.WorkDir)
+		if err != nil {
+			return err
+		}
+		if err := sctx.DB.UpdateRunHeadSHA(sctx.Run.ID, head); err != nil {
+			return err
+		}
+		sctx.Run.HeadSHA = head
+		return nil
 	}
+	step.mu.Unlock()
 }
 
 func TestRerunFallsBackWhenCarriedConversationWasRemoved(t *testing.T) {
@@ -384,21 +436,20 @@ func TestTestRecordsNoEvidenceDigestWithoutRerunResume(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rows[2].EvidenceDigest != nil {
-		t.Fatalf("test evidence digest = %q, want none recorded without rerun_resume", *rows[2].EvidenceDigest)
+	if rows[2].ValidationStamp != nil {
+		t.Fatalf("test evidence digest = %q, want none recorded without rerun_resume", *rows[2].ValidationStamp)
 	}
 	f = newResumeFixture(t, rerunResumeOn)
 	source = f.failAt(t, types.StepLint)
-	if rows, err = f.d.GetStepsByRun(source.ID); err != nil || rows[2].EvidenceDigest == nil {
+	if rows, err = f.d.GetStepsByRun(source.ID); err != nil || rows[2].ValidationStamp == nil {
 		t.Fatalf("test row = %+v (err %v), want an evidence digest under rerun_resume", rows[2], err)
 	}
 }
 
 func TestProveResumeLaunchRequiresTheRunsOwnLaunch(t *testing.T) {
-	intent, base := "keep it", "  release  "
-	pin := &agentcfg.PiProfile{Model: "m", Effort: "high"}
-	source := &db.Run{HeadSHA: "head", BaseSHA: "base", Intent: &intent, PRBaseBranch: &base, PiProfile: pin}
-	same := resumeRequest{headSHA: "head", baseSHA: "base", intent: intent, prBaseBranch: "release", pin: &agentcfg.PiProfile{Model: "m", Effort: "high"}}
+	intent := "keep it"
+	source := &db.Run{Intent: &intent}
+	same := resumeRequest{intent: intent}
 	if err := proveResumeLaunch(source, same); err != nil {
 		t.Fatalf("same launch refused: %v", err)
 	}
@@ -408,13 +459,8 @@ func TestProveResumeLaunchRequiresTheRunsOwnLaunch(t *testing.T) {
 		t.Fatalf("a launch adopting the run's intent refused: %v", err)
 	}
 	for name, change := range map[string]func(*resumeRequest){
-		"head":           func(r *resumeRequest) { r.headSHA = "other" },
-		"base":           func(r *resumeRequest) { r.baseSHA = "other" },
-		"intent":         func(r *resumeRequest) { r.intent = "something else" },
-		"pr base branch": func(r *resumeRequest) { r.prBaseBranch = "main" },
-		"skip":           func(r *resumeRequest) { r.skipSteps = []types.StepName{types.StepTest} },
-		"model profile":  func(r *resumeRequest) { r.pin = nil },
-		"reviewer":       func(r *resumeRequest) { r.reviewer = &agentcfg.ReviewerProfile{Agent: types.AgentClaude} },
+		"intent": func(r *resumeRequest) { r.intent = "something else" },
+		"skip":   func(r *resumeRequest) { r.skipSteps = []types.StepName{types.StepTest} },
 	} {
 		req := same
 		change(&req)
