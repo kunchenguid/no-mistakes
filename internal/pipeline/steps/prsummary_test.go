@@ -1226,6 +1226,35 @@ func TestBuildTestingSummaryForPR_RedactsReorderedHARHeaderEntry(t *testing.T) {
 	}
 }
 
+// TestBuildTestingSummaryForPR_RedactsColoredHeaders pins that a terminal
+// escape between a header name and its colon cannot hide the value: the PR
+// body drops the escape, so redaction must see the text without it, for both
+// an embedded evidence file and inline artifact content.
+func TestBuildTestingSummaryForPR_RedactsColoredHeaders(t *testing.T) {
+	t.Parallel()
+	evidenceRoot := filepath.Join(t.TempDir(), "evidence", "run-123")
+	body := "> GET /api/me\n> Authorization\x1b[0m: Bearer opaque-file-token-1\n< 200 OK\n"
+	localPath := writeTempEvidenceFile(t, evidenceRoot, "trace.txt", []byte(body))
+	findings := fmt.Sprintf(`{"findings":[],"summary":"","testing_summary":"Evidence was collected.","artifacts":[{"label":"HTTP trace","path":%q},{"label":"Inline log","content":"Cookie\u001b[0m: sid=opaque-inline-token-2"}]}`, localPath)
+	steps := []*db.StepResult{
+		{ID: "s1", StepName: types.StepTest, Status: types.StepStatusCompleted, FindingsJSON: &findings},
+	}
+	rounds := map[string][]*db.StepRound{
+		"s1": {{Round: 1, Trigger: "initial", FindingsJSON: &findings, DurationMS: 300}},
+	}
+
+	md := BuildTestingSummaryForPR(steps, rounds, "git@github.com:example/widgets.git", "abc123", t.TempDir(), evidenceRoot, nil)
+
+	for _, leak := range []string{"opaque-file-token-1", "opaque-inline-token-2"} {
+		if strings.Contains(md, leak) {
+			t.Fatalf("did not expect %q in the PR body, got:\n%s", leak, md)
+		}
+	}
+	if !strings.Contains(md, "> GET /api/me\n> [REDACTED]\n< 200 OK") {
+		t.Fatalf("expected the trace to be embedded redacted, got:\n%s", md)
+	}
+}
+
 // TestReadEmbeddedArtifactTextDrawsOnOneReadBudget pins that every read
 // spends the shared budget by the file's size, and that a file larger than
 // what is left is not read at all, while a later file that fits still is.

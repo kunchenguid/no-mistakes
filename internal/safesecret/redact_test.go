@@ -74,6 +74,8 @@ func TestRedactEvidence(t *testing.T) {
 		{"har field between name and value", `{"name":"Cookie","comment":"x","value":"sid=opaque-mid-1"}`, "opaque-mid-1"},
 		{"har field between value and name", `{"value":"Bearer opaque-mid-2","comment":"{x}","name":"Authorization"}`, "opaque-mid-2"},
 		{"pretty-printed har", "{\n  \"name\": \"Authorization\",\n  \"value\": \"Bearer opaque-okta\"\n}", "opaque-okta"},
+		{"colored header name", "Authorization\x1b[0m: Bearer opaque-token-1234", "opaque-token-1234"},
+		{"colored cookie name", "\x1b[1;34m< Set-Cookie\x1b[0m: sid=opaque-colored-5", "opaque-colored-5"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -155,6 +157,8 @@ func TestRedactSecretKeyAssignments(t *testing.T) {
 		{"quoted _PASSWORD with a late symbol", `DB_PASSWORD: "abcdefghijklmnop!rest-of-secret"`, "rest-of-secret"},
 		{"quoted _SECRET with every symbol", `"app_secret": '!@#$%&*()opaque-1234'`, "opaque-1234"},
 		{"dotenv _PASSWORD with symbols", "DB_PASSWORD=p@ssw0rd!2024xyz", "p@ssw0rd!2024xyz"},
+		{"json _PASSWORD with an escaped double quote", `{"DB_PASSWORD":"abcdefghijklmnop\"rest-of-password"}`, "rest-of-password"},
+		{"quoted _PASSWORD with an escaped single quote", `db_password = 'abcdefghijklmnop\'rest-of-password'`, "rest-of-password"},
 		{"unquoted yaml _TOKEN", "env:\n  DEPLOY_TOKEN: opaque1234567890abcdef\n  OTHER: x", "opaque1234567890abcdef"},
 		{"unquoted yaml _KEY with symbols", "SERVICE_ROLE_KEY: s3cr3t!@#$%&*value", "s3cr3t!@#$%&*value"},
 		{"unquoted yaml _KEY with a comment", "SERVICE_ROLE_KEY: opaque1234567890abcdef  # rotated monthly\r\n", "opaque1234567890abcdef"},

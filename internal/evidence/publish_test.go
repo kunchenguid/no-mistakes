@@ -568,6 +568,23 @@ func TestPublish_RedactsReorderedHARHeaderEntries(t *testing.T) {
 	}
 }
 
+// TestPublish_RedactsColoredHeaders pins that a terminal escape between a
+// header name and its colon does not let the value onto the evidence branch.
+func TestPublish_RedactsColoredHeaders(t *testing.T) {
+	remote, work := newRepoWithRemote(t)
+	text := "\x1b[1m> Authorization\x1b[0m: Bearer opaque-token-1234\n< 200 OK\n"
+	source := writeEvidence(t, t.TempDir(), map[string]string{"logs/trace.txt": text})
+
+	result, err := Publish(context.Background(), baseRequest(remote, work, source))
+	if err != nil {
+		t.Fatalf("Publish: %v", err)
+	}
+	got := runGit(t, remote, "cat-file", "-p", result.CommitSHA+":.no-mistakes/evidence/fm/add-login/logs/trace.txt")
+	if want := "> [REDACTED]\n< 200 OK"; got != want {
+		t.Errorf("published text = %q, want %q", got, want)
+	}
+}
+
 // TestPublish_RedactsSecretsInNonUTF8TextEvidence pins that one invalid
 // UTF-8 byte (a Latin-1 response body in a curl trace) does not let a token
 // through raw, and that every other byte is kept as written.
