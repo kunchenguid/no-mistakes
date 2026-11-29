@@ -753,14 +753,14 @@ Opt-in: let [`no-mistakes rerun`](/no-mistakes/reference/cli/#no-mistakes-rerun)
 
 It applies to a run that never pushed and that either failed in Review, Test, Document or Lint for any cause - a failing test or lint, a timeout, an agent error - or was superseded while one of those steps ran or waited at its gate, including by the rerun itself. `axi run`'s rerun fallback after an up-to-date push resumes the same way. The new run carries every step before the failed one, restarts the failed step from the beginning with round trigger `retry`, and runs every later step normally, through the same continuation as [`axi retry`](/no-mistakes/reference/cli/#no-mistakes-axi-retry): it records `retry_of`, inherits the failed run's intent, and copies or shares its Review conversation and Test evidence.
 
-The rerun resumes only when this same-SHA fence holds, and otherwise validates from step 1:
+Each carried step's validation stamp must exactly match the replacement run's own resolved values:
 
-- **Head**: the rerun's head is the run's verified final head, still kept in the gate.
-- **Base**: the rerun's recorded base is the run's, and the freshly fetched trusted default branch is still the commit the run's Review rounds recorded.
-- **Configuration**: every `compatible configuration` proof of `axi retry` holds - the pinned gates, the Pi profile, the effective repository and global configuration the run's Review recorded, and the agent and model of each carried step - and the rerun launches with the run's intent (or none), PR base branch, Pi and reviewer profiles, no `--skip`, and no verification plan.
-- **Evidence**: a carried Test's evidence directory digests exactly as it did when that Test completed.
+- **Head**: the head SHA that step validated.
+- **Destination and base**: the destination remote and the live-resolved target base branch ref and SHA, including non-default and selected integration bases.
+- **Configuration**: the trusted configuration SHA and a digest of the effective configuration and Pi/reviewer profiles.
+- **Evidence**: for a carried Test, the current evidence-directory digest must match the digest recorded when that Test completed.
 
-A run with any skipped step and a Review that failed before recording its first round validate from step 1. The daemon log records `rerun resumes`, or `rerun validates from the start` with the proof that failed. While enabled, each Review round records the configuration provenance [`eval.capture_provenance`](#eval) records, and each completed Test records its evidence digest. It is global-only: repository config and environment variables cannot enable it.
+Any missing, unreadable or different proof means full validation from step 1. The source head must still be verified and preserved in the gate, and the rerun must keep the source intent (or adopt it), with no `--skip` or verification plan. A run with any skipped step also validates from step 1; a Review failure before its first round can resume when its predecessors' stamps match. The daemon log records the resume or full-validation decision and any failed proof. While enabled, each passed step records its validation stamp, and each Review round also records the configuration provenance [`eval.capture_provenance`](#eval) records. It is global-only: repository config and environment variables cannot enable it.
 
 ### max_concurrent_runs
 
