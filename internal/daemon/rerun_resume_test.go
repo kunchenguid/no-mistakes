@@ -100,7 +100,11 @@ func newResumeFixture(t *testing.T, globalYAML string) *resumeFixture {
 	}
 	f.p, f.d = startTestDaemonWithSteps(t, func() []pipeline.Step { return pipelineSteps })
 	f.repo, f.main = setupTestGitRepo(t, f.p, f.d, "resume-repo")
-	if err := os.WriteFile(f.p.ConfigFile(), []byte(globalYAML), 0o644); err != nil {
+	global, err := os.ReadFile(f.p.ConfigFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(f.p.ConfigFile(), append(global, []byte(globalYAML)...), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	gitCmd(t, f.repo.WorkingPath, "checkout", "-b", "feature")
@@ -326,7 +330,11 @@ func TestRerunResumeStampFence(t *testing.T) {
 			f.baseRemote = "custom"
 		}},
 		{name: "config", change: func(t *testing.T, f *resumeFixture, _ *db.Run) {
-			if err := os.WriteFile(f.p.ConfigFile(), []byte(rerunResumeOn+"agent_timeout: 31m\n"), 0o644); err != nil {
+			global, err := os.ReadFile(f.p.ConfigFile())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(f.p.ConfigFile(), append(global, []byte("agent_timeout: 31m\n")...), 0o644); err != nil {
 				t.Fatal(err)
 			}
 		}},
