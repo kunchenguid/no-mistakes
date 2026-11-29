@@ -142,9 +142,11 @@ jobs:
             Write-Host "::warning::Defender exclusions unavailable, Windows tests run untuned: $_"
           }
 
+      # Git-heavy race suites can exceed Go's default 10m package budget on
+      # macOS. Use the same bounded package timeout as the Windows shards.
       - name: Test on Unix
         if: runner.os != 'Windows'
-        run: go test -race ./...
+        run: go test -race -timeout=15m ./...
 
       # Git-heavy packages are the Windows wall floor. NM_CI_WINDOWS_GIT_EXCLUDE
       # on the core shard is the union of the git, steps, daemon, and gate
