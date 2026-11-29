@@ -405,7 +405,7 @@ func TestCIStep_MixedGreptileAndTestFailureRoutesOnlyTheTestToAutoFix(t *testing
 	ag := &mockAgent{name: "test", runFn: func(_ context.Context, opts agent.RunOpts) (*agent.Result, error) {
 		prompts = append(prompts, opts.Prompt)
 		os.WriteFile(filepath.Join(opts.CWD, "fix.txt"), []byte("fixed"), 0o644)
-		return &agent.Result{Output: json.RawMessage(`{"summary":"repair the failing test","code_change_needed":true}`)}, nil
+		return &agent.Result{Output: json.RawMessage(`{"summary":"repair the failing test","status":"completed","code_change_needed":true}`)}, nil
 	}}
 	prURL := "https://github.com/test/repo/pull/42"
 	sctx := newTestContext(t, ag, dir, baseSHA, headSHA, config.Commands{})
@@ -473,7 +473,7 @@ func TestCIResumedRepairSnapshotsSelectedCheckCompletion(t *testing.T) {
 	dir, baseSHA, headSHA := setupGitRepo(t)
 	completed := time.Date(2026, 9, 7, 12, 0, 0, 0, time.UTC)
 	ag := &mockAgent{name: "test", runFn: func(context.Context, agent.RunOpts) (*agent.Result, error) {
-		return &agent.Result{Output: json.RawMessage(`{"summary":"no code change","code_change_needed":false}`)}, nil
+		return &agent.Result{Output: json.RawMessage(`{"summary":"no code change","status":"completed","code_change_needed":false}`)}, nil
 	}}
 	sctx := newTestContext(t, ag, dir, baseSHA, headSHA, config.Commands{})
 	sctx.PreviousFindings = `{"findings":[{"id":"ci-1","severity":"error","description":"failed","action":"auto-fix","category":"ci-check","check":"test","check_id":"github-check-run:42"}]}`
@@ -581,7 +581,7 @@ func TestCIResumedRepairRejectedChecksStillRepairsRebase(t *testing.T) {
 				t.Parallel()
 				dir, baseSHA, headSHA := setupGitRepo(t)
 				ag := &mockAgent{name: "test", runFn: func(context.Context, agent.RunOpts) (*agent.Result, error) {
-					return &agent.Result{Output: json.RawMessage(`{"summary":"no code change","code_change_needed":false}`)}, nil
+					return &agent.Result{Output: json.RawMessage(`{"summary":"no code change","status":"completed","code_change_needed":false}`)}, nil
 				}}
 				sctx := newTestContext(t, ag, dir, baseSHA, headSHA, config.Commands{})
 				selected := Findings{Summary: "rejected-check-marker", Items: []Finding{
@@ -632,7 +632,7 @@ func TestCIResumedRepairGreenReviewBotCommentReachesFixer(t *testing.T) {
 			t.Parallel()
 			dir, baseSHA, headSHA := setupGitRepo(t)
 			ag := &mockAgent{name: "test", runFn: func(context.Context, agent.RunOpts) (*agent.Result, error) {
-				return &agent.Result{Output: json.RawMessage(`{"summary":"human decision needed","code_change_needed":false}`)}, nil
+				return &agent.Result{Output: json.RawMessage(`{"summary":"human decision needed","status":"completed","code_change_needed":false}`)}, nil
 			}}
 			sctx := newTestContext(t, ag, dir, baseSHA, headSHA, config.Commands{})
 			checks := []scm.Check{{Name: "Greptile Review", ProviderID: "github-check-run:42", Bucket: scm.CheckBucketPass, App: "greptile-apps"}}
@@ -739,7 +739,7 @@ func TestCIStep_UserFixOfTransientFindingIsHonored(t *testing.T) {
 	var prompts []string
 	ag := &mockAgent{name: "test", runFn: func(_ context.Context, opts agent.RunOpts) (*agent.Result, error) {
 		prompts = append(prompts, opts.Prompt)
-		return &agent.Result{Output: json.RawMessage(`{"summary":"nothing to change","code_change_needed":false}`)}, nil
+		return &agent.Result{Output: json.RawMessage(`{"summary":"nothing to change","status":"completed","code_change_needed":false}`)}, nil
 	}}
 	prURL := "https://github.com/test/repo/pull/42"
 	sctx := newTestContext(t, ag, dir, baseSHA, headSHA, config.Commands{})

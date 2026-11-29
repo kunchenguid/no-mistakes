@@ -24,6 +24,8 @@ var errCIAttestationUnsettled = errors.New("CI repair attestation is unsettled")
 
 var errCIFixAgentCrash = errors.New("CI fix agent crashed")
 
+var errCIFixIncomplete = errors.New("CI repair did not complete; work preserved")
+
 // errAttestationWriteFailed marks a failure specifically inside
 // attestHeadBeforePush (PR discovery or the attestation write itself), as
 // opposed to any other publishRunHead failure (review-approved-head
@@ -38,6 +40,7 @@ var errAttestationWriteFailed = errors.New("pipeline attestation write failed")
 // combined, and merge-conflict-only repairs follow the Review fixer's same
 // invariant-complete discipline.
 const ciFixerClassRules = `- Do not watch or poll CI runs. Never run gh run watch (including --exit-status), gh-axi run watch, or an equivalent command. Never repeatedly query run, job, or check status in a polling loop. You may retrieve a failing job's logs once when that helps diagnose the failure. Finish with your fix as local changes in the worktree and return. Never push, force-push, or otherwise publish: the no-mistakes pipeline commits and publishes the repair through its guarded path, and its own CI monitoring then takes over. Do not wait for CI to finish.
+- Report status as completed only when the selected repair and its verification finished successfully, or when you established that no code change is warranted. If you cannot proceed safely or need authorization, report blocked; if the repair or its verification failed, report failed. Explain the blocker or failure in summary and preserve unfinished work. code_change_needed describes whether code repair is warranted, not whether it succeeded. A blocked or failed result will park for an operator decision without staging, committing, or publishing your work.
 - Before changing code, state for each finding the invariant it violates (what must always hold, in one sentence) and enumerate every place in the changed area where that same invariant must hold: every axis, direction, and representation; every sibling call path, command, action, and state transition; every consumer of the same input, field, or record. Fix the invariant at all of those places in this round, with the same small correction, or at the one shared boundary that makes all of them hold. A fix that closes only the reported site and leaves a sibling site reachable is incomplete; the next review will report the sibling.
 - Do not grow the fix into machinery: closing sibling sites with the same small edit, or moving a check to one shared boundary, is the fix; adding handling, state, fallbacks, retries, or a subsystem to manage symptoms is not. Prefer addressing a deeper architectural reason and simplifying it, than introducing machinery to handle the symptoms.
 - After applying the fixes and before verification, re-trace for each finding the concrete failing sequence it describes through the code as it now is, and trace the ordinary successful path through every function you changed, including each of its callers. Remove any alias, branch, parameter, or helper your fix made unreachable. A fix that makes the reported sequence pass while breaking the ordinary path, a caller's assumption, or a sibling site is a regression the next review will report.`
@@ -159,6 +162,10 @@ func (s *CIStep) repairFromFindings(sctx *pipeline.StepContext, host scm.Host, p
 	if outcome := unfinishedGitRepairOutcome(err, targets.Findings, sctx.DeferredFindings); outcome != nil {
 		sctx.Log(err.Error())
 		return outcome, nil
+	}
+	if errors.Is(err, errCIFixIncomplete) {
+		sctx.Log(err.Error())
+		return ciRepairParkOutcome(targets.Findings, sctx.DeferredFindings, err.Error()), nil
 	}
 	if err != nil {
 		// An ordinary fix failure is cheap to repeat and often works the next
@@ -344,6 +351,9 @@ CI logs:
 		OnChunk:    sctx.LogChunk,
 	})
 	if err != nil {
+		if ctx.Err() == nil && agent.IsStructuredOutputRejected(err) && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, pipeline.ErrAgentTimeout) {
+			return ciRepairResult{}, fmt.Errorf("%w: invalid repair result: %w", errCIFixIncomplete, err)
+		}
 		if !errors.Is(err, context.Canceled) && !errors.Is(err, pipeline.ErrAgentTimeout) {
 			err = fmt.Errorf("%w: %w", errCIFixAgentCrash, err)
 		}
@@ -352,7 +362,10 @@ CI logs:
 
 	conclusion, conclusionErr := extractCIFixConclusion(result)
 	if conclusionErr != nil {
-		sctx.Log(fmt.Sprintf("warning: could not parse CI repair conclusion: %v", conclusionErr))
+		return ciRepairResult{}, fmt.Errorf("%w: invalid repair result: %w", errCIFixIncomplete, conclusionErr)
+	}
+	if conclusion.Status != "completed" {
+		return ciRepairResult{}, fmt.Errorf("%w (%s): %s; resolve the cause before selecting fix again", errCIFixIncomplete, conclusion.Status, conclusion.Summary)
 	}
 	if rebase {
 		s.replayBase = rebaseBaseSHA
@@ -363,7 +376,7 @@ CI logs:
 	}
 	// A declined conclusion is decided before commitRepair. Otherwise the
 	// controller commits or publishes this round's work.
-	if !rebase && conclusionErr == nil && conclusion.CodeChangeNeeded != nil && !*conclusion.CodeChangeNeeded {
+	if !rebase && !*conclusion.CodeChangeNeeded {
 		return ciRepairResult{NoCodeChangeNeeded: true, Summary: conclusion.Summary}, nil
 	}
 	repair, err := s.commitRepair(sctx, conclusion.Summary, result)
@@ -523,6 +536,7 @@ func boundedCILogError(err error, maxBytes int) string {
 }
 
 type ciFixConclusion struct {
+	Status           string `json:"status"`
 	Summary          string `json:"summary"`
 	CodeChangeNeeded *bool  `json:"code_change_needed"`
 }
@@ -530,13 +544,17 @@ type ciFixConclusion struct {
 var ciFixConclusionSchema = json.RawMessage(fmt.Sprintf(`{
 	"type": "object",
 	"properties": {
+		"status": {"type": "string", "enum": ["completed", "blocked", "failed"]},
 		"summary": {"type": "string", "maxLength": %d},
 		"code_change_needed": {"type": "boolean"}
 	},
-	"required": ["summary", "code_change_needed"]
+	"required": ["status", "summary", "code_change_needed"]
 }`, config.MaxFixMessageSummaryBytes))
 
 func extractCIFixConclusion(result *agent.Result) (ciFixConclusion, error) {
+	if result == nil {
+		return ciFixConclusion{}, fmt.Errorf("agent returned no CI repair result")
+	}
 	summary, err := extractCommitSummary(result)
 	if err != nil {
 		return ciFixConclusion{}, err
@@ -545,11 +563,16 @@ func extractCIFixConclusion(result *agent.Result) (ciFixConclusion, error) {
 	if err := json.Unmarshal(result.Output, &conclusion); err != nil {
 		return ciFixConclusion{}, fmt.Errorf("parse CI repair conclusion: %w", err)
 	}
+	switch conclusion.Status {
+	case "completed", "blocked", "failed":
+	default:
+		return ciFixConclusion{}, fmt.Errorf("CI repair conclusion omitted a valid status")
+	}
 	if conclusion.CodeChangeNeeded == nil {
 		return ciFixConclusion{}, fmt.Errorf("CI repair conclusion omitted code_change_needed")
 	}
-	if !*conclusion.CodeChangeNeeded && summary == "" {
-		return ciFixConclusion{}, fmt.Errorf("no-change CI repair conclusion omitted its summary")
+	if (conclusion.Status != "completed" || !*conclusion.CodeChangeNeeded) && summary == "" {
+		return ciFixConclusion{}, fmt.Errorf("CI repair conclusion omitted its summary")
 	}
 	conclusion.Summary = summary
 	return conclusion, nil

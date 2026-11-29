@@ -99,7 +99,7 @@ func TestCIRepair_UnfinishedGitOperationIsNotConcluded(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := newCIGuardFixture(t, true, tc.start, `{"summary":"left the operation unfinished","code_change_needed":true}`)
+			f := newCIGuardFixture(t, true, tc.start, `{"summary":"left the operation unfinished","status":"completed","code_change_needed":true}`)
 			outcome := f.repairRound(t)
 			if got := f.remoteHead(t); got != f.headSHA {
 				t.Errorf("remote moved to %s", got)
@@ -145,7 +145,7 @@ func TestCIRepair_DeclinedDirtyWorkIsNotCommitted(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(dir, "dirty.txt"), []byte("keep these bytes\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-	}, `{"summary":"external failure","code_change_needed":false}`)
+	}, `{"summary":"external failure","status":"completed","code_change_needed":false}`)
 	outcome := f.repairRound(t)
 	if got := f.remoteHead(t); got != f.headSHA {
 		t.Errorf("remote moved to %s", got)
@@ -183,7 +183,7 @@ func TestCIRepair_DeclinedAgentCommitIsNotPublished(t *testing.T) {
 		if out, err := runGit(t, dir, "commit", "-m", "agent commit"); err != nil {
 			t.Fatalf("commit: %v: %s", err, out)
 		}
-	}, `{"summary":"external failure","code_change_needed":false}`)
+	}, `{"summary":"external failure","status":"completed","code_change_needed":false}`)
 	outcome := f.repairRound(t)
 	if got := f.remoteHead(t); got != f.headSHA {
 		t.Errorf("remote moved to %s", got)
@@ -194,6 +194,8 @@ func TestCIRepair_DeclinedAgentCommitIsNotPublished(t *testing.T) {
 }
 
 func TestCIRepair_ResolvedMergeStillPublishes(t *testing.T) {
+	// Rebase repairs historically do not define code_change_needed; a
+	// completed resolution must still publish when that flag is false.
 	f := newCIGuardFixture(t, true, func(dir string) {
 		out, err := runGit(t, dir, "merge", "--squash", "main")
 		if gitPathPresent(t, dir, "MERGE_HEAD") {
@@ -211,7 +213,8 @@ func TestCIRepair_ResolvedMergeStillPublishes(t *testing.T) {
 		if out, err := runGit(t, dir, "commit", "-m", "resolve the merge"); err != nil {
 			t.Fatalf("commit resolved merge: %v: %s", err, out)
 		}
-	}, `{"summary":"merged main and resolved the conflict","code_change_needed":true}`)
+	}, `{"summary":"merged main and resolved the conflict","status":"completed","code_change_needed":false}`)
+	f.sctx.PreviousFindings = `{"findings":[{"id":"ci-1","severity":"error","description":"merge conflict","action":"auto-fix","category":"ci-merge-conflict"}]}`
 	if gitPathPresent(t, f.dir, "MERGE_HEAD") {
 		t.Fatal("fixture error: the merge is still unfinished")
 	}

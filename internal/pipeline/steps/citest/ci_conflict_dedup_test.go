@@ -59,7 +59,7 @@ func TestCIStep_SecondMergeConflictUsesBaseCommit(t *testing.T) {
 			ag := &stepstest.MockAgent{AgentName: "test", RunFn: func(_ context.Context, opts agent.RunOpts) (*agent.Result, error) {
 				stepstest.GitCmd(t, opts.CWD, "fetch", upstream, "main")
 				stepstest.GitCmd(t, opts.CWD, "rebase", "FETCH_HEAD")
-				return &agent.Result{}, nil
+				return &agent.Result{Output: []byte(`{"status":"completed","summary":"repair checks","code_change_needed":true}`)}, nil
 			}}
 			sctx := stepstest.NewTestContextWithDBRecords(t, ag, dir, baseSHA, headSHA, config.Commands{})
 			prURL := "https://github.com/test/repo/pull/42"
