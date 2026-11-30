@@ -14,7 +14,10 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
+	"github.com/kunchenguid/no-mistakes/internal/intent"
+	"github.com/kunchenguid/no-mistakes/internal/safeurl"
 	"github.com/kunchenguid/no-mistakes/internal/scm"
 )
 
@@ -890,11 +893,32 @@ func (h *Host) checkStartedAfter(a, b scm.Check) (bool, bool) {
 	return false, false
 }
 
+const maxErrorDetailBytes = 512
+
+func boundedErrorDetail(detail string) string {
+	detail = intent.RedactSecrets(safeurl.RedactText(detail))
+	detail = strings.Join(strings.Fields(detail), " ")
+	if len(detail) <= maxErrorDetailBytes {
+		return detail
+	}
+	cut := maxErrorDetailBytes
+	for cut > 0 && !utf8.RuneStart(detail[cut]) {
+		cut--
+	}
+	return detail[:cut] + "…(truncated)"
+}
+
 func (h *Host) getPRHeadSHA(ctx context.Context, selector string) (string, error) {
 	args := append([]string{"pr", "view", selector}, h.repoArgs()...)
 	args = append(args, "--json", "headRefOid", "--jq", ".headRefOid")
-	out, err := h.cmd(ctx, "gh", args...).Output()
+	out, detail, err := stdoutOnly(h.cmd(ctx, "gh", args...))
 	if err != nil {
+		if detail == strings.TrimSpace(string(out)) {
+			detail = ""
+		}
+		if detail = boundedErrorDetail(detail); detail != "" {
+			return "", fmt.Errorf("gh pr view head commit: %w: %s", err, detail)
+		}
 		return "", fmt.Errorf("gh pr view head commit: %w", err)
 	}
 	headSHA := strings.TrimSpace(string(out))
