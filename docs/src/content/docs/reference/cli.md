@@ -177,10 +177,12 @@ Explicit intent is the user's goal or request, not a description of the diff.
 no-mistakes uses the supplied text instead of transcript inference; see [Intent input](#intent-input) for transports and whitespace handling.
 Err on the side of completeness: include the goal, important decisions and tradeoffs, constraints or approaches ruled in or out, and explicit requests that might otherwise look surprising in the diff.
 When starting a new run, `axi run` refuses the default branch and uncommitted working trees with actionable errors instead of auto-branching or auto-committing.
-Ordinary reattachment to an in-flight run keeps that run's intent and refuses explicit intent input, even if the text is unchanged. Omit `--intent`/`--intent-file` to reattach, or abort the active run before starting a new one with the intended constraints. [Strict launch receipts](#strict-launch-receipts) require the original intent bytes on every retry, using any of the input transports below.
-If a run appears only after submission, `axi run` refuses to drive it unless its stored intent matches the supplied intent under the [whitespace rules below](#intent-input).
 
 ### Intent input
+
+To reattach to an active run, omit both `--intent` and `--intent-file` to keep its recorded intent. Ordinary reattachment rejects either flag even when the supplied text matches. To start a new run for the same commit with different intent, abort the active run first. See [Strict launch receipts](#strict-launch-receipts) for receipt replays.
+
+If an ordinary launch finds a run after pushing to the gate, `axi run` checks the stored intent before driving it. It refuses if the intent is missing or differs from the supplied text under the storage rules below.
 
 A new run requires exactly one of `--intent TEXT`, `--intent-file PATH`, or `--intent -` (stdin until EOF). Explicit empty or whitespace-only input is rejected, including on reattachment, and never falls back to transcript inference. `--intent` and `--intent-file` conflict even when either flag's value is empty. Missing/unreadable files and stdin read errors are rejected before starting a run or taking branch custody. No flag means stdin is not read.
 
@@ -354,7 +356,7 @@ A supplied `--pr-title` or `--pr-body-file` is bound the same way: a replay must
 A replay that adds `--no-publish-intent` against a run bound to publish the section is refused for the same reason; the stored omit decision folds in the global [`intent.publish_intent`](/no-mistakes/reference/global-config/#intent) default at creation, so a replay without the flag still matches a run whose row omits publication.
 For profile matching on replay and receipt claims, see [per-run Pi profiles](/no-mistakes/reference/global-config/#per-run-pi-profiles) and [per-run reviewer profiles](/no-mistakes/reference/global-config/#per-run-reviewer-profiles).
 A conflicting claim does not consume the first `created` disposition.
-Without the two proof flags, ordinary reattachment is unchanged, and historical runs without a nonce are not adopted into a proof binding.
+Historical runs without a nonce are not adopted into a proof binding. See [Intent input](#intent-input) for ordinary reattachment.
 
 ## no-mistakes axi respond
 
