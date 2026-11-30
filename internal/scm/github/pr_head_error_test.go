@@ -52,15 +52,11 @@ func TestGetPRHeadSHAErrorRedactsBeforeBounding(t *testing.T) {
 }
 
 func TestGetPRHeadSHAErrorBoundsMultiByteDetail(t *testing.T) {
-	stderr := strings.Repeat("é", maxErrorDetailBytes)
+	stderr := "x" + strings.Repeat("é", 512)
 	err := prHeadError(t, "", stderr)
-	detail := strings.TrimPrefix(err.Error(), "gh pr view head commit: exit status 1: ")
-	if !strings.HasSuffix(detail, "…(truncated)") {
-		t.Fatalf("detail = %q, want truncation marker", detail)
-	}
-	body := strings.TrimSuffix(detail, "…(truncated)")
-	if len(body) > maxErrorDetailBytes || strings.ContainsRune(body, '�') || strings.Trim(body, "é") != "" {
-		t.Fatalf("body has %d bytes, want whole characters within %d", len(body), maxErrorDetailBytes)
+	want := "gh pr view head commit: exit status 1: " + "x" + strings.Repeat("é", 255) + "…(truncated)"
+	if err.Error() != want {
+		t.Fatalf("error = %q, want %q", err, want)
 	}
 }
 
