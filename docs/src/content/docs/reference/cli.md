@@ -180,9 +180,9 @@ When starting a new run, `axi run` refuses the default branch and uncommitted wo
 
 ### Intent input
 
-To reattach to an active run, omit both `--intent` and `--intent-file` to keep its recorded intent. Ordinary reattachment rejects either flag even when the supplied text matches. To start a new run for the same commit with different intent, abort the active run first. See [Strict launch receipts](#strict-launch-receipts) for receipt replays.
+For ordinary reattachment, omit both `--intent` and `--intent-file` to keep the active run's recorded intent. If the initial lookup finds a matching active run, `axi run` rejects either intent flag even when the supplied text matches. To start a new ordinary run for the same commit with different intent, abort the active run first. See [Strict launch receipts](#strict-launch-receipts) for receipt replays.
 
-If an ordinary launch finds a run after pushing to the gate, `axi run` checks the stored intent before driving it. It refuses if the intent is missing or differs from the supplied text under the storage rules below.
+If the initial lookup finds no matching active run and the launch selects a run after pushing to the gate, `axi run` requires that run's stored intent to match the supplied text under the storage rules below. If the stored intent is unreadable, missing, or different, `axi run` exits before driving the run.
 
 A new run requires exactly one of `--intent TEXT`, `--intent-file PATH`, or `--intent -` (stdin until EOF). Explicit empty or whitespace-only input is rejected, including on reattachment, and never falls back to transcript inference. `--intent` and `--intent-file` conflict even when either flag's value is empty. Missing/unreadable files and stdin read errors are rejected before starting a run or taking branch custody. No flag means stdin is not read.
 
