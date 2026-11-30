@@ -9,9 +9,9 @@ package cli
 // rerun` is only the recovery for a monitor that is no longer running, and a
 // known clean caller head must match the head rerun already selects.
 //
-// The skill body (internal/skill/skill.go) owns the full driving guidance; the
-// agents guide (docs/.../guides/agents.md) keeps the monitor invariant and links
-// to the CLI reference for restart conditions.
+// The skill's recovery reference covers the full procedure. The agents guide
+// keeps the monitor invariant and links to the CLI reference for restart
+// conditions.
 // TestStaleMonitorGuidance_SyncedAcrossSurfaces guards that contract.
 const staleMonitorGuidance = "If this PR later falls behind the default branch or hits a merge conflict, the CI monitor rebases onto the base, resolves it, revalidates from Review because rebasing cannot prove continuity with the reviewed head, and re-pushes it through Push automatically - run no command and never hand-rebase. Only when that monitor is no longer running (PR closed, run handed off, run aborted, idle-timeout, or auto-fix exhausted) use `no-mistakes rerun` to validate the selected gate or preserved head; it refuses a known clean caller HEAD mismatch. If heads differ, inspect `no-mistakes axi status` and follow its exact `branch_sync.next_action.command` for custody or synchronization, then submit intended local commits with a fresh `no-mistakes axi run` once custody permits."
 
