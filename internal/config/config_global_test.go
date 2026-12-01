@@ -917,4 +917,3 @@ func TestLoadGlobal_CandidateStartupTimeout(t *testing.T) {
 		})
 	}
 }
-
