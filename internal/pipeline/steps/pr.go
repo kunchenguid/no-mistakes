@@ -745,6 +745,9 @@ Final diff paths and statuses:
 		OnChunk:    sctx.LogChunk,
 	})
 	if err != nil {
+		if prRunCancelled(sctx) {
+			return prContent{}, fmt.Errorf("draft PR content: %w", err)
+		}
 		slog.Warn("agent failed for PR content, using fallback", "error", err)
 		fallback, fallbackErr := s.fallbackPRContent(sctx, finalDiff, riskLine, testingMD, pipelineMD, evidenceMD, bodyLimit, provider)
 		return fallback, fallbackErr
@@ -786,6 +789,14 @@ Final diff paths and statuses:
 	}
 	return s.fallbackPRContent(sctx, finalDiff, riskLine, testingMD, pipelineMD, evidenceMD, bodyLimit, provider)
 }
+
+// prTitleDraftError marks a title turn that ran but produced no usable title.
+// Only this failure may fall back to a placeholder title; diff and other
+// errors propagate.
+type prTitleDraftError struct{ err error }
+
+func (e *prTitleDraftError) Error() string { return e.err.Error() }
+func (e *prTitleDraftError) Unwrap() error { return e.err }
 
 func (s *PRStep) draftConfiguredPRTitle(sctx *pipeline.StepContext, branch, baseBranch, baseSHA string) (string, error) {
 	paths, err := git.Run(sctx.Ctx, sctx.WorkDir, "diff", "--name-status", baseSHA+".."+sctx.Run.HeadSHA)
@@ -829,11 +840,11 @@ Final diff paths and statuses:
 		OnChunk:    sctx.LogChunk,
 	})
 	if err != nil {
-		return "", fmt.Errorf("draft configured PR title: %w", err)
+		return "", &prTitleDraftError{fmt.Errorf("draft configured PR title: %w", err)}
 	}
 	var content prContent
 	if result == nil || json.Unmarshal(result.Output, &content) != nil || strings.TrimSpace(content.Title) == "" {
-		return "", fmt.Errorf("agent returned no valid configured PR title")
+		return "", &prTitleDraftError{fmt.Errorf("agent returned no valid configured PR title")}
 	}
 	if err := tolerateDefaultPRIntentBrief(sctx, acceptPRIntentBrief(sctx, content.IntentBrief)); err != nil {
 		return "", err

@@ -27,6 +27,28 @@ type prIntentBrief struct {
 	Why        []string `json:"why,omitempty"`
 	Scope      []string `json:"scope,omitempty"`
 	OutOfScope []string `json:"out_of_scope,omitempty"`
+	// decodeErr records a malformed intent_brief value. Decoding it never
+	// fails the surrounding PR content, so a valid title and narrative are
+	// kept; acceptPRIntentBrief reports it as a brief failure instead.
+	decodeErr error
+}
+
+func (b *prIntentBrief) UnmarshalJSON(data []byte) error {
+	type plain prIntentBrief
+	var decoded plain
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		*b = prIntentBrief{decodeErr: err}
+		return nil
+	}
+	*b = prIntentBrief(decoded)
+	return nil
+}
+
+// prRunCancelled reports whether the run itself was cancelled, as opposed to
+// one agent turn failing or stalling. A cancelled run never publishes
+// fallback content.
+func prRunCancelled(sctx *pipeline.StepContext) bool {
+	return sctx != nil && sctx.Ctx != nil && sctx.Ctx.Err() != nil
 }
 
 var prIntentBriefOnlySchema = json.RawMessage(`{
@@ -71,7 +93,7 @@ Final diff paths and statuses:
 	})
 	if err != nil {
 		err = fmt.Errorf("draft configured public Intent brief: %w", err)
-		if sctx.Ctx != nil && sctx.Ctx.Err() != nil {
+		if prRunCancelled(sctx) {
 			return err
 		}
 		return &prIntentBriefError{err}
@@ -160,6 +182,9 @@ func acceptPRIntentBrief(sctx *pipeline.StepContext, brief *prIntentBrief) error
 	}
 	if brief == nil {
 		return &prIntentBriefError{fmt.Errorf("agent returned no configured public Intent brief")}
+	}
+	if brief.decodeErr != nil {
+		return &prIntentBriefError{fmt.Errorf("agent returned a malformed configured public Intent brief")}
 	}
 	rendered, err := renderPRIntentBrief(*brief, prIntentBriefSections(sctx))
 	if err != nil {
