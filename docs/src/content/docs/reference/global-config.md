@@ -1220,6 +1220,22 @@ rebase:
 
 A value in the trusted repository config overrides this global value in both directions. When the trusted repository config omits the key, this global value applies. An unrecognized value fails the config closed rather than falling back to the default, so a typo cannot quietly keep rewriting history a maintainer asked to stop rewriting.
 
+### rebase.signoff
+
+The operator-level default for [`rebase.signoff`](/no-mistakes/reference/repo-config/#rebasesignoff). The repository-level reference describes its behavior and trust boundary.
+
+| | |
+|---|---|
+| Type | `bool` |
+| Default | `false` |
+
+```yaml
+rebase:
+  signoff: true
+```
+
+A value in the trusted repository config overrides this global value in both directions. When the trusted repository config omits the key, this global value applies. This is an explicit opt-in because it adds the submitting committer's DCO sign-off to integration merge commits.
+
 ### review.path_instructions
 
 Machine-local review guidance that applies to every repository this machine gates.
