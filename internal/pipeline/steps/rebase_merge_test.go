@@ -151,7 +151,7 @@ func TestRebaseStep_MergeStrategyIntegratesMovedBaseAsAMergeCommit(t *testing.T)
 	if got[1] != f.mainSHA {
 		t.Fatalf("second parent = %s, want origin/main %s", got[1], f.mainSHA)
 	}
-	if got, want := gitTrailers(t, f.dir), "Signed-off-by: Submitting Author <author@example.test>"; got != want {
+	if got, want := gitTrailers(t, f.dir), "Signed-off-by: Submitting Committer <committer@example.test>"; got != want {
 		t.Fatalf("merge commit trailers = %q, want %q", got, want)
 	}
 	if got, want := gitCmd(t, f.dir, "show", "-s", "--format=%an <%ae>", "HEAD"), "Submitting Author <author@example.test>"; got != want {
@@ -237,8 +237,8 @@ func TestRebaseStep_MergeStrategyResolvesConflictAdditively(t *testing.T) {
 	if len(got) != 2 || got[0] != f.headSHA || got[1] != f.mainSHA {
 		t.Fatalf("resolved head %s parents = %v, want [%s %s]", head, got, f.headSHA, f.mainSHA)
 	}
-	if got := gitTrailers(t, f.dir); got != "Signed-off-by: Submitting Author <author@example.test>" {
-		t.Fatalf("resolved merge commit trailers = %q, want submitting author's sign-off", got)
+	if got := gitTrailers(t, f.dir); got != "Signed-off-by: Submitting Committer <committer@example.test>" {
+		t.Fatalf("resolved merge commit trailers = %q, want submitting committer's sign-off", got)
 	}
 	resolved := gitCmd(t, f.dir, "show", "HEAD:shared.txt")
 	if !strings.Contains(resolved, "feature line") || !strings.Contains(resolved, "main line") {
@@ -658,9 +658,9 @@ func TestAddMergeSignoffRequiresValidIdentity(t *testing.T) {
 
 	invalid := git.CommitIdentity{
 		AuthorName:     "Submitting Author",
-		AuthorEmail:    "",
+		AuthorEmail:    "author@example.test",
 		CommitterName:  "Submitting Committer",
-		CommitterEmail: "committer@example.test",
+		CommitterEmail: "",
 	}
 
 	tests := []struct {
@@ -696,7 +696,14 @@ func TestAddMergeSignoffDoesNotDuplicateTrailer(t *testing.T) {
 	f := newMergeFixture(t, false)
 	sctx := f.context(t, &mockAgent{name: "test"}, config.RebaseStrategyMerge)
 
-	trailer := "Signed-off-by: test <test@test.com>"
+	identity := git.CommitIdentity{
+		AuthorName:     "Submitting Author",
+		AuthorEmail:    "author@example.test",
+		CommitterName:  "Submitting Committer",
+		CommitterEmail: "committer@example.test",
+	}
+	sctx.Ctx = git.WithCommitIdentity(sctx.Ctx, identity)
+	trailer := "Signed-off-by: Submitting Committer <committer@example.test>"
 	gitCmd(t, f.dir, "merge", "--no-ff", "--no-edit", f.mainSHA)
 	gitCmd(t, f.dir, "commit", "--amend", "--no-edit", "--trailer", trailer)
 

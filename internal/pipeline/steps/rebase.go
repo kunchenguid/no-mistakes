@@ -533,9 +533,8 @@ func mergeArgs(targetRef string) []string {
 	return []string{"-c", "rerere.enabled=false", "merge", "--no-ff", "--no-edit", targetRef}
 }
 
-// addMergeSignoff adds the submitting author's DCO sign-off without changing
-// the merge commit's author or parents. Git's --signoff uses the committer,
-// which may differ from the submitting author.
+// addMergeSignoff adds the submitting committer's DCO sign-off without
+// changing the merge commit's author or parents.
 func addMergeSignoff(ctx context.Context, sctx *pipeline.StepContext) error {
 	identity, ok := git.CommitIdentityFromContext(ctx)
 	if !ok {
@@ -544,7 +543,7 @@ func addMergeSignoff(ctx context.Context, sctx *pipeline.StepContext) error {
 	if err := identity.Validate(); err != nil {
 		return fmt.Errorf("invalid submitting commit identity: %w", err)
 	}
-	trailer := fmt.Sprintf("Signed-off-by: %s <%s>", identity.AuthorName, identity.AuthorEmail)
+	trailer := fmt.Sprintf("Signed-off-by: %s <%s>", identity.CommitterName, identity.CommitterEmail)
 	existing, err := git.Run(ctx, sctx.WorkDir, "log", "-1", "--format=%(trailers:only,unfold)")
 	if err != nil {
 		return fmt.Errorf("read merge commit trailers: %w", err)
@@ -554,8 +553,8 @@ func addMergeSignoff(ctx context.Context, sctx *pipeline.StepContext) error {
 			return nil
 		}
 	}
-	if _, err := git.Run(ctx, sctx.WorkDir, "commit", "--amend", "--no-edit", "--trailer", trailer); err != nil {
-		return fmt.Errorf("amend merge commit with submitting author's sign-off: %w", err)
+	if _, err := git.Run(ctx, sctx.WorkDir, "commit", "--amend", "--no-edit", "--signoff"); err != nil {
+		return fmt.Errorf("amend merge commit with submitting committer's sign-off: %w", err)
 	}
 	return nil
 }
