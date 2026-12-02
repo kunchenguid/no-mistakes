@@ -121,6 +121,7 @@ func (m *RunManager) expireAwaitingAgentRun(wt db.RunWorktree, ttl time.Duration
 		"run_id", run.ID, "branch", run.Branch, "awaiting_since", since.UTC().Format(time.RFC3339), "ttl", ttl.String())
 	if err := m.cancelRun(run.ID, types.RunCancelReasonAwaitingAgentTimeout); err != nil {
 		slog.Warn("failed to cancel run parked past worktree.awaiting_agent_ttl", "run_id", run.ID, "error", err)
+		return run, workDir, "cancellation failed: " + err.Error()
 	}
 	return nil, "", ""
 }
