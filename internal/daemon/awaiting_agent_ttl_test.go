@@ -191,3 +191,21 @@ func TestAwaitingAgentTTL_RespondResetsTheTimer(t *testing.T) {
 		t.Fatalf("run error = %v, want %q once the new park expires", terminal.Error, types.RunCancelReasonAwaitingAgentTimeout)
 	}
 }
+
+// A repository that hides untracked files from `git status` must not make a
+// worktree holding only new files look clean: cancelling force-removes it.
+func TestAwaitingAgentTTL_HiddenUntrackedFilesStillKeepTheRun(t *testing.T) {
+	r := newParkedTTLRun(t)
+	since := r.awaitingSince(t)
+	gitCmd(t, r.workDir, "config", "status.showUntrackedFiles", "no")
+	if err := os.WriteFile(filepath.Join(r.workDir, "new-file.txt"), []byte("not committed\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	r.m.cancelExpiredAwaitingAgentRuns(time.Hour, since.Add(time.Hour+time.Second))
+
+	r.assertStillParked(t)
+	if _, err := os.Stat(filepath.Join(r.workDir, "new-file.txt")); err != nil {
+		t.Fatalf("untracked file is gone: %v", err)
+	}
+}

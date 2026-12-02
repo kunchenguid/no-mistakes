@@ -104,11 +104,13 @@ func (m *RunManager) expireAwaitingAgentRun(wt db.RunWorktree, ttl time.Duration
 	defer cancel()
 	// Cancelling removes the worktree with `git worktree remove --force`, so
 	// both uncommitted changes and a head no ref reaches would be lost.
-	dirty, err := git.HasUncommittedChanges(ctx, workDir)
+	// --untracked-files=all overrides a status.showUntrackedFiles=no setting
+	// that would otherwise hide new files.
+	status, err := git.Run(ctx, workDir, "status", "--porcelain", "--untracked-files=all")
 	if err != nil {
 		return run, workDir, "cannot read the worktree status: " + err.Error()
 	}
-	if dirty {
+	if status != "" {
 		return run, workDir, "the worktree has uncommitted changes"
 	}
 	if _, ok := anchorRunHead(ctx, workDir, run); !ok {
