@@ -2,7 +2,9 @@ package steps
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -68,19 +70,77 @@ Final diff paths and statuses:
 		OnChunk:    sctx.LogChunk,
 	})
 	if err != nil {
-		return fmt.Errorf("draft configured public Intent brief: %w", err)
+		err = fmt.Errorf("draft configured public Intent brief: %w", err)
+		if sctx.Ctx != nil && sctx.Ctx.Err() != nil {
+			return err
+		}
+		return &prIntentBriefError{err}
 	}
 	var response struct {
 		IntentBrief *prIntentBrief `json:"intent_brief"`
 	}
 	if result == nil || json.Unmarshal(result.Output, &response) != nil {
-		return fmt.Errorf("agent returned no valid configured public Intent brief")
+		return &prIntentBriefError{fmt.Errorf("agent returned no valid configured public Intent brief")}
 	}
 	return acceptPRIntentBrief(sctx, response.IntentBrief)
 }
 
 func needsPRIntentBrief(sctx *pipeline.StepContext) bool {
-	return sctx != nil && sctx.Config != nil && strings.EqualFold(strings.TrimSpace(sctx.Config.PR.Intent.Format), "brief") && publicPRIntentSource(sctx) != ""
+	return rendersPRIntentBrief(sctx) && sctx.PublicIntentBriefOmitted == "" && publicPRIntentSource(sctx) != ""
+}
+
+// rendersPRIntentBrief reports whether the public Intent section is the
+// structured brief, which is the default unless pr.intent.format is raw.
+func rendersPRIntentBrief(sctx *pipeline.StepContext) bool {
+	return sctx != nil && sctx.Config != nil && sctx.Config.PR.RendersIntentBrief()
+}
+
+// prIntentBriefError marks a failure to produce the public Intent brief
+// itself, as opposed to a failure of the PR step's other work. Only this
+// error may be tolerated, and only for a defaulted brief.
+type prIntentBriefError struct{ err error }
+
+func (e *prIntentBriefError) Error() string { return e.err.Error() }
+func (e *prIntentBriefError) Unwrap() error { return e.err }
+
+// tolerateDefaultPRIntentBrief turns a brief failure into an omitted Intent
+// section when the brief is only the default rendering. An explicitly
+// configured brief still fails the step, and every other error passes through
+// unchanged. It never falls back to publishing the raw intent.
+func tolerateDefaultPRIntentBrief(sctx *pipeline.StepContext, err error) error {
+	var briefErr *prIntentBriefError
+	if err == nil || !errors.As(err, &briefErr) || sctx.Config.PR.RequiresIntentBrief() {
+		return err
+	}
+	omitDefaultPRIntentBrief(sctx, "the brief could not be drafted: "+briefErr.Error())
+	return nil
+}
+
+// requirePRIntentBrief reports a needed brief that was not produced: it omits
+// a defaulted brief and fails an explicitly configured one with message.
+func requirePRIntentBrief(sctx *pipeline.StepContext, message string) error {
+	if !needsPRIntentBrief(sctx) || strings.TrimSpace(sctx.PublicIntentBrief) != "" {
+		return nil
+	}
+	return tolerateDefaultPRIntentBrief(sctx, &prIntentBriefError{errors.New(message)})
+}
+
+// omitDefaultPRIntentBriefForSuppliedText skips a defaulted brief when the
+// caller supplied both the PR title and description, so publishing them costs
+// no agent turn. An explicitly configured brief is still drafted.
+func omitDefaultPRIntentBriefForSuppliedText(sctx *pipeline.StepContext) {
+	if needsPRIntentBrief(sctx) && !sctx.Config.PR.RequiresIntentBrief() {
+		omitDefaultPRIntentBrief(sctx, "the caller supplied the PR title and description")
+	}
+}
+
+func omitDefaultPRIntentBrief(sctx *pipeline.StepContext, reason string) {
+	sctx.PublicIntentBrief = ""
+	sctx.PublicIntentBriefOmitted = reason
+	slog.Warn("omitting the PR Intent section", "reason", reason)
+	if sctx.Log != nil {
+		sctx.Log("Intent section omitted from the PR: " + reason)
+	}
 }
 
 func prIntentBriefSections(sctx *pipeline.StepContext) []string {
@@ -99,11 +159,11 @@ func acceptPRIntentBrief(sctx *pipeline.StepContext, brief *prIntentBrief) error
 		return nil
 	}
 	if brief == nil {
-		return fmt.Errorf("agent returned no configured public Intent brief")
+		return &prIntentBriefError{fmt.Errorf("agent returned no configured public Intent brief")}
 	}
 	rendered, err := renderPRIntentBrief(*brief, prIntentBriefSections(sctx))
 	if err != nil {
-		return err
+		return &prIntentBriefError{err}
 	}
 	sctx.PublicIntentBrief = rendered
 	return nil

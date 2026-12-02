@@ -3001,7 +3001,7 @@ func TestPRAppendixModes_RenderBodies(t *testing.T) {
 
 	render := func(t *testing.T, mode string, publishIntent bool, provider scm.Provider, riskLine, testingMD string) string {
 		t.Helper()
-		sctx := &pipeline.StepContext{UserIntent: intent, Config: &config.Config{}}
+		sctx := &pipeline.StepContext{UserIntent: intent, Config: &config.Config{PR: config.PR{Intent: config.PRIntent{Format: "raw"}}}}
 		if mode != "" {
 			sctx.Config.PR.Appendix = mode
 		}

@@ -50,6 +50,11 @@ func writeOmitIntentScenario(t *testing.T) string {
     structured:
       title: "feat: omit intent journey"
       body: "## What Changed\n\n- Add the feature file.\n"
+      intent_brief:
+        goal: "Add the feature file"
+        why: []
+        scope: []
+        out_of_scope: []
   - text: "no issues found"
     structured:
       findings: []
@@ -79,7 +84,8 @@ func writeOmitIntentScenario(t *testing.T) string {
 // controls through the real binary, daemon, gate hook, and a fork-routed PR
 // creation captured by the gh stub:
 //
-//   - a plain `axi run --intent` publishes the `## Intent` section (baseline);
+//   - a plain `axi run --intent` publishes the `## Intent` brief, not the raw
+//     intent, while review keeps the full intent (baseline);
 //   - `axi run --intent --no-publish-intent` keeps the section and the intent
 //     text out of the PR body while the review and PR-drafting prompts still
 //     receive the full intent;
@@ -177,8 +183,19 @@ func TestOmitIntentJourney(t *testing.T) {
 		t.Fatalf("baseline run recorded omit_intent without any control set")
 	}
 	baselineBody := prBodyFor(baseline)
-	if !strings.Contains(baselineBody, "## Intent") || !strings.Contains(baselineBody, publishedIntent) {
-		t.Fatalf("baseline PR body must publish the Intent section:\n%s", baselineBody)
+	// The default Intent section is the brief drafted at the PR step, not the
+	// raw --intent text, which still reaches the review and drafting prompts.
+	if !strings.Contains(baselineBody, "## Intent\n\nAdd the feature file") || strings.Contains(baselineBody, publishedIntent) {
+		t.Fatalf("baseline PR body must publish the Intent brief, not the raw intent:\n%s", baselineBody)
+	}
+	reviewKeptIntent := false
+	for _, inv := range h.AgentInvocations() {
+		if strings.Contains(inv.Prompt, "Review the code changes and return structured findings") && strings.Contains(inv.Prompt, publishedIntent) {
+			reviewKeptIntent = true
+		}
+	}
+	if !reviewKeptIntent {
+		t.Fatalf("review did not receive the full baseline intent")
 	}
 
 	// Per-run flag: section gone, prompts unchanged.

@@ -102,8 +102,12 @@ type StepContext struct {
 	// inferred summary comes from a local agent transcript.
 	UserIntent string
 	// PublicIntentBrief is the PR-step's bounded rendering of UserIntent when
-	// trusted pr.intent.format is brief. It is never used as review criteria.
+	// the Intent section renders as a brief (the default). It is never used as
+	// review criteria.
 	PublicIntentBrief string
+	// PublicIntentBriefOmitted, when set, is why the PR step dropped a
+	// defaulted brief and publishes no Intent section for this attempt.
+	PublicIntentBriefOmitted string
 	// IntentSource records the provenance of UserIntent so steps can weigh
 	// its authority. db.RunIntentSourceAgent ("agent") means the driving
 	// agent supplied it explicitly via `axi run --intent`; db.RunIntentSourceRerun

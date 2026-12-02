@@ -127,7 +127,7 @@ Final diff paths and statuses:
 	if result == nil || json.Unmarshal(result.Output, &content) != nil || (!s.titleReplaced && strings.TrimSpace(content.Title) == "") || strings.TrimSpace(content.Body) == "" {
 		return prContent{}, fmt.Errorf("agent returned no valid pr.template narrative; refusing generic fallback")
 	}
-	if err := acceptPRIntentBrief(sctx, content.IntentBrief); err != nil {
+	if err := tolerateDefaultPRIntentBrief(sctx, acceptPRIntentBrief(sctx, content.IntentBrief)); err != nil {
 		return prContent{}, err
 	}
 	if !s.titleReplaced {
@@ -197,8 +197,8 @@ func templateStructureLines(text string) []string {
 }
 
 func (s *PRStep) buildPRAppendix(sctx *pipeline.StepContext, provider scm.Provider) (string, error) {
-	if needsPRIntentBrief(sctx) && strings.TrimSpace(sctx.PublicIntentBrief) == "" {
-		return "", fmt.Errorf("cannot publish configured public Intent brief without a valid draft")
+	if err := requirePRIntentBrief(sctx, "cannot publish configured public Intent brief without a valid draft"); err != nil {
+		return "", err
 	}
 	evidence, err := s.recordedPREvidence(sctx, provider)
 	if err != nil {

@@ -40,17 +40,17 @@ GitHub requires `squash_merge_commit_title` whenever `squash_merge_commit_messag
 
 ## 2. Trim the PR body for history
 
-With the setting above, the whole PR body becomes the commit body. The default body includes the full `## Intent` section and the Risk, Testing, and Pipeline sections with their evidence. Those sections help a reviewer, but they add noise to `git log`. Trim them in the repository's `.no-mistakes.yaml` on the default branch:
+With the setting above, the whole PR body becomes the commit body. The default body includes a short `## Intent` brief and the Risk, Testing, and Pipeline sections with their evidence. Those sections help a reviewer, but they add noise to `git log`. Trim them in the repository's `.no-mistakes.yaml` on the default branch:
 
 ```yaml
 pr:
   appendix: minimal       # one risk line, the signature, and the attestation
-  publish_intent: false   # or keep a short Intent: intent: { format: brief }
+  publish_intent: false   # or omit it to keep the short default Intent brief
 ```
 
 - [`pr.appendix: minimal`](/no-mistakes/reference/repo-config/#prappendix) replaces the Risk, Testing, and Pipeline sections with a single risk line.
 - [`pr.publish_intent: false`](/no-mistakes/reference/repo-config/#prpublish_intent) leaves the Intent section out of the body. Review still receives the full intent.
-- To keep a short Intent instead, use [`pr.intent.format: brief`](/no-mistakes/reference/repo-config/#printent). It renders Why, Scope, and Out of scope bullets.
+- Without it, the Intent section is the default [`pr.intent`](/no-mistakes/reference/repo-config/#printent) brief: a one-line goal with Why, Scope, and Out of scope bullets.
 
 These fields are trusted-default-branch only, so the change takes effect after it lands on the default branch.
 

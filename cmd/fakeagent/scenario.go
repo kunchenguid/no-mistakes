@@ -138,6 +138,13 @@ func defaultScenario() *Scenario {
 				"verdict": "go",
 				"title":   "feat: fakeagent change",
 				"body":    "## Summary\nfakeagent canned PR body",
+				// The PR step's default public Intent brief.
+				"intent_brief": map[string]any{
+					"goal":         "fakeagent change",
+					"why":          []string{},
+					"scope":        []string{},
+					"out_of_scope": []string{},
+				},
 			},
 		}},
 	}
