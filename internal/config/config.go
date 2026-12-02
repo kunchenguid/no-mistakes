@@ -1473,8 +1473,9 @@ type Eval struct {
 // settings (worktree.retention, worktree.max_runs). Pointer fields distinguish
 // "not set" (nil) from explicit zero values, matching EvidenceRaw.
 type WorktreeRaw struct {
-	Retention *string `yaml:"retention"`
-	MaxRuns   *int    `yaml:"max_runs"`
+	Retention        *string `yaml:"retention"`
+	MaxRuns          *int    `yaml:"max_runs"`
+	AwaitingAgentTTL *string `yaml:"awaiting_agent_ttl"`
 }
 
 // Worktree is the resolved local run-worktree retention config. A run's own
@@ -1488,6 +1489,10 @@ type WorktreeRaw struct {
 type Worktree struct {
 	Retention time.Duration
 	MaxRuns   int
+	// AwaitingAgentTTL is the opt-in idle limit for a run parked at a gate
+	// awaiting the driving agent (issue #1867): past it, the daemon cancels the
+	// run so its worktree is released. Zero, the default, never cancels.
+	AwaitingAgentTTL time.Duration
 }
 
 // QuotaRoutingRaw is the on-disk YAML shape of the quota_routing block.
@@ -1864,10 +1869,13 @@ log_level: info
 # bounds evidence: retention ages leftover directories out (default 24 hours)
 # and max_runs caps how many survive regardless of age (default 20). Set
 # retention to "unlimited", or either to 0, to disable that bound. Global-only,
-# like test.evidence's retention settings.
+# like test.evidence's retention settings. awaiting_agent_ttl (off unless set)
+# cancels a run parked at a gate with no response for longer than the limit,
+# so its worktree is released; a worktree with uncommitted changes is kept.
 # worktree:
 #   retention: 24h
 #   max_runs: 20
+#   awaiting_agent_ttl: 168h
 
 # Maximum follow-up auto-fix attempts per step (0 = disabled after the initial pass)
 # Document fixes are attempted during the initial document pass.
@@ -3944,6 +3952,28 @@ func applyWorktreeOverrides(dst *Worktree, src *WorktreeRaw) {
 	if src.MaxRuns != nil && *src.MaxRuns >= 0 {
 		dst.MaxRuns = *src.MaxRuns
 	}
+	if src.AwaitingAgentTTL != nil {
+		if d, err := parseAwaitingAgentTTL(*src.AwaitingAgentTTL); err == nil {
+			dst.AwaitingAgentTTL = d
+		}
+	}
+}
+
+// parseAwaitingAgentTTL interprets worktree.awaiting_agent_ttl. Empty, the
+// keywords "off"/"none"/"never"/"unlimited", or a non-positive duration
+// resolve to 0, which leaves parked runs waiting indefinitely (today's
+// behavior).
+func parseAwaitingAgentTTL(value string) (time.Duration, error) {
+	trimmed := strings.ToLower(strings.TrimSpace(value))
+	switch trimmed {
+	case "", "unlimited", "none", "off", "never":
+		return 0, nil
+	}
+	d, err := time.ParseDuration(trimmed)
+	if err != nil {
+		return 0, fmt.Errorf("worktree.awaiting_agent_ttl: parse %q: %w", value, err)
+	}
+	return max(d, 0), nil
 }
 
 // parseWorktreeRetention interprets worktree.retention with the same keyword
@@ -3981,6 +4011,11 @@ func validateWorktreeRaw(raw WorktreeRaw) error {
 	}
 	if raw.MaxRuns != nil && *raw.MaxRuns < 0 {
 		return fmt.Errorf("worktree.max_runs must be 0 (keep every leftover) or greater, got %d", *raw.MaxRuns)
+	}
+	if raw.AwaitingAgentTTL != nil {
+		if _, err := parseAwaitingAgentTTL(*raw.AwaitingAgentTTL); err != nil {
+			return err
+		}
 	}
 	return nil
 }
