@@ -1222,7 +1222,7 @@ This value is read only from the trusted default-branch copy of this file, regar
 
 ### rebase.signoff
 
-Whether merge-strategy integration commits receive a `Signed-off-by` trailer for the submitting author.
+Whether merge-strategy integration commits receive a `Signed-off-by` trailer for the submitting committer.
 
 | | |
 |---|---|
@@ -1236,7 +1236,7 @@ rebase:
   signoff: true
 ```
 
-**Explicit opt-in.** Enabling this setting instructs no-mistakes to add the submitting author's DCO sign-off to integration merge commits. This is an attestation on the operator's behalf, so it is disabled by default.
+**Explicit opt-in.** Enabling this setting instructs no-mistakes to add the submitting committer's DCO sign-off to integration merge commits. This is an attestation on the operator's behalf, so it is disabled by default.
 
 This setting is read only from the trusted default-branch copy, regardless of [`allow_repo_commands`](#allow_repo_commands). A pushed branch cannot enable or disable it. A value set here overrides the operator's global [`rebase.signoff`](/no-mistakes/reference/global-config/#rebasesignoff) setting in either direction.
 

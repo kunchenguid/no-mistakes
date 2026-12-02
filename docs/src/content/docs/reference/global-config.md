@@ -1234,7 +1234,7 @@ rebase:
   signoff: true
 ```
 
-A value in the trusted repository config overrides this global value in both directions. When the trusted repository config omits the key, this global value applies. This is an explicit opt-in because it adds the submitting author's DCO sign-off to integration merge commits.
+A value in the trusted repository config overrides this global value in both directions. When the trusted repository config omits the key, this global value applies. This is an explicit opt-in because it adds the submitting committer's DCO sign-off to integration merge commits.
 
 ### review.path_instructions
 

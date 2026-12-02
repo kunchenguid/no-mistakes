@@ -682,7 +682,7 @@ func TestAddMergeSignoffRequiresValidIdentity(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := addMergeSignoff(tt.ctx, sctx)
+			err := addMergeSignoff(tt.ctx, sctx, f.headSHA, f.mainSHA)
 			if err == nil || !strings.Contains(err.Error(), tt.want) {
 				t.Fatalf("addMergeSignoff() error = %v, want containing %q", err, tt.want)
 			}
@@ -708,7 +708,7 @@ func TestAddMergeSignoffDoesNotDuplicateTrailer(t *testing.T) {
 	gitCmd(t, f.dir, "commit", "--amend", "--no-edit", "--trailer", trailer)
 
 	before := gitCmd(t, f.dir, "rev-parse", "HEAD")
-	if err := addMergeSignoff(sctx.Ctx, sctx); err != nil {
+	if err := addMergeSignoff(sctx.Ctx, sctx, f.headSHA, f.mainSHA); err != nil {
 		t.Fatal(err)
 	}
 	after := gitCmd(t, f.dir, "rev-parse", "HEAD")
@@ -718,5 +718,100 @@ func TestAddMergeSignoffDoesNotDuplicateTrailer(t *testing.T) {
 	}
 	if got := gitTrailers(t, f.dir); got != trailer {
 		t.Fatalf("merge commit trailers = %q, want exactly %q", got, trailer)
+	}
+}
+
+func TestRebaseStep_MergeStrategySignoffSignsMergeCommitWithFollowUpCommits(t *testing.T) {
+	t.Parallel()
+
+	const wantTrailer = "Signed-off-by: Submitting Committer <committer@example.test>"
+	identity := git.CommitIdentity{
+		AuthorName:     "Submitting Author",
+		AuthorEmail:    "author@example.test",
+		CommitterName:  "Submitting Committer",
+		CommitterEmail: "committer@example.test",
+	}
+
+	tests := []struct {
+		name              string
+		followUpTrailer   string
+		detachHead        bool
+		wantFollowUpTrail string
+	}{
+		{
+			name:              "unsigned follow-up commit",
+			followUpTrailer:   "",
+			wantFollowUpTrail: "",
+		},
+		{
+			name:              "follow-up commit already signed off",
+			followUpTrailer:   wantTrailer,
+			wantFollowUpTrail: wantTrailer,
+		},
+		{
+			name:              "detached head with follow-up commit",
+			followUpTrailer:   "",
+			detachHead:        true,
+			wantFollowUpTrail: "",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			f := newMergeFixture(t, true)
+			if tt.detachHead {
+				fixtureGit(t, f.dir, "checkout", "--detach", f.headSHA)
+			}
+
+			ag := &mockAgent{
+				name: "test",
+				runFn: func(ctx context.Context, opts agent.RunOpts) (*agent.Result, error) {
+					writeFixtureFile(t, f.dir, "shared.txt", "main line\nfeature line\n")
+					fixtureGit(t, f.dir, "add", "shared.txt")
+					fixtureGit(t, f.dir, "commit", "--no-edit")
+					writeFixtureFile(t, f.dir, "shared.txt", "main line\nfeature line\nreconciled\n")
+					fixtureGit(t, f.dir, "add", "shared.txt")
+					commitArgs := []string{"commit", "-m", "fix up the merged tree"}
+					if tt.followUpTrailer != "" {
+						commitArgs = append(commitArgs, "--trailer", tt.followUpTrailer)
+					}
+					fixtureGit(t, f.dir, commitArgs...)
+					return &agent.Result{Output: json.RawMessage(`{"summary":"resolved"}`)}, nil
+				},
+			}
+
+			sctx := f.context(t, ag, config.RebaseStrategyMerge)
+			sctx.Config.Rebase.Signoff = true
+			sctx.Ctx = git.WithCommitIdentity(sctx.Ctx, identity)
+			sctx.Fixing = true
+
+			if _, err := (&RebaseStep{}).Execute(sctx); err != nil {
+				t.Fatalf("Execute() error = %v", err)
+			}
+
+			head := gitCmd(t, f.dir, "rev-parse", "HEAD")
+			mergeCommit := gitCmd(t, f.dir, "rev-parse", "HEAD~1")
+			if got := parents(t, f.dir, mergeCommit); len(got) != 2 || got[0] != f.headSHA || got[1] != f.mainSHA {
+				t.Fatalf("merge commit %s parents = %v, want [%s %s]", mergeCommit, got, f.headSHA, f.mainSHA)
+			}
+			if got := gitCmd(t, f.dir, "log", "-1", "--format=%(trailers:only,unfold)", mergeCommit); got != wantTrailer {
+				t.Fatalf("merge commit trailers = %q, want %q", got, wantTrailer)
+			}
+			if got := gitCmd(t, f.dir, "show", "-s", "--format=%cn <%ce>", mergeCommit); got != "Submitting Committer <committer@example.test>" {
+				t.Fatalf("merge committer = %q, want Submitting Committer <committer@example.test>", got)
+			}
+			if got := gitTrailers(t, f.dir); got != tt.wantFollowUpTrail {
+				t.Fatalf("follow-up commit trailers = %q, want %q", got, tt.wantFollowUpTrail)
+			}
+			if got := gitCmd(t, f.dir, "show", "HEAD:shared.txt"); got != "main line\nfeature line\nreconciled" {
+				t.Fatalf("follow-up tree = %q, want reconciled content", got)
+			}
+			if !tt.detachHead {
+				if ref := gitCmd(t, f.dir, "rev-parse", "refs/heads/feature"); ref != head {
+					t.Fatalf("refs/heads/feature = %s, want HEAD %s", ref, head)
+				}
+			}
+		})
 	}
 }

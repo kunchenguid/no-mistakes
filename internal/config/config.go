@@ -976,7 +976,7 @@ type Rebase struct {
 	// The cost is a merge commit per integration. On a squash-merged default
 	// branch they never reach it; on a merge-committed one they do.
 	Strategy string
-	// Signoff adds the submitting author's DCO trailer to integration merge
+	// Signoff adds the submitting committer's DCO trailer to integration merge
 	// commits. It is opt-in because it certifies the operator's sign-off.
 	Signoff bool
 }
