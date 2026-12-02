@@ -26,6 +26,10 @@ const (
 // copilotReviewsPayload is the GraphQL answer to the Copilot required-review
 // read: the PR at head, whether Copilot is requested, and its reviews.
 func copilotReviewsPayload(head string, requested bool, reviews ...map[string]any) string {
+	return copilotReviewsPayloadWithDraft(head, requested, false, reviews...)
+}
+
+func copilotReviewsPayloadWithDraft(head string, requested, draft bool, reviews ...map[string]any) string {
 	if reviews == nil {
 		reviews = []map[string]any{}
 	}
@@ -34,7 +38,7 @@ func copilotReviewsPayload(head string, requested bool, reviews ...map[string]an
 		requests = append(requests, map[string]any{"requestedReviewer": map[string]any{"__typename": "Bot", "databaseId": scm.CopilotAuthorID}})
 	}
 	data, _ := json.Marshal(map[string]any{"data": map[string]any{"repository": map[string]any{"pullRequest": map[string]any{
-		"number": 42, "headRefOid": head,
+		"id": "PR_synthetic", "number": 42, "headRefOid": head, "state": "OPEN", "isDraft": draft,
 		"reviewRequests": map[string]any{"nodes": requests, "pageInfo": map[string]any{"hasNextPage": false}},
 		"reviews":        map[string]any{"nodes": reviews, "pageInfo": map[string]any{"hasNextPage": false}},
 	}}}})

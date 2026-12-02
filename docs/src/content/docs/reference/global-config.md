@@ -1108,6 +1108,10 @@ The operator-level fallback for [`ci.required_reviews`](/no-mistakes/reference/r
 That reference owns supported reviewer profiles, completion evidence, and the trust boundary.
 Defaults to `[]`; the trusted repository list overrides it, including an explicit empty list. `ci.required_review_app_id` may pin the GHES CodeRabbit App ID; `ci.required_review_bot_id` may pin the GitLab CodeRabbit account ID. These are identifiers, not credentials, and must match the configured forge. `copilot` needs neither: it is read only on GitHub.com, from the review GitHub's own Copilot code review submits.
 
+### ci.copilot_review_requests
+
+The global cap for automatic Copilot review request attempts per GitHub.com pull request. It defaults to `1`. Set it to `0` to disable requests while keeping the review requirement. The trusted [repository setting](/no-mistakes/reference/repo-config/#cicopilot_review_requests) takes precedence.
+
 ### ci.revalidate_repairs
 
 The operator-level fallback for [`ci.revalidate_repairs`](/no-mistakes/reference/repo-config/#cirevalidate_repairs), whose per-repository reference owns the repair-delivery semantics, safety rationale, and trust boundary.
