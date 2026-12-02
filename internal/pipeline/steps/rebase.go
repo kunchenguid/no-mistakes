@@ -533,6 +533,33 @@ func mergeArgs(targetRef string) []string {
 	return []string{"-c", "rerere.enabled=false", "merge", "--no-ff", "--no-edit", targetRef}
 }
 
+// addMergeSignoff adds the submitting author's DCO sign-off without changing
+// the merge commit's author or parents. Git's --signoff uses the committer,
+// which may differ from the submitting author.
+func addMergeSignoff(ctx context.Context, sctx *pipeline.StepContext) error {
+	identity, ok := git.CommitIdentityFromContext(ctx)
+	if !ok {
+		return fmt.Errorf("submitting commit identity is missing")
+	}
+	if err := identity.Validate(); err != nil {
+		return fmt.Errorf("invalid submitting commit identity: %w", err)
+	}
+	trailer := fmt.Sprintf("Signed-off-by: %s <%s>", identity.AuthorName, identity.AuthorEmail)
+	existing, err := git.Run(ctx, sctx.WorkDir, "log", "-1", "--format=%(trailers:only,unfold)")
+	if err != nil {
+		return fmt.Errorf("read merge commit trailers: %w", err)
+	}
+	for _, line := range strings.Split(existing, "\n") {
+		if strings.TrimSpace(line) == trailer {
+			return nil
+		}
+	}
+	if _, err := git.Run(ctx, sctx.WorkDir, "commit", "--amend", "--no-edit", "--trailer", trailer); err != nil {
+		return fmt.Errorf("amend merge commit with submitting author's sign-off: %w", err)
+	}
+	return nil
+}
+
 // tryMerge is merge mode's counterpart to tryRebase: it attempts to merge
 // targetRef into the branch and returns the conflicted files when the merge
 // stops on conflicts, aborting before returning.
@@ -545,6 +572,11 @@ func tryMerge(ctx context.Context, sctx *pipeline.StepContext, targetRef string)
 		return nil, nil
 	}
 
+	preMergeHead, err := git.HeadSHA(ctx, sctx.WorkDir)
+	if err != nil {
+		return nil, fmt.Errorf("get pre-merge head: %w", err)
+	}
+
 	sctx.Log(fmt.Sprintf("merging %s...", targetRef))
 	if _, err := git.Run(ctx, sctx.WorkDir, mergeArgs(targetRef)...); err != nil {
 		conflictFiles := rebaseConflictFiles(ctx, sctx.WorkDir)
@@ -554,6 +586,11 @@ func tryMerge(ctx context.Context, sctx *pipeline.StepContext, targetRef string)
 			return nil, fmt.Errorf("merge %s: %w", targetRef, err)
 		}
 		return conflictFiles, nil
+	}
+	if sctx.Config.Rebase.Signoff {
+		if err := addMergeSignoff(ctx, sctx); err != nil {
+			return nil, restorePreMergeHead(ctx, sctx, preMergeHead, err)
+		}
 	}
 	return nil, nil
 }
@@ -590,6 +627,11 @@ func mergeWithAgent(ctx context.Context, sctx *pipeline.StepContext, targetRef s
 
 	sctx.Log(fmt.Sprintf("merging %s...", targetRef))
 	if _, err := git.Run(ctx, sctx.WorkDir, mergeArgs(targetRef)...); err == nil {
+		if sctx.Config.Rebase.Signoff {
+			if err := addMergeSignoff(ctx, sctx); err != nil {
+				return restorePreMergeHead(ctx, sctx, preMergeHead, err)
+			}
+		}
 		return nil
 	}
 
@@ -678,6 +720,11 @@ Instructions:
 	}
 	if !isAncestor(ctx, sctx.WorkDir, targetSHA, head) {
 		return restorePreMergeHead(ctx, sctx, preMergeHead, fmt.Errorf("agent did not merge %s into the branch: %s is not in %s", targetRef, targetSHA, head))
+	}
+	if sctx.Config.Rebase.Signoff {
+		if err := addMergeSignoff(ctx, sctx); err != nil {
+			return restorePreMergeHead(ctx, sctx, preMergeHead, err)
+		}
 	}
 
 	return nil
