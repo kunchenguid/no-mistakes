@@ -641,7 +641,7 @@ func rewriteCommitWithSignoff(ctx context.Context, workDir, sha string, parents 
 	}
 	message := fields[4]
 	if addTrailer {
-		message, err = git.RunWithInput(ctx, workDir, strings.TrimRight(message, "\r\n")+"\n", "interpret-trailers", "--trailer", trailer, "--if-exists", "addIfDifferent")
+		message, err = git.RunWithInput(ctx, workDir, strings.TrimRight(message, "\r\n")+"\n", "interpret-trailers", "--if-exists", "addIfDifferent", "--if-missing", "add", "--trailer", trailer)
 		if err != nil {
 			return "", fmt.Errorf("add sign-off trailer to merge commit %s: %w", sha, err)
 		}
