@@ -144,7 +144,8 @@ jobs:
 
       - name: Test on Unix
         if: runner.os != 'Windows'
-        run: go test -race ./...
+        # macOS can exceed Go's 10-minute package default in the race suite.
+        run: go test -race -timeout=15m ./...
 
       # Git-heavy packages are the Windows wall floor. NM_CI_WINDOWS_GIT_EXCLUDE
       # on the core shard is the union of the git, steps, daemon, and gate

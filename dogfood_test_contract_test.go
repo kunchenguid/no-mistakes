@@ -3,8 +3,10 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kunchenguid/no-mistakes/internal/config"
 )
@@ -71,15 +73,23 @@ func TestRepoConfigDocs_CommandsTestIsTargetedContract(t *testing.T) {
 // Remote CI must keep the complete race-enabled Go suite as the broad
 // regression owner after local Test stops duplicating it.
 func TestCIWorkflow_RetainsFullRaceSuiteAsBroadRegressionOwner(t *testing.T) {
-	data, err := os.ReadFile(filepath.Join(".github", "workflows", "ci.yml"))
-	if err != nil {
-		t.Fatalf("read ci.yml: %v", err)
+	job := ciTestJob(t)
+	commands := workflowCommandsMatching(job.Steps, func(step wfStep) bool {
+		return exactRunnerOSCondition(step.If, "!=", "Windows")
+	})
+	for _, command := range commands {
+		if command.name != "go" || len(command.args) == 0 || command.args[0] != "test" ||
+			!command.hasArg("-race") || !slices.Equal(goTestPackagePatterns(command), []string{"./..."}) {
+			continue
+		}
+		// The macOS race suites reached Go's ten-minute default while tests
+		// were still running. Keep the package deadline inside the job budget.
+		packageTimeout := goTestTimeout(t, command)
+		jobTimeout := time.Duration(job.TimeoutMinutes) * time.Minute
+		if packageTimeout <= 10*time.Minute || packageTimeout >= jobTimeout {
+			t.Fatalf("Unix race suite timeout = %s, want more than 10m and less than job timeout %s", packageTimeout, jobTimeout)
+		}
+		return
 	}
-	content := string(data)
-	if !strings.Contains(content, "run: go test -race ./...") {
-		t.Fatal("CI workflow must still run go test -race ./... as the broad regression owner")
-	}
-	if !strings.Contains(content, "if: runner.os != 'Windows'") {
-		t.Fatal("CI workflow must keep the Unix race-test branch")
-	}
+	t.Fatal("CI workflow must run the full race suite on Unix")
 }
