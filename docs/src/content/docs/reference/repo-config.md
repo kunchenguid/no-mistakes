@@ -923,8 +923,7 @@ Missing and in-progress reviews keep readiness false and wait under the existing
 Skipped, stale, neutral, failed, cancelled, timed-out, unknown terminal outcomes, and rate-limited reviews remain incomplete and produce `ask-user` findings without spending an automatic repair round.
 Unreadable, malformed, partial, or mismatched evidence cannot make the monitor ready.
 `no_ci: true` does not waive an external-review requirement.
-Approval is refused while any required review is incomplete, has unresolved findings, or cannot be verified at the current PR head (including a transient provider or network error). The refusal names the reason and the CI gate stays parked, so the run is not lost; approve again once the review completes, or use fix, skip, or abort. Once required reviews are complete, approval of unrelated CI failures retains the existing explicit-override behavior.
-The [Copilot request gate](#cicopilot_review_requests) can offer an explicit override for a missing Copilot review.
+The [Copilot request gate](#cicopilot_review_requests) can offer an explicit override for a missing Copilot review. In other cases, the monitor refuses approval if a required review is incomplete, has unresolved findings, or cannot be verified at the current PR head. A provider or network error can prevent verification. The monitor gives the reason and keeps the CI gate parked. Use fix, skip, or abort, or approve again once the review clears. Once required reviews are complete, you can still approve an explicit override for unrelated CI failures.
 
 CodeRabbit [documents a passing check titled `Review rate limited`](https://docs.coderabbit.ai/management/rate-limits) when no review ran.
 That name or output title vetoes completion even alongside another successful check at the same head.
@@ -976,9 +975,9 @@ Dispatch is best effort. The request identifies the pull request by number and G
 
 The monitor reserves one slot before sending each request and records it against the head it checked. A failed request or one with no recorded result still spends that slot. The local database keeps the count across daemon restarts, fix rounds, and new runs for the same pull request. Reviews requested outside no-mistakes do not spend a slot.
 
-If a head needs a review after the cap is reached, the CI gate asks for a decision. To allow one extra request for that head, select the request-limit finding with `axi respond --action fix --findings <id>` or with the TUI's fix action. Selecting that finding alone resumes monitoring without running a fix agent.
+If GitHub accepts a request, the monitor waits for the review within the existing `ci_timeout`. If an eligible head still needs a request and the cap is spent, the CI gate asks for a decision. To allow one extra request for that head, select the request-limit finding with `axi respond --action fix --findings <id>` or with the TUI's fix action. Selecting that finding alone resumes monitoring without running a fix agent.
 
-A failed request also parks for a decision, with the error or a notice that the request has no recorded result. After reserving an attempt, the monitor will not send another request for the same head. You can check or request a review on GitHub.
+A request error also parks the gate, including an error during the final eligibility read before the monitor reserves an attempt. A reserved attempt with no recorded result also parks the gate. The monitor reserves at most one attempt per head. You can check or request a review on GitHub.
 
 At either gate, approve to record an explicit CI override if the parked finding still applies to the live head, the Copilot review is still missing, and the other checks and required reviews still meet the request conditions. A pending review or findings from a submitted review cannot be waived through this gate. Both `axi --yes` and TUI yolo mode leave this decision to the operator.
 
