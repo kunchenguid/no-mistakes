@@ -938,9 +938,8 @@ ci:
   required_reviews: [copilot] # or [coderabbit, copilot]
 ```
 
-`copilot` waits for a submitted GitHub Copilot code review of the pull request's current head and reads what it found. It needs no identifier, credential, or extra setting.
-The CI monitor can [request a hosted review](#cicopilot_review_requests) once the pull request is ready and the other checks pass.
-Reviews requested by a person or a GitHub ruleset also count. For a draft, the monitor waits for one of those reviews or for the pull request to become ready.
+`copilot` waits for a submitted GitHub Copilot code review of the pull request's current head and reads what it found. It uses the existing GitHub authentication and needs no separate Copilot identifier or credential.
+Reviews requested by a person or a GitHub ruleset also count. See [automatic Copilot review requests](#cicopilot_review_requests).
 `agent: copilot` selects the local [Copilot CLI](/no-mistakes/guides/agents/#copilot-cli) as a pipeline agent. See GitHub's [Copilot code review](https://docs.github.com/en/copilot/how-tos/copilot-on-github/use-copilot-agents/copilot-code-review) and [automatic review settings](https://docs.github.com/en/copilot/how-tos/copilot-on-github/set-up-copilot/configure-code-review).
 
 A review counts only when GitHub reports it was authored by a Bot account with Copilot's immutable user ID `175728472` (login `copilot-pull-request-reviewer`); the same login on another account, a different ID, a display name, a check run, or the Copilot coding agent's account never does.
@@ -970,15 +969,18 @@ Maximum automatic Copilot review request attempts per GitHub.com pull request. T
 
 This setting applies when `ci.required_reviews` includes `copilot`. Set it to `0` to rely on a person's request or GitHub's automatic reviews. The Copilot review still gates readiness.
 
-For an open pull request marked ready for review, the monitor waits for all other checks to pass. If no check has registered, it waits unless the trusted configuration declares `no_ci: true`. Before sending a request, the monitor reads the live head again. It skips the request if the head moved, Copilot already reviewed that commit, or a request is pending.
+For an open pull request marked ready for review, the monitor waits for the other checks to pass or be skipped and for other required reviews to pass. If no regular check has registered, it waits unless the trusted configuration declares `no_ci: true`. With automatic requests enabled, a missing Copilot review does not delay reporting an otherwise settled CI failure.
+Before sending a request, the monitor verifies that the pull request is still open and ready for review, that its head still matches the commit the pipeline delivered, and that there is neither a Copilot review of that commit nor a pending request. The request uses the monitor's GitHub credentials. A fine-grained token needs write access to pull requests.
 
 Dispatch is best effort. The request identifies the pull request by number and GitHub does not accept an expected commit. If a push lands after the final read, GitHub can start the review on the newer head. A new push through no-mistakes runs the pipeline again. Readiness still requires a submitted review of the exact current head. [GitHub REST API](https://docs.github.com/en/rest/pulls/copilot-code-review#request-a-copilot-code-review-for-a-pull-request)
 
-Each attempt spends one slot, including a failed request. The monitor records the attempt against the head it checked. The local database keeps the count across daemon restarts, fix rounds, and new runs for the same pull request. Reviews requested outside no-mistakes do not spend a slot.
+The monitor reserves one slot before sending each request and records it against the head it checked. A failed request or one with no recorded result still spends that slot. The local database keeps the count across daemon restarts, fix rounds, and new runs for the same pull request. Reviews requested outside no-mistakes do not spend a slot.
 
-If a new head needs a review after the cap is reached, the CI gate asks for a decision. Approve to proceed without a fresh review as an explicit CI override. To allow one extra request for that head, select the request-limit finding with `axi respond --action fix --findings <id>` or with the TUI's fix action. This does not run a fix agent.
+If a head needs a review after the cap is reached, the CI gate asks for a decision. To allow one extra request for that head, select the request-limit finding with `axi respond --action fix --findings <id>` or with the TUI's fix action. Selecting that finding alone resumes monitoring without running a fix agent.
 
-A failed request also parks for a decision with GitHub's error. The monitor does not retry the same head. Request a review on GitHub or approve the override for the missing review.
+A failed request also parks for a decision, with the error or a notice that the request has no recorded result. After reserving an attempt, the monitor will not send another request for the same head. You can check or request a review on GitHub.
+
+At either gate, approve to record an explicit CI override if the parked finding still applies to the live head, the Copilot review is still missing, and the other checks and required reviews still meet the request conditions. A pending review or findings from a submitted review cannot be waived through this gate. Both `axi --yes` and TUI yolo mode leave this decision to the operator.
 
 ### ci.revalidate_repairs
 
