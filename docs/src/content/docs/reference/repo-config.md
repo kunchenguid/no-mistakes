@@ -970,9 +970,11 @@ Maximum automatic Copilot review request attempts per GitHub.com pull request. T
 
 This setting applies when `ci.required_reviews` includes `copilot`. Set it to `0` to rely on a person's request or GitHub's automatic reviews. The Copilot review still gates readiness.
 
-For an open pull request marked ready for review, the monitor waits for all other checks to pass. If no check has registered, it waits unless the trusted configuration declares `no_ci: true`. Before sending a request, it checks that the live head matches the commit the run delivered. It requests a review only when Copilot has no review of that commit and no request pending. It waits for the submitted review before reporting readiness.
+For an open pull request marked ready for review, the monitor waits for all other checks to pass. If no check has registered, it waits unless the trusted configuration declares `no_ci: true`. Before sending a request, the monitor reads the live head again. It skips the request if the head moved, Copilot already reviewed that commit, or a request is pending.
 
-Each attempt spends one slot, including a failed request. The local database keeps the count across daemon restarts, fix rounds, and new runs for the same pull request. Reviews requested outside no-mistakes do not spend a slot.
+Dispatch is best effort. The request identifies the pull request by number and GitHub does not accept an expected commit. If a push lands after the final read, GitHub can start the review on the newer head. A new push through no-mistakes runs the pipeline again. Readiness still requires a submitted review of the exact current head. [GitHub REST API](https://docs.github.com/en/rest/pulls/copilot-code-review#request-a-copilot-code-review-for-a-pull-request)
+
+Each attempt spends one slot, including a failed request. The monitor records the attempt against the head it checked. The local database keeps the count across daemon restarts, fix rounds, and new runs for the same pull request. Reviews requested outside no-mistakes do not spend a slot.
 
 If a new head needs a review after the cap is reached, the CI gate asks for a decision. Approve to proceed without a fresh review as an explicit CI override. To allow one extra request for that head, select the request-limit finding with `axi respond --action fix --findings <id>` or with the TUI's fix action. This does not run a fix agent.
 

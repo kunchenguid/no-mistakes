@@ -99,6 +99,10 @@ func TestCIStep_CopilotRequestCapSurvivesANewHeadAndRun(t *testing.T) {
 		}
 		assertRequests(1)
 	}
+	spent, status, _, err := sctx.DB.CopilotReviewRequests("PR_synthetic", originalHead)
+	if err != nil || spent != 1 || status != db.CopilotRequestSent {
+		t.Fatalf("original head spend=%d status=%s err=%v", spent, status, err)
+	}
 
 	// Model a published repair and a fresh monitor for the same PR.
 	if _, err := git.Run(sctx.Ctx, sctx.WorkDir, "commit", "--allow-empty", "-m", "Repair widget"); err != nil {

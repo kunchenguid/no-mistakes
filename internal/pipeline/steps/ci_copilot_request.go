@@ -127,7 +127,7 @@ func maybeRequestCopilotReview(sctx *pipeline.StepContext, host scm.Host, pr *sc
 	if status == db.CopilotRequestFailed {
 		return copilotRequestOutcome(copilotRequestFailedFinding+head, detail), nil
 	}
-	sctx.Log(fmt.Sprintf("requested Copilot review for %s at %s", pr.URL, shortSHA(head)))
+	sctx.Log(fmt.Sprintf("requested Copilot review for %s after checking head %s", pr.URL, shortSHA(head)))
 	return nil, nil
 }
 

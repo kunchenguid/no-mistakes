@@ -76,6 +76,42 @@ func TestCopilotRequestRechecksLiveEligibility(t *testing.T) {
 	}
 }
 
+func TestCopilotRequestHeadMovesDuringDispatch(t *testing.T) {
+	t.Parallel()
+	const post = "gh api --hostname github.com --method POST repos/test/repo/pulls/42/copilot-code-review -H X-GitHub-Api-Version: 2026-03-10"
+	newHead := strings.Repeat("b", 40)
+	liveHead := reviewHead
+	requests := 0
+	h := New(func(ctx context.Context, name string, args ...string) *exec.Cmd {
+		command := name + " " + strings.Join(args, " ")
+		if command == post {
+			// A push lands as GitHub processes the PR-scoped request.
+			liveHead = newHead
+			requests++
+		}
+		return githubTestCmdFactory(map[string]githubTestResponse{
+			copilotReviewsCommand: {stdout: copilotReviewsPayload(liveHead, false)},
+			post:                  {stdout: `{"node_id":"RRR_test","state":"PENDING"}`},
+		})(ctx, name, args...)
+	}, nil, "github.com", "test/repo")
+	pr := &scm.PR{URL: "https://github.com/test/repo/pull/42", Number: "42", HeadSHA: reviewHead}
+	request, err := h.PrepareCopilotReviewRequest(context.Background(), pr, "PR_synthetic")
+	if request == nil || err != nil {
+		t.Fatalf("prepare request: %v", err)
+	}
+	if err := request(); err != nil {
+		t.Fatal(err)
+	}
+	if requests != 1 {
+		t.Fatalf("forge received %d requests, want 1", requests)
+	}
+	// GitHub accepts the POST by PR number. The next eligibility read
+	// must reject the old run's head once it can observe the push.
+	if again, err := h.PrepareCopilotReviewRequest(context.Background(), pr, "PR_synthetic"); again != nil || !errors.Is(err, scm.ErrHeadChanged) {
+		t.Fatalf("prepared another request=%v after head moved: %v", again != nil, err)
+	}
+}
+
 type copilotThread struct {
 	id       int64
 	login    string
