@@ -24,6 +24,8 @@ func TestRebaseStep_UnknownPublicationPreservesHead(t *testing.T) {
 					ag := &mockAgent{name: "test"}
 					sctx := f.context(t, ag, config.RebaseStrategyRebase)
 					sctx.Fixing = fixing
+					url := "https://github.com/test/repo/pull/42"
+					sctx.Run.PRURL = &url
 					pushRemote := f.upstream
 					baseRef := "origin/main"
 					if destination != "upstream" {
@@ -133,14 +135,18 @@ func TestRebaseStep_PublishedConflictCatchUpPreservesHistoryAndPublishes(t *test
 }
 
 func TestRebaseStep_PublicationSelectsMergeForCleanCatchUp(t *testing.T) {
-	for _, publication := range []string{"remote_branch", "fork_branch", "current_run", "prior_run", "open_pr"} {
+	for _, publication := range []string{"remote_branch", "fork_branch", "current_run", "prior_run", "remote_branch_with_pr"} {
 		t.Run(publication, func(t *testing.T) {
 			t.Parallel()
 			f := newMergeFixture(t, false)
 			sctx := f.context(t, &mockAgent{name: "test"}, config.RebaseStrategyRebase)
 			switch publication {
-			case "remote_branch":
+			case "remote_branch", "remote_branch_with_pr":
 				gitCmd(t, f.dir, "push", "origin", "feature")
+				if publication == "remote_branch_with_pr" {
+					url := "https://github.com/test/repo/pull/42"
+					sctx.Run.PRURL = &url
+				}
 			case "fork_branch":
 				fork := t.TempDir()
 				gitCmd(t, fork, "init", "--bare")
@@ -160,9 +166,6 @@ func TestRebaseStep_PublicationSelectsMergeForCleanCatchUp(t *testing.T) {
 					}
 					sctx.Run = run
 				}
-			case "open_pr":
-				url := "https://github.com/test/repo/pull/42"
-				sctx.Run.PRURL = &url
 			}
 			outcome, err := (&RebaseStep{}).Execute(sctx)
 			if err != nil || outcome == nil || outcome.NeedsApproval {
@@ -182,10 +185,12 @@ func TestRebaseStep_PriorPushMustMatchCurrentForkAndRef(t *testing.T) {
 		kind      string
 		oldFork   bool
 		ref       string
+		fixing    bool
 		wantMerge bool
 	}{
 		{name: "current target", kind: "fork", ref: "refs/heads/feature", wantMerge: true},
 		{name: "previous fork", kind: "fork", oldFork: true, ref: "refs/heads/feature"},
+		{name: "previous fork fixing", kind: "fork", oldFork: true, ref: "refs/heads/feature", fixing: true},
 		{name: "different kind", kind: "upstream", ref: "refs/heads/feature"},
 		{name: "different ref", kind: "fork", ref: "refs/heads/other"},
 	} {
@@ -193,6 +198,11 @@ func TestRebaseStep_PriorPushMustMatchCurrentForkAndRef(t *testing.T) {
 			t.Parallel()
 			f := newMergeFixture(t, false)
 			sctx := f.context(t, &mockAgent{name: "test"}, config.RebaseStrategyRebase)
+			sctx.Fixing = test.fixing
+			url := "https://github.com/test/repo/pull/42"
+			if err := sctx.DB.UpdateRunPRURL(sctx.Run.ID, url); err != nil {
+				t.Fatal(err)
+			}
 			currentFork := t.TempDir()
 			gitCmd(t, currentFork, "init", "--bare")
 			sctx.Repo.ForkURL = currentFork
@@ -213,6 +223,7 @@ func TestRebaseStep_PriorPushMustMatchCurrentForkAndRef(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			run.PRURL = &url
 			sctx.Run = run
 
 			outcome, err := (&RebaseStep{}).Execute(sctx)

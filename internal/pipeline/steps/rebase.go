@@ -517,7 +517,7 @@ func mergesMovedBase(sctx *pipeline.StepContext, pushRemote string, forcePush, f
 	if sctx.Config != nil && sctx.Config.Rebase.Strategy == config.RebaseStrategyMerge {
 		return true, nil
 	}
-	if fetchedBranch || runPRURL(sctx) != "" {
+	if fetchedBranch {
 		return true, nil
 	}
 	branch := strings.TrimPrefix(sctx.Run.Branch, "refs/heads/")
