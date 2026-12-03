@@ -1181,7 +1181,9 @@ The pipeline still follows its [repair revalidation policy](#cirevalidate_repair
 
 ### rebase.strategy
 
-How the [Rebase step](/no-mistakes/reference/pipeline-steps/#rebase) integrates a base branch that moved under an unpublished branch. Published branches always use merge integration in this step, preserving the published commits so the next push can fast-forward. A recorded push from this or an earlier run, an existing PR URL, or a fetched branch on the push target establishes publication.
+How the [Rebase step](/no-mistakes/reference/pipeline-steps/#rebase) integrates a base branch that moved under an unpublished branch. Published branches use merge integration even with an explicit `rebase.strategy: rebase`, preserving the published commits so the next push can fast-forward. A recorded push from this or an earlier run to the same integration destination, an existing PR URL, or a fetched branch on the push target establishes publication.
+
+For a normal feature-branch push with no publication evidence, the step queries the push target with `git ls-remote` before choosing rebase. An existing remote branch selects merge. A successful lookup with no matching branch confirms that the branch is unpublished. If the lookup fails, the step fails before integration or conflict repair, preserving the branch head.
 
 | | |
 |---|---|
