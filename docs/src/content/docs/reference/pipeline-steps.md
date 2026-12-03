@@ -79,7 +79,7 @@ It can fail the run only if cleanup fails after the disambiguation agent leaves 
 
 ## Rebase
 
-Fetches the latest authoritative remote state, fetches the configured pushed-branch target, and integrates your branch with those refs. Published branches use merges. Unpublished branches follow [`rebase.strategy`](/no-mistakes/reference/repo-config/#rebasestrategy).
+Fetches the latest authoritative remote state, fetches the configured pushed-branch target, and integrates your branch with those refs. [`rebase.strategy`](/no-mistakes/reference/repo-config/#rebasestrategy) owns strategy selection and the publication override.
 
 The integration branch used below is the effective PR base described in the scope rules at the top of this page.
 
@@ -87,7 +87,7 @@ The integration branch used below is the effective PR base described in the scop
 - Fetches the PR base branch from the integration remote into the worktree, and also fetches the pushed branch for non-base branches unless the push rewrote branch history. The integration remote defaults to `origin`; an explicit [`--base-remote`](/no-mistakes/reference/cli/#other-run-options) uses its pinned destination and private refs. A failed base-branch fetch fails the step before any rebase or head update, rather than integrating against a stale cached ref; the post-integration empty-diff check reuses that same fetched ref
 - Without fork routing, the pushed-branch target is the branch fetched from the run's integration remote
 - With GitHub fork routing, the pushed-branch target is the fork branch fetched into `refs/remotes/no-mistakes-push/<branch>`
-- If the branch is not the PR base branch, tries rebasing onto the pushed-branch target first, then the fetched PR base branch
+- If the branch is not the PR base branch, integrates the pushed-branch target first, then the fetched PR base branch
 - If the push rewrote branch history, skips the pushed-branch rebase target so prior remote autofix commits do not get reintroduced
 - If the push rewrote the PR base branch and the fetched PR base advanced after that rewrite, pauses for manual approval before updating the branch
 - If the local default tip equals the branch `HEAD`, treats those local-only commits as the intended delivery work and continues
