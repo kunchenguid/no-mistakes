@@ -437,6 +437,9 @@ func humanSyncSummary(state branchsync.State) string {
 	switch state.State {
 	case branchsync.StatePipelineOwned:
 		if state.Safety == "blocked_pipeline_owned_recoverable" {
+			if len(state.RecoveryChoices) > 0 {
+				return "pipeline commits stay at the recovery ref and are not on the branch; explicitly choose `no-mistakes sync --recover --keep-local` to keep the current local head or `no-mistakes sync --recover --take-preserved` to adopt the verified preserved head"
+			}
 			if state.Recovery != nil && state.Recovery.KeepLocal && state.Recovery.Source == "available_head" {
 				return "explicit recovery will preserve the pipeline commits at the recovery ref and keep the current local head with `no-mistakes sync --recover --keep-local`"
 			}
@@ -542,14 +545,7 @@ func runAxiSync(cmd *cobra.Command, check, recover, keepLocal, takePreserved, ad
 		fields = append(fields, toON.Field{Key: "error", Value: state.Error})
 	}
 	var help []string
-	if len(state.RecoveryChoices) > 0 {
-		help = append(help, "Choose one recovery option; no option is selected automatically:")
-		for _, choice := range state.RecoveryChoices {
-			help = append(help, choice.Command)
-		}
-	} else if state.NextAction != nil {
-		help = append(help, "Run `"+state.NextAction.Command+"`")
-	}
+	help = append(help, branchSyncActionHelp(state)...)
 	if state.Safety == "blocked_pipeline_owned_recoverable" && (state.Recovery == nil || !state.Recovery.KeepLocal) {
 		help = append(help, "Run `no-mistakes rerun` instead to resume validating the selected preserved pipeline head; it refuses a known clean caller HEAD mismatch. If heads differ, inspect `no-mistakes axi status`; when `branch_sync.recovery_choices` is present, explicitly choose whether to keep the local head or take the preserved head, otherwise follow `branch_sync.next_action.command`. Then submit intended local commits with a fresh `no-mistakes axi run` once custody permits")
 	}
@@ -577,6 +573,21 @@ func runAxiSync(cmd *cobra.Command, check, recover, keepLocal, takePreserved, ad
 	}
 	result = "refused"
 	return &exitError{code: 1}
+}
+
+func branchSyncActionHelp(state branchsync.State) []string {
+	if len(state.RecoveryChoices) > 0 {
+		help := make([]string, 0, len(state.RecoveryChoices)+1)
+		help = append(help, "Choose one recovery option; no option is selected automatically:")
+		for _, choice := range state.RecoveryChoices {
+			help = append(help, choice.Command)
+		}
+		return help
+	}
+	if state.NextAction != nil {
+		return []string{"Run `" + state.NextAction.Command + "`"}
+	}
+	return nil
 }
 
 func verifiedArchiveRecovery(state branchsync.State) bool {

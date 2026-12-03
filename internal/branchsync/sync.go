@@ -721,10 +721,6 @@ func (s *Service) recover(ctx context.Context, keepLocal, takePreserved bool) St
 	}
 	state, run, _ := s.inspect(ctx)
 	terminalHeadWasVerified := run != nil && run.TerminalHeadVerifiedAt != nil
-	if takePreserved && !terminalHeadWasVerified {
-		return blockedPlan(state, StatePipelineOwned, "blocked_recover_take_preserved_unverified",
-			"--take-preserved requires a terminal pipeline head that was verified before this recovery invocation; no files or refs were changed")
-	}
 	if takePreserved && run != nil && terminalRunStatus(run.Status) &&
 		run.LastPushedSHA != nil && !unpublishedPipelineHead(run) {
 		return blockedPlan(state, state.State, "blocked_recover_take_preserved_not_applicable",
@@ -763,6 +759,10 @@ func (s *Service) recover(ctx context.Context, keepLocal, takePreserved bool) St
 		if anyMissing {
 			return s.recoverKeepLocalAtCurrentHead(ctx, run, state, runIDs, candidateHeads)
 		}
+	}
+	if takePreserved && !terminalHeadWasVerified {
+		return blockedPlan(state, StatePipelineOwned, "blocked_recover_take_preserved_unverified",
+			"--take-preserved requires a terminal pipeline head that was verified before this recovery invocation; no files or refs were changed")
 	}
 	if run.TerminalHeadVerifiedAt == nil {
 		branch := state.Local.Branch
@@ -858,8 +858,10 @@ func (s *Service) recover(ctx context.Context, keepLocal, takePreserved bool) St
 	// Explicit adoption must never run against a dirty worktree. Check this
 	// before source eligibility, whose ordinary proof also requires cleanliness.
 	if takePreserved && !state.Local.Clean {
-		return blockedPlan(state, StatePipelineOwned, "blocked_recover_dirty",
-			"the worktree is dirty; commit or otherwise safely preserve its changes before taking the preserved pipeline head; no files or refs were changed")
+		blocked := blockedPlan(state, StatePipelineOwned, "blocked_recover_dirty",
+			fmt.Sprintf("the invoking worktree is not clean (%s); clean it before explicitly taking the preserved head; no files or refs were changed", state.Local.Reason))
+		blocked.NextAction = &NextAction{Code: "inspect_worktree", Command: "git status"}
+		return blocked
 	}
 	if takePreserved && (!source.available || source.archive != nil ||
 		(source.evidence != nil &&
@@ -947,6 +949,10 @@ func (s *Service) recover(ctx context.Context, keepLocal, takePreserved bool) St
 	case local == preserved, isAncestor(ctx, wd, preserved, local):
 		// Equal or ahead, discovered only after anchoring made the preserved
 		// head comparable locally.
+		if takePreserved && local != preserved {
+			return blockedPlan(state, StatePipelineOwned, "blocked_recover_take_preserved_not_applicable",
+				"--take-preserved is offered only for an eligible divergence or a local branch behind the preserved head; the local branch is already ahead, so no files or refs were changed")
+		}
 		if keepLocal {
 			return s.finishKeepLocalRecover(ctx, state, []string{run.ID})
 		}
@@ -970,12 +976,6 @@ func (s *Service) recover(ctx context.Context, keepLocal, takePreserved bool) St
 			return s.recoverKeepLocalAtCurrentHead(ctx, run, state, []string{run.ID}, []string{run.HeadSHA})
 		}
 		if takePreserved {
-			if !state.Local.Clean {
-				blocked := blockedPlan(state, StatePipelineOwned, "blocked_recover_dirty",
-					fmt.Sprintf("the invoking worktree is not clean (%s); clean it before explicitly taking the preserved head; no files or refs were changed", state.Local.Reason))
-				blocked.NextAction = &NextAction{Code: "inspect_worktree", Command: "git status"}
-				return blocked
-			}
 			return s.recoverAdoptPreserved(ctx, run, state, preserved, false, true)
 		}
 		if state.Local.Clean && localCarriesPreservedWork(ctx, wd, local, preserved) {
@@ -2477,13 +2477,8 @@ func (s *Service) classifyPipelineOwned(ctx context.Context, state *State, run *
 			source.evidence.Source == "pinned_head" &&
 			source.evidence.Proof == "verified" &&
 			source.evidence.KeepLocal &&
-			run.TerminalHeadVerifiedAt != nil &&
-			state.Local.Head == state.Pipeline.SubmittedHead
-		ordinaryDivergence := run.TerminalHeadVerifiedAt != nil &&
-			source.evidence == nil &&
-			(state.Relation == RelationDiverged || state.Relation == RelationUnknown)
-		if source.available && source.archive == nil && state.Local.Clean &&
-			(verifiedPinnedHead || ordinaryDivergence) {
+			run.TerminalHeadVerifiedAt != nil
+		if source.available && source.archive == nil && state.Local.Clean && verifiedPinnedHead {
 			state.RecoveryChoices = []NextAction{
 				{Code: "recover_keep_local", Command: "no-mistakes axi sync --recover --keep-local"},
 				{Code: "recover_take_preserved", Command: "no-mistakes axi sync --recover --take-preserved"},

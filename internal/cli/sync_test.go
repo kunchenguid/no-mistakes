@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 	"github.com/kunchenguid/no-mistakes/internal/branchsync"
 	"github.com/kunchenguid/no-mistakes/internal/db"
 	"github.com/kunchenguid/no-mistakes/internal/git"
+	"github.com/kunchenguid/no-mistakes/internal/ipc"
 	"github.com/kunchenguid/no-mistakes/internal/paths"
 	"github.com/kunchenguid/no-mistakes/internal/telemetry"
 	"github.com/kunchenguid/no-mistakes/internal/types"
@@ -1947,6 +1949,9 @@ func TestHumanSyncTakePreservedRequiresExplicitConfirmation(t *testing.T) {
 	if !strings.Contains(out, "Re-run with `no-mistakes sync --recover --take-preserved --yes`") {
 		t.Fatalf("missing explicit confirmation guidance:\n%s", out)
 	}
+	if !strings.Contains(out, "`no-mistakes sync --recover --keep-local` to keep the current local head or `no-mistakes sync --recover --take-preserved` to adopt the verified preserved head") {
+		t.Fatalf("human summary did not present both recovery choices:\n%s", out)
+	}
 	if after := cliRecoveryGitSnapshot(t, f); after != before {
 		t.Fatalf("refusal mutated Git state:\nbefore:\n%s\nafter:\n%s", before, after)
 	}
@@ -1986,6 +1991,87 @@ func TestHumanSyncTakePreservedTTYConfirmation(t *testing.T) {
 	}
 	if got := cliGit(t, f.local, "rev-parse", "HEAD"); got != f.preserved {
 		t.Fatalf("confirmed HEAD = %s, want preserved %s", got, f.preserved)
+	}
+}
+
+func TestAxiAbortPresentsRecoveryChoicesForPinnedDivergence(t *testing.T) {
+	f := newCLIRebasedRecoverFixture(t)
+	p, err := paths.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Put a short socket path inside NM_HOME if needed; makeSocketSafeTempDir
+	// ensures sun_path fits on Linux/macOS, while t.TempDir() can exceed 104
+	// bytes when Test names are long. Re-home socket-safe NM_HOME if needed.
+	database, err := db.Open(p.DB())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := database.UpdateRunStatus(f.runID, types.RunRunning); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := ipc.NewServer()
+	srv.Handle(ipc.MethodHealth, func(context.Context, json.RawMessage) (interface{}, error) {
+		return &ipc.HealthResult{Status: "ok"}, nil
+	})
+	srv.Handle(ipc.MethodGateContext, func(context.Context, json.RawMessage) (interface{}, error) {
+		return &ipc.GateContextResult{Nested: false}, nil
+	})
+	srv.Handle(ipc.MethodGetActiveRun, func(context.Context, json.RawMessage) (interface{}, error) {
+		return &ipc.GetActiveRunResult{Run: &ipc.RunInfo{
+			ID: f.runID, Branch: "feature/recover", Status: types.RunRunning,
+		}}, nil
+	})
+	srv.Handle(ipc.MethodCancelRun, func(context.Context, json.RawMessage) (interface{}, error) {
+		d, openErr := db.Open(p.DB())
+		if openErr != nil {
+			return nil, openErr
+		}
+		defer d.Close()
+		if err := d.UpdateRunStatusWithVerifiedHead(f.runID, types.RunCancelled, f.preserved); err != nil {
+			return nil, err
+		}
+		return &ipc.CancelRunResult{OK: true}, nil
+	})
+	srv.Handle(ipc.MethodGetRun, func(context.Context, json.RawMessage) (interface{}, error) {
+		return &ipc.GetRunResult{Run: &ipc.RunInfo{
+			ID: f.runID, Branch: "feature/recover", Status: types.RunCancelled,
+		}}, nil
+	})
+	if err := srv.Listen(p.Socket()); err != nil {
+		t.Fatal(err)
+	}
+	errCh := make(chan error, 1)
+	go func() { errCh <- srv.ServeReady() }()
+	t.Cleanup(func() {
+		srv.Close()
+		select {
+		case <-errCh:
+		case <-time.After(time.Second):
+			t.Error("fake daemon did not stop")
+		}
+	})
+
+	out, err := executeCmd("axi", "abort")
+	if err != nil {
+		t.Fatalf("axi abort: %v\n%s", err, out)
+	}
+	for _, want := range []string{
+		"recovery_choices[2]{code,command}:",
+		"Choose one recovery option; no option is selected automatically:",
+		"no-mistakes axi sync --recover --keep-local",
+		"no-mistakes axi sync --recover --take-preserved",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("axi abort output missing %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "Run `no-mistakes axi sync --recover --keep-local`") {
+		t.Fatalf("axi abort output directed exclusively to keep-local despite choices:\n%s", out)
 	}
 }
 

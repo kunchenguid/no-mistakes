@@ -326,9 +326,14 @@ process exiting - in Test or an earlier step, and the run never pushed,
 `no-mistakes axi retry --run <id>` continues that run instead of repeating it:
 a new run starts at the preserved head, carries the steps before the failed
 one, and restarts the failed step from the beginning, so a failed Review
-reviews the resulting head in full before Test. First adopt the preserved head
-with the reported `no-mistakes axi sync --recover` so your clean `HEAD` is
-exactly that head. Retry refuses, changing nothing, and names the failed proof
+reviews the resulting head in full before Test. Your clean `HEAD` must
+match that preserved head before retry. If it differs, inspect
+`no-mistakes axi status` and its `branch_sync.recovery_choices`. When
+`recover_take_preserved` is offered, explicitly choose
+`no-mistakes axi sync --recover --take-preserved` to adopt the verified
+preserved head (choose `--keep-local` only if you intend to retain the local
+head; retry will still refuse until `HEAD` matches the preserved head);
+otherwise follow `branch_sync.next_action.command`. Retry refuses, changing nothing, and names the failed proof
 whenever continuing is not provably safe - a failure about the change itself,
 a moved or dirty branch, another run, or changed configuration (repository
 settings, the agent, or its model since the carried Review ran); then use
@@ -349,7 +354,7 @@ When a run failed in a step after Test without touching the code (a Document or 
 When `next_action.code` is `recover_remote_rewritten`, the configured push target was force-rewritten outside the pipeline after a terminal run: run exact `no-mistakes axi sync --recover`. It re-verifies the live target, anchors the superseded pipeline head under `refs/no-mistakes/recover-rewritten/<run>/<generation>`, and rebinds only the recorded push binding to the verified live head; it never moves your branch, the gate, or the remote. It refuses `--keep-local`, a live head or target that changes during recovery, a head it cannot anchor, and a merged or closed PR. Afterwards follow the ordinary `next_action` it reports.
 When `next_action.code` is `adopt_published`, a custody-returned branch was rebased after its gate lane stopped moving: run `no-mistakes axi sync --adopt-published`. It verifies the configured push target already has the exact rebased local head, preserves the old lane head, and updates only that stale gate lane. If the target differs or changes during verification, it refuses without replacing the lane.
 A `branch_sync.state` of `user_owned` means the run went terminal before changing the submitted head and cancellation released the branch: the exact branch and head are yours and immediately usable for whichever delivery path is authorized - no sync action is needed, and a repeated `--recover` there is a harmless no-op.
-A dirty worktree makes recovery refuse without offering either choice. For a clean worktree with a verified, anchored preserved head whose divergence cannot be proven contained, status offers explicit `--keep-local` and `--take-preserved` choices; neither is selected automatically. `--keep-local` retains your current head while the preserved commits stay anchored under `refs/no-mistakes/recover/<run>`. `--take-preserved` adopts that exact verified head only after anchoring your current local head; it uses guarded branch compare-and-swap and worktree updates, and never updates the remote. `--keep-local` is also the recovery when an accessible gate confirms that the verified preserved head is missing and recovery refs are compatible: it returns custody at the current local head without requiring that object.
+A dirty worktree makes recovery refuse without offering either choice. For an eligible clean worktree with a verified, anchored preserved head whose divergence cannot be proven contained, status offers explicit `--keep-local` and `--take-preserved` choices; neither is selected automatically. `--keep-local` keeps your current head while the preserved commits stay anchored under `refs/no-mistakes/recover/<run>`. `--take-preserved` adopts that exact verified head only after anchoring your current local head. `--take-preserved` is unavailable when the preserved head is missing. In that case, an accessible gate plus compatible recovery refs may offer `--keep-local` to return custody at the current local head without requiring that object.
 If synchronization is blocked, process that structured state instead of improvising reset, stash, merge, rebase, force, or branch replacement.
 After synchronization, commit the follow-up on top and re-run `no-mistakes axi run --intent "..."` with the original user intent.
 This preserves every prior gate-fix commit regardless of its configured subject.

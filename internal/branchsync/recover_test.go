@@ -2660,7 +2660,11 @@ func TestRecoverRebasedPreservedHeadStillEscalatesForUniqueLocalWork(t *testing.
 func TestRecoverTakePreservedExplicitlyAdoptsAndAnchorsUniqueLocalWork(t *testing.T) {
 	t.Parallel()
 
-	f := newRebasedRecoverFixture(t, types.RunCancelled)
+	f := newRebasedRecoverFixtureWithPipelineWork(t, types.RunCancelled, func(t *testing.T, pipelineDir string) {
+		mustWrite(t, filepath.Join(pipelineDir, "feature.txt"), "feature one\nfeature two guarded\n")
+		mustRun(t, pipelineDir, "commit", "-am", "no-mistakes(review): guard the second line")
+	})
+	mustRun(t, f.gate, "update-ref", f.anchorRef(), f.preserved)
 	originalHead := mustRun(t, f.local, "rev-parse", "HEAD")
 
 	state := f.service.InspectCached(f.ctx)
@@ -2698,10 +2702,145 @@ func TestRecoverTakePreservedExplicitlyAdoptsAndAnchorsUniqueLocalWork(t *testin
 	}
 }
 
+func TestRecoverTakePreservedOfferedAndAnchorsExtraLocalCommit(t *testing.T) {
+	t.Parallel()
+
+	f := newRebasedRecoverFixtureWithPipelineWork(t, types.RunCancelled, func(t *testing.T, pipelineDir string) {
+		mustWrite(t, filepath.Join(pipelineDir, "feature.txt"), "feature one\nfeature two guarded\n")
+		mustRun(t, pipelineDir, "commit", "-am", "no-mistakes(review): guard the second line")
+	})
+	mustRun(t, f.gate, "update-ref", f.anchorRef(), f.preserved)
+	mustWrite(t, filepath.Join(f.local, "local-followup.txt"), "extra local work\n")
+	mustRun(t, f.local, "add", "local-followup.txt")
+	mustRun(t, f.local, "commit", "-m", "extra local commit")
+	localHead := mustRun(t, f.local, "rev-parse", "HEAD")
+
+	state := f.service.InspectCached(f.ctx)
+	wantChoices := []NextAction{
+		{Code: "recover_keep_local", Command: "no-mistakes axi sync --recover --keep-local"},
+		{Code: "recover_take_preserved", Command: "no-mistakes axi sync --recover --take-preserved"},
+	}
+	if len(state.RecoveryChoices) != len(wantChoices) {
+		t.Fatalf("recovery choices with extra local commit = %#v, want %#v", state.RecoveryChoices, wantChoices)
+	}
+	for i, want := range wantChoices {
+		if state.RecoveryChoices[i] != want {
+			t.Fatalf("recovery choice %d = %#v, want %#v", i, state.RecoveryChoices[i], want)
+		}
+	}
+
+	recovered := f.service.RecoverTakePreserved(f.ctx)
+	if !recovered.Recovered || !recovered.Changed {
+		t.Fatalf("take-preserved with extra local commit = %#v", recovered)
+	}
+	if got := mustRun(t, f.local, "rev-parse", "HEAD"); got != f.preserved {
+		t.Fatalf("HEAD = %s, want preserved head %s", got, f.preserved)
+	}
+	if got := mustRun(t, f.local, "rev-parse", f.localAnchorRef()); got != localHead {
+		t.Fatalf("local anchor = %s, want extra local head %s", got, localHead)
+	}
+	if got := mustRun(t, f.local, "show", f.localAnchorRef()+":local-followup.txt"); got != "extra local work" {
+		t.Fatalf("extra local work not retained by anchor: %q", got)
+	}
+	if !f.custodyReturned() {
+		t.Fatal("take-preserved did not stamp custody")
+	}
+}
+
+func TestInspectDoesNotOfferRecoveryChoicesForBehindOrContainedRuns(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name    string
+		fixture func(t *testing.T) *recoverFixture
+	}{
+		{
+			name: "strictly behind preserved head in gate",
+			fixture: func(t *testing.T) *recoverFixture {
+				return newRecoverFixture(t, types.RunCancelled)
+			},
+		},
+		{
+			name: "contained rebased preserved head",
+			fixture: func(t *testing.T) *recoverFixture {
+				return newRebasedRecoverFixture(t, types.RunCancelled)
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := tc.fixture(t)
+			state := f.service.InspectCached(f.ctx)
+			if len(state.RecoveryChoices) != 0 {
+				t.Fatalf("unexpected recovery choices for %s: %#v", tc.name, state.RecoveryChoices)
+			}
+			if state.NextAction == nil || state.NextAction.Command != "no-mistakes axi sync --recover" {
+				t.Fatalf("next action for %s = %#v, want ordinary recover", tc.name, state.NextAction)
+			}
+		})
+	}
+}
+
+func TestRecoverTakePreservedChecksApplicabilityBeforeUnverifiedHead(t *testing.T) {
+	t.Parallel()
+
+	t.Run("active run", func(t *testing.T) {
+		t.Parallel()
+		f := newRecoverFixture(t, types.RunRunning)
+		state := f.service.RecoverTakePreserved(f.ctx)
+		if state.Recovered || state.Changed || state.State != StatePipelineOwned || state.Safety != "blocked_recover_run_active" {
+			t.Fatalf("active-run take-preserved = %#v", state)
+		}
+	})
+
+	t.Run("wrong branch", func(t *testing.T) {
+		t.Parallel()
+		f := newRecoverFixture(t, types.RunCancelled)
+		mustRun(t, f.local, "checkout", "-b", "other-branch")
+		state := f.service.RecoverTakePreserved(f.ctx)
+		if state.Recovered || state.Changed || state.State == StatePipelineOwned || state.Safety != "blocked_recover_not_applicable" {
+			t.Fatalf("wrong-branch take-preserved = %#v", state)
+		}
+	})
+
+	t.Run("detached head", func(t *testing.T) {
+		t.Parallel()
+		f := newRecoverFixture(t, types.RunCancelled)
+		mustRun(t, f.local, "checkout", "--detach", f.submitted)
+		state := f.service.RecoverTakePreserved(f.ctx)
+		if state.Recovered || state.Changed || state.State == StatePipelineOwned || state.Safety != "blocked_recover_not_applicable" {
+			t.Fatalf("detached-head take-preserved = %#v", state)
+		}
+	})
+}
+
+func TestRecoverTakePreservedRefusesDirtyWorktreeWithInspectAction(t *testing.T) {
+	t.Parallel()
+
+	f := newRebasedRecoverFixtureWithPipelineWork(t, types.RunCancelled, func(t *testing.T, pipelineDir string) {
+		mustWrite(t, filepath.Join(pipelineDir, "feature.txt"), "feature one\nfeature two guarded\n")
+		mustRun(t, pipelineDir, "commit", "-am", "no-mistakes(review): guard the second line")
+	})
+	mustRun(t, f.gate, "update-ref", f.anchorRef(), f.preserved)
+	mustWrite(t, filepath.Join(f.local, "feature.txt"), "dirty local edit\n")
+
+	refused := f.service.RecoverTakePreserved(f.ctx)
+	if refused.Recovered || refused.Changed || refused.Safety != "blocked_recover_dirty" {
+		t.Fatalf("dirty take-preserved = %#v", refused)
+	}
+	if refused.NextAction == nil || refused.NextAction.Code != "inspect_worktree" || refused.NextAction.Command != "git status" {
+		t.Fatalf("dirty take-preserved next action = %#v", refused.NextAction)
+	}
+}
+
 func TestRecoverTakePreservedRefusesConflictingLocalAnchor(t *testing.T) {
 	t.Parallel()
 
-	f := newRebasedRecoverFixture(t, types.RunCancelled)
+	f := newRebasedRecoverFixtureWithPipelineWork(t, types.RunCancelled, func(t *testing.T, pipelineDir string) {
+		mustWrite(t, filepath.Join(pipelineDir, "feature.txt"), "feature one\nfeature two guarded\n")
+		mustRun(t, pipelineDir, "commit", "-am", "no-mistakes(review): guard the second line")
+	})
+	mustRun(t, f.gate, "update-ref", f.anchorRef(), f.preserved)
 	conflictingAnchor := f.base
 	if conflictingAnchor == f.submitted || conflictingAnchor == f.preserved {
 		t.Fatal("fixture does not provide a distinct conflicting anchor")
@@ -2718,8 +2857,8 @@ func TestRecoverTakePreservedRefusesConflictingLocalAnchor(t *testing.T) {
 	if got := mustRun(t, f.local, "rev-parse", f.localAnchorRef()); got != conflictingAnchor {
 		t.Fatalf("conflicting local anchor changed to %s, want %s", got, conflictingAnchor)
 	}
-	if got := mustRun(t, f.local, "rev-parse", f.anchorRef()); got != f.preserved {
-		t.Fatalf("preserved local anchor = %s, want %s", got, f.preserved)
+	if got := mustRun(t, f.gate, "rev-parse", f.anchorRef()); got != f.preserved {
+		t.Fatalf("preserved gate anchor = %s, want %s", got, f.preserved)
 	}
 	if clean, reason := worktreeClean(f.ctx, f.local); !clean {
 		t.Fatalf("worktree changed after refusal: %s", reason)
