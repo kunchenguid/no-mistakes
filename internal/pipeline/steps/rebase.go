@@ -106,7 +106,10 @@ func (s *RebaseStep) Execute(sctx *pipeline.StepContext) (*pipeline.StepOutcome,
 		}
 	}
 
-	merging := mergesMovedBase(sctx)
+	merging, err := mergesMovedBase(sctx, forcePush)
+	if err != nil {
+		return nil, err
+	}
 
 	if sctx.Fixing {
 		before, err := git.HeadSHA(ctx, sctx.WorkDir)
@@ -504,15 +507,27 @@ Instructions:
 // mergesMovedBase reports whether this run integrates a moved base with a merge
 // commit. Published branches preserve their history; unpublished branches use
 // the trusted rebase.strategy setting.
-func mergesMovedBase(sctx *pipeline.StepContext) bool {
+func mergesMovedBase(sctx *pipeline.StepContext, forcePush bool) (bool, error) {
 	if sctx.Config != nil && sctx.Config.Rebase.Strategy == config.RebaseStrategyMerge {
-		return true
+		return true, nil
 	}
 	if runPRURL(sctx) != "" {
-		return true
+		return true, nil
 	}
 	branch := strings.TrimPrefix(sctx.Run.Branch, "refs/heads/")
-	return lastKnownBranchTip(sctx.Ctx, sctx, branch, strings.TrimSpace(sctx.Repo.ForkURL) != "") != ""
+	if lastKnownBranchTip(sctx.Ctx, sctx, branch, strings.TrimSpace(sctx.Repo.ForkURL) != "") != "" {
+		return true, nil
+	}
+	if forcePush || branch == "" || branch == effectivePRBaseBranch(sctx) {
+		return false, nil
+	}
+	ctx, cancel := context.WithTimeout(sctx.Ctx, fetchUpstreamTimeout)
+	defer cancel()
+	remoteTip, err := git.LsRemote(ctx, sctx.WorkDir, resolvePushURL(sctx), "refs/heads/"+branch)
+	if err != nil {
+		return false, fmt.Errorf("determine publication of branch %q before rebase: %w", branch, err)
+	}
+	return remoteTip != "", nil
 }
 
 // integrationVerb names the shape in log lines and findings, so a run reads as

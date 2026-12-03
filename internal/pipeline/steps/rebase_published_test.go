@@ -3,13 +3,87 @@ package steps
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"os"
+	"strings"
 	"testing"
 
 	"github.com/kunchenguid/no-mistakes/internal/agent"
 	"github.com/kunchenguid/no-mistakes/internal/branchsync"
 	"github.com/kunchenguid/no-mistakes/internal/config"
 	"github.com/kunchenguid/no-mistakes/internal/db"
+	"github.com/kunchenguid/no-mistakes/internal/integration"
 )
+
+func TestRebaseStep_UnknownPublicationPreservesHead(t *testing.T) {
+	for _, destination := range []string{"upstream", "fork", "selected_remote"} {
+		for _, fixing := range []bool{false, true} {
+			for _, lookupFails := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/fixing=%t/lookup_fails=%t", destination, fixing, lookupFails), func(t *testing.T) {
+					f := newMergeFixture(t, false)
+					ag := &mockAgent{name: "test"}
+					sctx := f.context(t, ag, config.RebaseStrategyRebase)
+					sctx.Fixing = fixing
+					pushRemote := f.upstream
+					baseRef := "origin/main"
+					if destination != "upstream" {
+						pushRemote = t.TempDir()
+						gitCmd(t, pushRemote, "init", "--bare")
+						gitCmd(t, f.dir, "push", "origin", "feature")
+						if destination == "fork" {
+							sctx.Repo.ForkURL = pushRemote
+						} else {
+							gitCmd(t, f.dir, "push", pushRemote, "main")
+							gitCmd(t, pushRemote, "symbolic-ref", "HEAD", "refs/heads/main")
+							gitCmd(t, f.dir, "remote", "add", "customer", pushRemote)
+							pin, err := integration.ResolveRequest(integration.WithRemote(sctx.Ctx, "customer"), f.dir)
+							if err != nil {
+								t.Fatal(err)
+							}
+							sctx.Run.Integration = pin
+							sctx.Repo.Integration = pin
+							baseRef = pin.Ref("main")
+							gitCmd(t, f.dir, "update-ref", "-d", "refs/remotes/origin/feature")
+						}
+					}
+					if lookupFails {
+						gitCmd(t, f.dir, "push", pushRemote, "feature")
+						if got := gitCmd(t, pushRemote, "rev-parse", "refs/heads/feature"); got != f.headSHA {
+							t.Fatalf("published head = %s, want %s", got, f.headSHA)
+						}
+						gitCmd(t, f.dir, "update-ref", "-d", "refs/remotes/origin/feature")
+						binDir := fakeCLIBinDir(t)
+						linkTestBinary(t, binDir, "git")
+						t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+						t.Setenv("FAKE_CLI_MODE", "git-branch-query-error")
+						t.Setenv("FAKE_CLI_REAL_GIT", testGitExecutable)
+					}
+
+					outcome, err := (&RebaseStep{}).Execute(sctx)
+					if got := gitCmd(t, f.dir, "rev-parse", baseRef); got != f.mainSHA {
+						t.Fatalf("fetched base = %s, want %s", got, f.mainSHA)
+					}
+					if lookupFails {
+						if err == nil || !strings.Contains(err.Error(), "determine publication") {
+							t.Errorf("unknown publication must fail before integration: outcome=%+v err=%v", outcome, err)
+						}
+						assertRestoredToReviewedHead(t, f.dir, f.headSHA)
+						if sctx.Run.HeadSHA != f.headSHA || len(ag.calls) != 0 {
+							t.Fatalf("unknown publication changed run head or invoked agent: head=%s calls=%d", sctx.Run.HeadSHA, len(ag.calls))
+						}
+						return
+					}
+					if err != nil || outcome == nil || outcome.NeedsApproval {
+						t.Fatalf("confirmed unpublished catch-up: %+v, %v", outcome, err)
+					}
+					if got := parents(t, f.dir, "HEAD"); len(got) != 1 || got[0] != f.mainSHA {
+						t.Fatalf("unpublished branch must rebase onto moved base: parents=%v", got)
+					}
+				})
+			}
+		}
+	}
+}
 
 func TestRebaseStep_PublishedConflictCatchUpPreservesHistoryAndPublishes(t *testing.T) {
 	t.Parallel()
