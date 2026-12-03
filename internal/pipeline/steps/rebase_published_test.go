@@ -175,3 +175,58 @@ func TestRebaseStep_PublicationSelectsMergeForCleanCatchUp(t *testing.T) {
 		})
 	}
 }
+
+func TestRebaseStep_PriorPushMustMatchCurrentForkAndRef(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		kind      string
+		oldFork   bool
+		ref       string
+		wantMerge bool
+	}{
+		{name: "current target", kind: "fork", ref: "refs/heads/feature", wantMerge: true},
+		{name: "previous fork", kind: "fork", oldFork: true, ref: "refs/heads/feature"},
+		{name: "different kind", kind: "upstream", ref: "refs/heads/feature"},
+		{name: "different ref", kind: "fork", ref: "refs/heads/other"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			f := newMergeFixture(t, false)
+			sctx := f.context(t, &mockAgent{name: "test"}, config.RebaseStrategyRebase)
+			currentFork := t.TempDir()
+			gitCmd(t, currentFork, "init", "--bare")
+			sctx.Repo.ForkURL = currentFork
+			savedTarget := currentFork
+			if test.oldFork {
+				savedTarget = t.TempDir()
+				gitCmd(t, savedTarget, "init", "--bare")
+				gitCmd(t, f.dir, "push", savedTarget, "feature")
+				gitCmd(t, f.dir, "fetch", savedTarget, "refs/heads/feature:refs/remotes/no-mistakes-push/feature")
+			}
+			if err := sctx.DB.UpdateRunPublication(sctx.Run.ID, db.PushBinding{
+				HeadSHA: f.headSHA, TargetKind: test.kind,
+				TargetFingerprint: branchsync.TargetFingerprint(savedTarget), Ref: test.ref,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			run, err := sctx.DB.InsertRun(sctx.Repo.ID, sctx.Run.Branch, f.headSHA, f.baseSHA)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sctx.Run = run
+
+			outcome, err := (&RebaseStep{}).Execute(sctx)
+			if err != nil || outcome == nil || outcome.NeedsApproval {
+				t.Fatalf("clean catch-up: %+v, %v", outcome, err)
+			}
+			got := parents(t, f.dir, "HEAD")
+			if test.wantMerge {
+				if len(got) != 2 || got[0] != f.headSHA || got[1] != f.mainSHA {
+					t.Fatalf("matching publication must preserve both parents: got %v", got)
+				}
+			} else if len(got) != 1 || got[0] != f.mainSHA {
+				t.Fatalf("unpublished branch must rebase onto the moved base: got parents %v", got)
+			}
+		})
+	}
+}
