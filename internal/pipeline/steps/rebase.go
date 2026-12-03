@@ -502,10 +502,17 @@ Instructions:
 }
 
 // mergesMovedBase reports whether this run integrates a moved base with a merge
-// commit instead of rebasing onto it. The value is resolved config
-// (rebase.strategy), trusted-only for a repository, and defaults to rebasing.
+// commit. Published branches preserve their history; unpublished branches use
+// the trusted rebase.strategy setting.
 func mergesMovedBase(sctx *pipeline.StepContext) bool {
-	return sctx.Config != nil && sctx.Config.Rebase.Strategy == config.RebaseStrategyMerge
+	if sctx.Config != nil && sctx.Config.Rebase.Strategy == config.RebaseStrategyMerge {
+		return true
+	}
+	if runPRURL(sctx) != "" {
+		return true
+	}
+	branch := strings.TrimPrefix(sctx.Run.Branch, "refs/heads/")
+	return lastKnownBranchTip(sctx.Ctx, sctx, branch, strings.TrimSpace(sctx.Repo.ForkURL) != "") != ""
 }
 
 // integrationVerb names the shape in log lines and findings, so a run reads as

@@ -1206,7 +1206,7 @@ A value in the trusted repository config overrides this global value in both dir
 
 ### rebase.strategy
 
-The operator-level default for [`rebase.strategy`](/no-mistakes/reference/repo-config/#rebasestrategy), whose per-repository reference owns the semantics, the trade-off, and the trust boundary.
+The operator-level default for [`rebase.strategy`](/no-mistakes/reference/repo-config/#rebasestrategy) on unpublished branches. The per-repository reference owns the publication rule, semantics, trade-off, and trust boundary.
 
 | | |
 |---|---|
