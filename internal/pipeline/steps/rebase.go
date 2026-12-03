@@ -11,7 +11,9 @@ import (
 	"strings"
 
 	"github.com/kunchenguid/no-mistakes/internal/agent"
+	"github.com/kunchenguid/no-mistakes/internal/branchsync"
 	"github.com/kunchenguid/no-mistakes/internal/config"
+	"github.com/kunchenguid/no-mistakes/internal/db"
 	"github.com/kunchenguid/no-mistakes/internal/git"
 	"github.com/kunchenguid/no-mistakes/internal/pipeline"
 	"github.com/kunchenguid/no-mistakes/internal/testguidance"
@@ -31,11 +33,11 @@ func (s *RebaseStep) Execute(sctx *pipeline.StepContext) (*pipeline.StepOutcome,
 	branch := strings.TrimPrefix(sctx.Run.Branch, "refs/heads/")
 	defaultBranch := effectivePRBaseBranch(sctx)
 	branchTarget := ""
-	pushRemote := resolveUpstreamURL(sctx)
+	usingFork := strings.TrimSpace(sctx.Repo.ForkURL) != ""
+	pushRemote := resolvePushURL(sctx)
 	if branch != "" {
 		branchTarget = runIntegrationRef(sctx, branch)
-		if strings.TrimSpace(sctx.Repo.ForkURL) != "" {
-			pushRemote = sctx.Repo.PushURL()
+		if usingFork {
 			branchTarget = forkBranchTrackingRef(branch)
 		}
 	}
@@ -60,14 +62,18 @@ func (s *RebaseStep) Execute(sctx *pipeline.StepContext) (*pipeline.StepOutcome,
 	// when the remote carries an out-of-band commit - silently clobbering it
 	// (the original #281/#305 hazard, in the force-push path). Leaving it stale is
 	// what lets the push step's content check catch that case.
+	fetchedBranch := false
 	if !forcePush && branch != "" && branch != defaultBranch {
-		if strings.TrimSpace(sctx.Repo.ForkURL) == "" {
-			if err := fetchRunUpstreamBranch(ctx, sctx, branch); err != nil {
-				sctx.LogFile(fmt.Sprintf("warning: could not fetch origin/%s: %v", branch, err))
-			}
-		} else if err := git.FetchRemoteBranchToRef(ctx, sctx.WorkDir, pushRemote, branch, branchTarget); err != nil {
+		var err error
+		if usingFork {
+			err = git.FetchRemoteBranchToRef(ctx, sctx.WorkDir, pushRemote, branch, branchTarget)
+		} else {
+			err = fetchRunUpstreamBranch(ctx, sctx, branch)
+		}
+		if err != nil {
 			sctx.LogFile(fmt.Sprintf("warning: could not fetch %s: %v", branchTarget, err))
 		}
+		fetchedBranch = err == nil
 	}
 
 	// Stop before rebasing when the gated branch carries commits that live on
@@ -106,7 +112,7 @@ func (s *RebaseStep) Execute(sctx *pipeline.StepContext) (*pipeline.StepOutcome,
 		}
 	}
 
-	merging, err := mergesMovedBase(sctx, forcePush)
+	merging, err := mergesMovedBase(sctx, pushRemote, forcePush, fetchedBranch)
 	if err != nil {
 		return nil, err
 	}
@@ -507,15 +513,26 @@ Instructions:
 // mergesMovedBase reports whether this run integrates a moved base with a merge
 // commit. Published branches preserve their history; unpublished branches use
 // the trusted rebase.strategy setting.
-func mergesMovedBase(sctx *pipeline.StepContext, forcePush bool) (bool, error) {
+func mergesMovedBase(sctx *pipeline.StepContext, pushRemote string, forcePush, fetchedBranch bool) (bool, error) {
 	if sctx.Config != nil && sctx.Config.Rebase.Strategy == config.RebaseStrategyMerge {
 		return true, nil
 	}
-	if runPRURL(sctx) != "" {
+	if fetchedBranch || runPRURL(sctx) != "" {
 		return true, nil
 	}
 	branch := strings.TrimPrefix(sctx.Run.Branch, "refs/heads/")
-	if lastKnownBranchTip(sctx.Ctx, sctx, branch, strings.TrimSpace(sctx.Repo.ForkURL) != "") != "" {
+	ref := normalizedBranchRef(sctx.Run.Branch)
+	kind := "upstream"
+	if strings.TrimSpace(sctx.Repo.ForkURL) != "" {
+		kind = "fork"
+	}
+	fingerprint := branchsync.TargetFingerprint(pushRemote)
+	matchesTarget := func(run *db.Run) bool {
+		return run.PushTargetKind != nil && *run.PushTargetKind == kind &&
+			run.PushTargetFingerprint != nil && *run.PushTargetFingerprint == fingerprint &&
+			run.PushRef != nil && *run.PushRef == ref
+	}
+	if lastRecordedBranchTip(sctx, branch, matchesTarget) != "" {
 		return true, nil
 	}
 	if forcePush || branch == "" || branch == effectivePRBaseBranch(sctx) {
@@ -523,7 +540,7 @@ func mergesMovedBase(sctx *pipeline.StepContext, forcePush bool) (bool, error) {
 	}
 	ctx, cancel := context.WithTimeout(sctx.Ctx, fetchUpstreamTimeout)
 	defer cancel()
-	remoteTip, err := git.LsRemote(ctx, sctx.WorkDir, resolvePushURL(sctx), "refs/heads/"+branch)
+	remoteTip, err := git.LsRemote(ctx, sctx.WorkDir, pushRemote, ref)
 	if err != nil {
 		return false, fmt.Errorf("determine publication of branch %q before rebase: %w", branch, err)
 	}
