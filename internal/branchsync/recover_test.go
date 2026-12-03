@@ -163,7 +163,7 @@ func buildRecoverRepositories(t *testing.T, root string) recoverHeads {
 	return recoverHeads{base: base, submitted: submitted, preserved: preserved}
 }
 
-func newDivergentArchiveRecoverFixture(t *testing.T) (*recoverFixture, string) {
+func newDivergentArchiveRecoverFixture(t *testing.T, recordArchiveOption ...bool) (*recoverFixture, string) {
 	t.Helper()
 	ctx := context.Background()
 	root := t.TempDir()
@@ -212,20 +212,23 @@ func newDivergentArchiveRecoverFixture(t *testing.T) (*recoverFixture, string) {
 	preserved := mustRun(t, writer, "rev-parse", "HEAD")
 	anchorRef := custody.RecoveryRef(run.ID)
 	archiveRef := "refs/heads/archive/validation-" + run.ID + "-2a972a5"
-	mustRun(t, writer, "push", gate,
-		preserved+":refs/heads/feature/recover",
-		preserved+":"+anchorRef,
-	)
-	mustRun(t, local, "fetch", "--no-tags", gate, anchorRef+":"+archiveRef)
+	recordArchive := len(recordArchiveOption) == 0 || recordArchiveOption[0]
+	mustRun(t, writer, "push", gate, preserved+":refs/heads/feature/recover")
+	if recordArchive {
+		mustRun(t, writer, "push", gate, preserved+":"+anchorRef)
+	}
+	mustRun(t, local, "fetch", "--no-tags", gate, "refs/heads/feature/recover:"+archiveRef)
 	if err := database.UpdateRunStatusWithVerifiedHead(run.ID, types.RunCancelled, preserved); err != nil {
 		t.Fatal(err)
 	}
 	run, _ = database.GetRun(run.ID)
-	if _, err := database.RecordRecoveryArchive(db.RecoveryArchive{
-		OwnerRunID: run.ID, RepoID: repo.ID, RunID: run.ID, Branch: run.Branch,
-		RequiredHeadSHA: submitted, PreservedHeadSHA: preserved, ArchiveRef: archiveRef,
-	}); err != nil {
-		t.Fatal(err)
+	if recordArchive {
+		if _, err := database.RecordRecoveryArchive(db.RecoveryArchive{
+			OwnerRunID: run.ID, RepoID: repo.ID, RunID: run.ID, Branch: run.Branch,
+			RequiredHeadSHA: submitted, PreservedHeadSHA: preserved, ArchiveRef: archiveRef,
+		}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	fixture := &recoverFixture{
 		t: t, ctx: ctx, db: database, repo: repo, run: run,
@@ -499,6 +502,50 @@ func TestRecoverLocalAheadOfPreservedHeadReturnsCustodyWithoutMutation(t *testin
 	}
 	if got := mustRun(t, f.local, "rev-parse", f.anchorRef()); got != f.preserved {
 		t.Fatalf("anchor ref = %s, want %s", got, f.preserved)
+	}
+}
+
+// TestRecoverTakePreservedRefusesWhenLocalBranchIsAhead ensures the explicit
+// choice cannot discard local commits when the preserved head is already an
+// ancestor of the local branch.
+func TestRecoverTakePreservedRefusesWhenLocalBranchIsAhead(t *testing.T) {
+	t.Parallel()
+
+	f := newRecoverFixture(t, types.RunFailed)
+	mustRun(t, f.local, "fetch", f.gate, "refs/heads/feature/recover")
+	mustRun(t, f.local, "merge", "--ff-only", f.preserved)
+	mustWrite(t, filepath.Join(f.local, "followup.txt"), "followup\n")
+	mustRun(t, f.local, "add", "followup.txt")
+	mustRun(t, f.local, "commit", "-m", "followup")
+
+	localHead := mustRun(t, f.local, "rev-parse", "HEAD")
+	localRefs := mustRun(t, f.local, "for-each-ref", "--format=%(refname) %(objectname)", "refs/no-mistakes")
+	gateRefs := mustRun(t, f.gate, "for-each-ref", "--format=%(refname) %(objectname)", "refs/no-mistakes")
+	worktreeStatus := mustRun(t, f.local, "status", "--porcelain")
+
+	state := f.service.InspectCached(f.ctx)
+	if state.Relation != RelationAhead {
+		t.Fatalf("relation = %s, want %s", state.Relation, RelationAhead)
+	}
+
+	refused := f.service.RecoverTakePreserved(f.ctx)
+	if refused.Recovered || refused.Changed || refused.Safety != "blocked_recover_take_preserved_not_applicable" {
+		t.Fatalf("take-preserved on local-ahead branch = %#v", refused)
+	}
+	if got := mustRun(t, f.local, "rev-parse", "HEAD"); got != localHead {
+		t.Fatalf("local HEAD changed: got %s, want %s", got, localHead)
+	}
+	if got := mustRun(t, f.local, "for-each-ref", "--format=%(refname) %(objectname)", "refs/no-mistakes"); got != localRefs {
+		t.Fatalf("local recovery refs changed: %q != %q", got, localRefs)
+	}
+	if got := mustRun(t, f.gate, "for-each-ref", "--format=%(refname) %(objectname)", "refs/no-mistakes"); got != gateRefs {
+		t.Fatalf("gate recovery refs changed: %q != %q", got, gateRefs)
+	}
+	if got := mustRun(t, f.local, "status", "--porcelain"); got != worktreeStatus {
+		t.Fatalf("worktree status changed: %q != %q", got, worktreeStatus)
+	}
+	if f.custodyReturned() {
+		t.Fatal("refused take-preserved stamped custody")
 	}
 }
 
@@ -2606,6 +2653,82 @@ func TestRecoverRebasedPreservedHeadStillEscalatesForUniqueLocalWork(t *testing.
 	}
 }
 
+// TestRecoverTakePreservedExplicitlyAdoptsAndAnchorsUniqueLocalWork verifies
+// that an operator can explicitly select the verified preserved head when
+// containment cannot be proven, without making the displaced local commit
+// unreachable.
+func TestRecoverTakePreservedExplicitlyAdoptsAndAnchorsUniqueLocalWork(t *testing.T) {
+	t.Parallel()
+
+	f := newRebasedRecoverFixture(t, types.RunCancelled)
+	originalHead := mustRun(t, f.local, "rev-parse", "HEAD")
+
+	state := f.service.InspectCached(f.ctx)
+	if !state.Local.Clean {
+		t.Fatalf("expected clean local worktree, got %#v", state.Local)
+	}
+	wantChoices := []NextAction{
+		{Code: "recover_keep_local", Command: "no-mistakes axi sync --recover --keep-local"},
+		{Code: "recover_take_preserved", Command: "no-mistakes axi sync --recover --take-preserved"},
+	}
+	if len(state.RecoveryChoices) != len(wantChoices) {
+		t.Fatalf("recovery choices = %#v, want %#v", state.RecoveryChoices, wantChoices)
+	}
+	for i, want := range wantChoices {
+		if state.RecoveryChoices[i] != want {
+			t.Fatalf("recovery choice %d = %#v, want %#v", i, state.RecoveryChoices[i], want)
+		}
+	}
+
+	recovered := f.service.RecoverTakePreserved(f.ctx)
+	if !recovered.Recovered || !recovered.Changed {
+		t.Fatalf("explicit take-preserved recovery = %#v", recovered)
+	}
+	if got := mustRun(t, f.local, "rev-parse", "HEAD"); got != f.preserved {
+		t.Fatalf("HEAD = %s, want preserved head %s", got, f.preserved)
+	}
+	if got := mustRun(t, f.local, "rev-parse", f.localAnchorRef()); got != originalHead {
+		t.Fatalf("local anchor = %s, want displaced submitted head %s", got, originalHead)
+	}
+	if got := mustRun(t, f.local, "show", f.localAnchorRef()+":feature.txt"); got != "feature one\nfeature two" {
+		t.Fatalf("submitted work not retained by anchor: %q", got)
+	}
+	if !f.custodyReturned() {
+		t.Fatal("explicit take-preserved did not stamp custody")
+	}
+}
+
+func TestRecoverTakePreservedRefusesConflictingLocalAnchor(t *testing.T) {
+	t.Parallel()
+
+	f := newRebasedRecoverFixture(t, types.RunCancelled)
+	conflictingAnchor := f.base
+	if conflictingAnchor == f.submitted || conflictingAnchor == f.preserved {
+		t.Fatal("fixture does not provide a distinct conflicting anchor")
+	}
+	mustRun(t, f.local, "update-ref", f.localAnchorRef(), conflictingAnchor)
+
+	state := f.service.RecoverTakePreserved(f.ctx)
+	if state.Recovered || state.Changed || state.Safety != "blocked_recover_preserve_failed" {
+		t.Fatalf("take-preserved with conflicting local anchor = %#v", state)
+	}
+	if got := mustRun(t, f.local, "rev-parse", "HEAD"); got != f.submitted {
+		t.Fatalf("HEAD = %s, want original submitted head %s", got, f.submitted)
+	}
+	if got := mustRun(t, f.local, "rev-parse", f.localAnchorRef()); got != conflictingAnchor {
+		t.Fatalf("conflicting local anchor changed to %s, want %s", got, conflictingAnchor)
+	}
+	if got := mustRun(t, f.local, "rev-parse", f.anchorRef()); got != f.preserved {
+		t.Fatalf("preserved local anchor = %s, want %s", got, f.preserved)
+	}
+	if clean, reason := worktreeClean(f.ctx, f.local); !clean {
+		t.Fatalf("worktree changed after refusal: %s", reason)
+	}
+	if f.custodyReturned() {
+		t.Fatal("conflicting local anchor refusal stamped custody")
+	}
+}
+
 // TestRecoverRebasedPreservedHeadEscalatesWhenFixRoundsRewroteOperatorLines
 // pins the deliberate boundary of the narrowed contract. When the pipeline both
 // rebased the branch and superseded the operator's own lines, the operator's
@@ -2688,6 +2811,33 @@ func TestUnverifiedTerminalHeadGetsNoRecoveryOffer(t *testing.T) {
 	state := f.service.InspectCached(f.ctx)
 	if state.NextAction != nil && state.NextAction.Code == "recover_custody" {
 		t.Fatalf("unverified head offered recovery: %#v", state.NextAction)
+	}
+	if len(state.RecoveryChoices) != 0 {
+		t.Fatalf("unverified head offered explicit recovery choices: %#v", state.RecoveryChoices)
+	}
+
+	localHead := mustRun(t, f.local, "rev-parse", "HEAD")
+	localRefs := mustRun(t, f.local, "for-each-ref", "--format=%(refname) %(objectname)", "refs/no-mistakes")
+	gateRefs := mustRun(t, f.gate, "for-each-ref", "--format=%(refname) %(objectname)", "refs/no-mistakes")
+
+	refused := f.service.RecoverTakePreserved(f.ctx)
+	if refused.Recovered || refused.Changed || refused.Safety != "blocked_recover_take_preserved_unverified" {
+		t.Fatalf("take-preserved on unverified head = %#v", refused)
+	}
+	if got := mustRun(t, f.local, "rev-parse", "HEAD"); got != localHead {
+		t.Fatalf("local HEAD changed: got %s, want %s", got, localHead)
+	}
+	if got := mustRun(t, f.local, "for-each-ref", "--format=%(refname) %(objectname)", "refs/no-mistakes"); got != localRefs {
+		t.Fatalf("local recovery refs changed: %q != %q", got, localRefs)
+	}
+	if got := mustRun(t, f.gate, "for-each-ref", "--format=%(refname) %(objectname)", "refs/no-mistakes"); got != gateRefs {
+		t.Fatalf("gate recovery refs changed: %q != %q", got, gateRefs)
+	}
+	if status := mustRun(t, f.local, "status", "--porcelain"); status != "" {
+		t.Fatalf("worktree changed: %s", status)
+	}
+	if f.custodyReturned() {
+		t.Fatal("unverified take-preserved stamped custody")
 	}
 }
 
@@ -3143,5 +3293,48 @@ func TestInspectDoesNotOfferPinnedKeepLocalWhenMovedGateHeadConflictsWithGateAnc
 	assertManualReconciliationOffer(t, f.service.InspectCached(f.ctx))
 	if kept := f.service.Recover(f.ctx, true); kept.Recovered {
 		t.Fatalf("keep-local recovered despite conflicting gate anchor: %#v", kept)
+	}
+}
+func TestUnpinnedLegacyKeepLocalEvidenceDoesNotOfferTakePreserved(t *testing.T) {
+	t.Parallel()
+
+	f, _ := newDivergentArchiveRecoverFixture(t, false)
+	originalHead := mustRun(t, f.local, "rev-parse", "HEAD")
+	originalGateHead := mustRun(t, f.gate, "rev-parse", "refs/heads/"+f.run.Branch)
+	originalGateAnchor := mustRun(t, f.gate, "for-each-ref", "--format=%(refname) %(objectname)", f.anchorRef())
+	if originalGateAnchor != "" {
+		t.Fatalf("expected unpinned legacy fixture, but gate recovery ref exists: %s", originalGateAnchor)
+	}
+
+	state := f.service.InspectCached(f.ctx)
+	if state.Recovery == nil || !state.Recovery.KeepLocal {
+		t.Fatalf("expected keep-local-only recovery evidence, got %#v", state.Recovery)
+	}
+	if len(state.RecoveryChoices) != 0 {
+		t.Fatalf("keep-local-only evidence offered choices: %#v", state.RecoveryChoices)
+	}
+	assertKeepLocalRecoveryOffer(t, state)
+
+	refused := f.service.RecoverTakePreserved(f.ctx)
+	if refused.Recovered || refused.Changed {
+		t.Fatalf("take-preserved unexpectedly proceeded: %#v", refused)
+	}
+	if refused.Safety != "blocked_recover_take_preserved_unverified" {
+		t.Fatalf("take-preserved refusal safety = %s", refused.Safety)
+	}
+	if got := mustRun(t, f.local, "rev-parse", "HEAD"); got != originalHead {
+		t.Fatalf("local HEAD moved: got %s, want %s", got, originalHead)
+	}
+	if got := mustRun(t, f.gate, "rev-parse", "refs/heads/"+f.run.Branch); got != originalGateHead {
+		t.Fatalf("gate branch moved: got %s, want %s", got, originalGateHead)
+	}
+	if got := mustRun(t, f.gate, "for-each-ref", "--format=%(refname) %(objectname)", f.anchorRef()); got != originalGateAnchor {
+		t.Fatalf("gate anchor moved: got %s, want %s", got, originalGateAnchor)
+	}
+	if status := mustRun(t, f.local, "status", "--porcelain"); status != "" {
+		t.Fatalf("refused take-preserved changed the worktree: %s", status)
+	}
+	if f.custodyReturned() {
+		t.Fatal("refused take-preserved stamped custody")
 	}
 }

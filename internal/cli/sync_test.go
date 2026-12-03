@@ -148,7 +148,11 @@ func TestSyncHelpExposesGuardedModes(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%v: %v\n%s", args, err, out)
 		}
-		for _, want := range []string{"fast-forward", "equivalent", "reset semantics", "--bind-archive-ref", "never creates or moves"} {
+		for _, want := range []string{
+			"fast-forward", "equivalent", "reset semantics",
+			"--bind-archive-ref", "never creates or moves",
+			"--keep-local", "--take-preserved",
+		} {
 			if !strings.Contains(out, want) {
 				t.Errorf("%v help missing %q:\n%s", args, want, out)
 			}
@@ -415,6 +419,112 @@ func newCLIRecoverFixture(t *testing.T) cliRecoverFixture {
 		t.Fatal(err)
 	}
 	if err := database.UpdateRunStatus(run.ID, types.RunCancelled); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.Close(); err != nil {
+		t.Fatal(err)
+	}
+	chdir(t, local)
+	return cliRecoverFixture{
+		local: local, gate: gate, remote: remote, base: base, submitted: submitted,
+		preserved: preserved, runID: run.ID, repoID: repo.ID,
+	}
+}
+
+// newCLIRebasedRecoverFixture models an unpublished terminal run whose
+// preserved pipeline head was rebased onto a newer base and is not a
+// descendant of the submitted local head.
+func newCLIRebasedRecoverFixture(t *testing.T) cliRecoverFixture {
+	t.Helper()
+	nmHome := filepath.Join(t.TempDir(), "nm-home")
+	t.Setenv("NM_HOME", nmHome)
+	root := t.TempDir()
+	remote := filepath.Join(root, "remote.git")
+	cliGit(t, root, "init", "--bare", remote)
+	local := filepath.Join(root, "operator")
+	cliGit(t, root, "init", "-b", "main", local)
+	cliGit(t, local, "config", "user.name", "Test")
+	cliGit(t, local, "config", "user.email", "test@example.com")
+
+	if err := os.WriteFile(filepath.Join(local, "base.txt"), []byte("base\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cliGit(t, local, "add", "base.txt")
+	cliGit(t, local, "commit", "-m", "base")
+	base := cliGit(t, local, "rev-parse", "HEAD")
+
+	cliGit(t, local, "checkout", "-b", "feature/recover")
+	if err := os.WriteFile(filepath.Join(local, "feature.txt"), []byte("feature\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cliGit(t, local, "add", "feature.txt")
+	cliGit(t, local, "commit", "-m", "feature")
+	submitted := cliGit(t, local, "rev-parse", "HEAD")
+
+	cliGit(t, local, "checkout", "main")
+	if err := os.WriteFile(filepath.Join(local, "upstream.txt"), []byte("new base\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cliGit(t, local, "add", "upstream.txt")
+	cliGit(t, local, "commit", "-m", "advance base")
+	cliGit(t, local, "push", remote, "refs/heads/main:refs/heads/main")
+	cliGit(t, local, "checkout", "feature/recover")
+
+	p, err := paths.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.EnsureDirs(); err != nil {
+		t.Fatal(err)
+	}
+	database, err := db.Open(p.DB())
+	if err != nil {
+		t.Fatal(err)
+	}
+	registeredRoot, err := git.FindGitRoot(local)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo, err := database.InsertRepo(registeredRoot, remote, "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gate := p.RepoDir(repo.ID)
+	cliGit(t, filepath.Dir(gate), "init", "--bare", gate)
+	cliGit(t, local, "push", gate,
+		"refs/heads/main:refs/heads/main",
+		"refs/heads/feature/recover:refs/heads/feature/recover",
+	)
+
+	run, err := database.InsertRun(repo.ID, "feature/recover", submitted, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pipeline := filepath.Join(root, "pipeline")
+	cliGit(t, root, "-c", "core.autocrlf=false", "clone", gate, pipeline)
+	cliGit(t, pipeline, "config", "user.name", "Pipeline")
+	cliGit(t, pipeline, "config", "user.email", "pipeline@example.com")
+	cliGit(t, pipeline, "checkout", "feature/recover")
+	cliGit(t, pipeline, "rebase", "origin/main")
+	// Model a pipeline review fix that rewrites the same file as the
+	// submitted local commit. A plain rebase preserves local content and
+	// can be proven automatically; this follow-up makes containment
+	// ambiguous and requires an explicit recovery choice.
+	if err := os.WriteFile(filepath.Join(pipeline, "feature.txt"), []byte("reviewed feature\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cliGit(t, pipeline, "add", "feature.txt")
+	cliGit(t, pipeline, "commit", "-m", "review fix")
+	preserved := cliGit(t, pipeline, "rev-parse", "HEAD")
+	if mergeBase := cliGit(t, pipeline, "merge-base", submitted, preserved); mergeBase == submitted {
+		t.Fatal("expected rebased preserved head not to contain the submitted head")
+	}
+	gateRecovery := "refs/no-mistakes/recover/" + run.ID
+	cliGit(t, pipeline, "push", "--force", "origin",
+		"HEAD:refs/heads/feature/recover",
+		"HEAD:"+gateRecovery,
+	)
+	if err := database.UpdateRunStatusWithVerifiedHead(run.ID, types.RunFailed, preserved); err != nil {
 		t.Fatal(err)
 	}
 	if err := database.Close(); err != nil {
@@ -1173,6 +1283,74 @@ func toonHasValue(out, key, value string) bool {
 	return strings.Contains(out, key+": "+value+"\n") || strings.Contains(out, key+": \""+value+"\"\n")
 }
 
+func TestAxiSyncOffersExplicitChoicesForRebasedPreservedHead(t *testing.T) {
+	f := newCLIRebasedRecoverFixture(t)
+
+	out, err := executeCmd("axi", "sync", "--check")
+	if err == nil {
+		t.Fatalf("expected blocked check to return non-zero; output:\n%s", out)
+	}
+	for _, want := range []string{
+		"recovery_choices[2]{code,command}:",
+		"recover_keep_local,no-mistakes axi sync --recover --keep-local",
+		"recover_take_preserved,no-mistakes axi sync --recover --take-preserved",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("expected %q in check output:\n%s", want, out)
+		}
+	}
+
+	before := cliRecoveryGitSnapshot(t, f)
+	out, err = executeCmd("axi", "sync", "--recover")
+	if err == nil || !strings.Contains(out, "blocked_recover_diverged") {
+		t.Fatalf("expected default recovery to refuse divergence, got err=%v:\n%s", err, out)
+	}
+	if after := cliRecoveryGitSnapshot(t, f); after != before {
+		t.Fatalf("default recovery mutated Git state:\nbefore:\n%s\nafter:\n%s", before, after)
+	}
+
+	out, err = executeCmd("axi", "sync", "--recover", "--take-preserved")
+	if err != nil {
+		t.Fatalf("explicit take-preserved recovery: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "recovered: true") {
+		t.Fatalf("expected successful recovery output:\n%s", out)
+	}
+	head := cliGit(t, f.local, "rev-parse", "HEAD")
+	if head != f.preserved {
+		t.Fatalf("HEAD = %s, want preserved %s", head, f.preserved)
+	}
+	localAnchor := cliGit(t, f.local, "rev-parse", "refs/no-mistakes/recover-local/"+f.runID)
+	if localAnchor != f.submitted {
+		t.Fatalf("local recovery anchor = %s, want submitted %s", localAnchor, f.submitted)
+	}
+}
+
+func TestAxiSyncTakePreservedRefusesDirtyWorktree(t *testing.T) {
+	f := newCLIRebasedRecoverFixture(t)
+
+	out, err := executeCmd("axi", "sync", "--check")
+	if err == nil || !strings.Contains(out, "recover_take_preserved") {
+		t.Fatalf("expected verified recovery choices, got err=%v:\n%s", err, out)
+	}
+
+	if err := os.WriteFile(filepath.Join(f.local, "uncommitted.txt"), []byte("keep me\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	before := cliRecoveryGitSnapshot(t, f)
+
+	out, err = executeCmd("axi", "sync", "--recover", "--take-preserved")
+	if err == nil || !strings.Contains(out, "blocked_recover_dirty") {
+		t.Fatalf("expected dirty worktree refusal, got err=%v:\n%s", err, out)
+	}
+	if after := cliRecoveryGitSnapshot(t, f); after != before {
+		t.Fatalf("dirty recovery mutated Git state:\nbefore:\n%s\nafter:\n%s", before, after)
+	}
+	if got, readErr := os.ReadFile(filepath.Join(f.local, "uncommitted.txt")); readErr != nil || string(got) != "keep me\n" {
+		t.Fatalf("uncommitted file changed: content=%q err=%v", got, readErr)
+	}
+}
+
 func TestAxiSyncRecoverReturnsCustodyEndToEnd(t *testing.T) {
 	f := newCLIRecoverFixture(t)
 	out, err := executeCmd("axi", "sync", "--recover")
@@ -1559,12 +1737,18 @@ func TestSyncRecoverFlagValidation(t *testing.T) {
 		{"sync", "--check", "--adopt-published"},
 		{"sync", "--recover", "--adopt-published"},
 		{"sync", "--keep-local"},
+		{"sync", "--take-preserved"},
+		{"sync", "--recover", "--keep-local", "--take-preserved"},
 		{"sync", "--bind-archive-ref", "refs/heads/archive/test", "--recover"},
+		{"sync", "--bind-archive-ref", "refs/heads/archive/test", "--recover", "--take-preserved"},
 		{"sync", "--bind-archive-ref", "refs/heads/archive/test", "--yes"},
 		{"axi", "sync", "--check", "--recover"},
 		{"axi", "sync", "--check", "--adopt-published"},
 		{"axi", "sync", "--recover", "--adopt-published"},
 		{"axi", "sync", "--keep-local"},
+		{"axi", "sync", "--take-preserved"},
+		{"axi", "sync", "--recover", "--keep-local", "--take-preserved"},
+		{"axi", "sync", "--bind-archive-ref", "refs/heads/archive/test", "--recover", "--take-preserved"},
 		{"axi", "sync", "--bind-archive-ref", "refs/heads/archive/test", "--check"},
 	} {
 		out, err := executeCmd(args...)
@@ -1746,6 +1930,62 @@ func TestHumanSyncRecoverRequiresConfirmationOutsideTTY(t *testing.T) {
 	}
 	if got := cliGit(t, f.local, "rev-parse", "HEAD"); got != f.preserved {
 		t.Fatal("HEAD not recovered to preserved head")
+	}
+}
+
+func TestHumanSyncTakePreservedRequiresExplicitConfirmation(t *testing.T) {
+	f := newCLIRebasedRecoverFixture(t)
+	previous := syncInteractive
+	syncInteractive = func() bool { return false }
+	t.Cleanup(func() { syncInteractive = previous })
+
+	before := cliRecoveryGitSnapshot(t, f)
+	out, err := executeCmd("sync", "--recover", "--take-preserved")
+	if err == nil {
+		t.Fatalf("expected non-interactive refusal:\n%s", out)
+	}
+	if !strings.Contains(out, "Re-run with `no-mistakes sync --recover --take-preserved --yes`") {
+		t.Fatalf("missing explicit confirmation guidance:\n%s", out)
+	}
+	if after := cliRecoveryGitSnapshot(t, f); after != before {
+		t.Fatalf("refusal mutated Git state:\nbefore:\n%s\nafter:\n%s", before, after)
+	}
+
+	out, err = executeCmd("sync", "--recover", "--take-preserved", "--yes")
+	if err != nil {
+		t.Fatalf("explicit take-preserved with --yes: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "Custody returned") {
+		t.Fatalf("human recovery output:\n%s", out)
+	}
+	if got := cliGit(t, f.local, "rev-parse", "HEAD"); got != f.preserved {
+		t.Fatalf("HEAD = %s, want preserved %s", got, f.preserved)
+	}
+	if got := cliGit(t, f.local, "rev-parse", "refs/no-mistakes/recover-local/"+f.runID); got != f.submitted {
+		t.Fatalf("local recovery anchor = %s, want submitted %s", got, f.submitted)
+	}
+}
+
+func TestHumanSyncTakePreservedTTYConfirmation(t *testing.T) {
+	f := newCLIRebasedRecoverFixture(t)
+	previous := syncInteractive
+	syncInteractive = func() bool { return true }
+	t.Cleanup(func() { syncInteractive = previous })
+
+	cmd := newRootCmd()
+	buf := new(bytes.Buffer)
+	cmd.SetOut(buf)
+	cmd.SetErr(buf)
+	cmd.SetIn(strings.NewReader("yes\n"))
+	cmd.SetArgs([]string{"sync", "--recover", "--take-preserved"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("interactive take-preserved: %v\n%s", err, buf.String())
+	}
+	if !strings.Contains(buf.String(), "Move to the exact preserved pipeline head? [y/N]") {
+		t.Fatalf("explicit confirmation prompt missing:\n%s", buf.String())
+	}
+	if got := cliGit(t, f.local, "rev-parse", "HEAD"); got != f.preserved {
+		t.Fatalf("confirmed HEAD = %s, want preserved %s", got, f.preserved)
 	}
 }
 
