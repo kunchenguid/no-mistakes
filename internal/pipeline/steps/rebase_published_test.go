@@ -65,11 +65,13 @@ func TestRebaseStep_PublicationSelectsMergeForCleanCatchUp(t *testing.T) {
 			f := newMergeFixture(t, false)
 			sctx := f.context(t, &mockAgent{name: "test"}, config.RebaseStrategyRebase)
 			switch publication {
-			case "remote_branch", "fork_branch":
+			case "remote_branch":
 				gitCmd(t, f.dir, "push", "origin", "feature")
-				if publication == "fork_branch" {
-					sctx.Repo.ForkURL = f.upstream
-				}
+			case "fork_branch":
+				fork := t.TempDir()
+				gitCmd(t, fork, "init", "--bare")
+				gitCmd(t, f.dir, "push", fork, "feature")
+				sctx.Repo.ForkURL = fork
 			case "current_run", "prior_run":
 				if err := sctx.DB.UpdateRunPublication(sctx.Run.ID, db.PushBinding{
 					HeadSHA: f.headSHA, TargetKind: "upstream",
