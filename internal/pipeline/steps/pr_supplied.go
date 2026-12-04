@@ -1,6 +1,7 @@
 package steps
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -134,6 +135,7 @@ func (s *PRStep) buildSuppliedPRContent(sctx *pipeline.StepContext, branch, base
 		if err != nil {
 			return prContent{}, err
 		}
+		omitDefaultPRIntentBriefForSuppliedText(sctx)
 		if needsPRIntentBrief(sctx) {
 			if err := s.draftPRIntentBrief(sctx, branch, baseBranch, baseSHA); err != nil {
 				return prContent{}, err
@@ -142,9 +144,15 @@ func (s *PRStep) buildSuppliedPRContent(sctx *pipeline.StepContext, branch, base
 	} else {
 		title, err = s.draftConfiguredPRTitle(sctx, branch, baseBranch, baseSHA)
 		if err != nil {
+			// Only a title turn that produced no usable title falls back. Diff
+			// errors and run cancellation fail the step.
+			var titleErr *prTitleDraftError
+			if !errors.As(err, &titleErr) || prRunCancelled(sctx) {
+				return prContent{}, err
+			}
 			slog.Warn("agent failed for supplied-description PR title, using fallback", "error", err)
-			if needsPRIntentBrief(sctx) && strings.TrimSpace(sctx.PublicIntentBrief) == "" {
-				return prContent{}, fmt.Errorf("cannot publish configured public Intent brief without a valid draft")
+			if err := requirePRIntentBrief(sctx, "cannot publish configured public Intent brief without a valid draft"); err != nil {
+				return prContent{}, err
 			}
 			title, err = renderPRTitle(sctx, "update pull request")
 			if err != nil {

@@ -195,6 +195,10 @@ func newTestContext(t *testing.T, ag agent.Agent, workDir, baseSHA, headSHA stri
 	}
 	t.Cleanup(func() { database.Close() })
 
+	// Step fixtures pin the explicit raw Intent rendering, whose text mechanics
+	// (clamping, neutralization, redaction) they assert. The default brief
+	// rendering has its own tests.
+	cfg := &config.Config{Agent: types.AgentClaude, Commands: cmds, PR: config.PR{Intent: config.PRIntent{Format: "raw"}}}
 	return &pipeline.StepContext{
 		Ctx:  context.Background(),
 		Run:  &db.Run{ID: "run-1", RepoID: "repo-1", Branch: "refs/heads/feature", HeadSHA: headSHA, BaseSHA: baseSHA},
@@ -205,7 +209,7 @@ func newTestContext(t *testing.T, ag agent.Agent, workDir, baseSHA, headSHA stri
 		EvidenceDir: filepath.Join(t.TempDir(), "evidence", "run-1"),
 		WorkDir:     workDir,
 		Agent:       ag,
-		Config:      &config.Config{Agent: types.AgentClaude, Commands: cmds},
+		Config:      cfg,
 		DB:          database,
 		Log:         func(s string) { t.Log(s) },
 		LogChunk:    func(s string) {},

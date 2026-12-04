@@ -277,3 +277,21 @@ func TestRepoConfigCannotExpressIntentPublishIntent(t *testing.T) {
 		t.Fatalf("ignored publication key changed resolved intent defaults: %+v", cfg.Intent)
 	}
 }
+
+func TestPRIntentRendersBriefUnlessRawIsExplicit(t *testing.T) {
+	for _, tc := range []struct {
+		format            string
+		renders, requires bool
+	}{
+		{"", true, false},
+		{"brief", true, true},
+		{" Brief ", true, true},
+		{"raw", false, false},
+		{"RAW", false, false},
+	} {
+		pr := PR{Intent: PRIntent{Format: tc.format}}
+		if pr.RendersIntentBrief() != tc.renders || pr.RequiresIntentBrief() != tc.requires {
+			t.Errorf("format %q: renders=%v requires=%v, want %v %v", tc.format, pr.RendersIntentBrief(), pr.RequiresIntentBrief(), tc.renders, tc.requires)
+		}
+	}
+}

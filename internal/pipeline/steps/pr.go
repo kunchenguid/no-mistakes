@@ -124,6 +124,7 @@ func (s *PRStep) Execute(sctx *pipeline.StepContext) (*pipeline.StepOutcome, err
 	step := *s
 	s = &step
 	sctx.PublicIntentBrief = ""
+	sctx.PublicIntentBriefOmitted = ""
 	s.headProofUnavailable = ""
 	if err := assertPipelineHeadContinuity(sctx, s.Name()); err != nil {
 		return nil, err
@@ -258,6 +259,9 @@ func (s *PRStep) Execute(sctx *pipeline.StepContext) (*pipeline.StepOutcome, err
 					return nil, fmt.Errorf("supplied PR description must keep every pr.template top-level # heading with the same text and order; %q is missing, changed or out of order", heading)
 				}
 			}
+			if freshTitle && freshBody {
+				omitDefaultPRIntentBriefForSuppliedText(sctx)
+			}
 			if needsPRIntentBrief(sctx) {
 				if template != "" && !freshBody {
 					if live.Body == "" {
@@ -275,7 +279,7 @@ func (s *PRStep) Execute(sctx *pipeline.StepContext) (*pipeline.StepOutcome, err
 							if err != nil {
 								return nil, err
 							}
-						} else if err := s.draftPRIntentBrief(sctx, branch, baseBranch, baseSHA); err != nil {
+						} else if err := tolerateDefaultPRIntentBrief(sctx, s.draftPRIntentBrief(sctx, branch, baseBranch, baseSHA)); err != nil {
 							return nil, err
 						}
 					}
@@ -284,7 +288,7 @@ func (s *PRStep) Execute(sctx *pipeline.StepContext) (*pipeline.StepOutcome, err
 					if err != nil {
 						return nil, err
 					}
-				} else if err := s.draftPRIntentBrief(sctx, branch, baseBranch, baseSHA); err != nil {
+				} else if err := tolerateDefaultPRIntentBrief(sctx, s.draftPRIntentBrief(sctx, branch, baseBranch, baseSHA)); err != nil {
 					return nil, err
 				}
 			} else if live.Body == "" && template != "" && !freshBody {
@@ -741,6 +745,9 @@ Final diff paths and statuses:
 		OnChunk:    sctx.LogChunk,
 	})
 	if err != nil {
+		if prRunCancelled(sctx) {
+			return prContent{}, fmt.Errorf("draft PR content: %w", err)
+		}
 		slog.Warn("agent failed for PR content, using fallback", "error", err)
 		fallback, fallbackErr := s.fallbackPRContent(sctx, finalDiff, riskLine, testingMD, pipelineMD, evidenceMD, bodyLimit, provider)
 		return fallback, fallbackErr
@@ -749,7 +756,7 @@ Final diff paths and statuses:
 	var content prContent
 	if result != nil && result.Output != nil {
 		if err := json.Unmarshal(result.Output, &content); err == nil {
-			if err := acceptPRIntentBrief(sctx, content.IntentBrief); err != nil {
+			if err := tolerateDefaultPRIntentBrief(sctx, acceptPRIntentBrief(sctx, content.IntentBrief)); err != nil {
 				return prContent{}, err
 			}
 			content.Title = strings.TrimSpace(content.Title)
@@ -777,11 +784,19 @@ Final diff paths and statuses:
 		}
 	}
 
-	if needsPRIntentBrief(sctx) && strings.TrimSpace(sctx.PublicIntentBrief) == "" {
-		return prContent{}, fmt.Errorf("agent returned no valid configured public Intent brief")
+	if err := requirePRIntentBrief(sctx, "agent returned no valid configured public Intent brief"); err != nil {
+		return prContent{}, err
 	}
 	return s.fallbackPRContent(sctx, finalDiff, riskLine, testingMD, pipelineMD, evidenceMD, bodyLimit, provider)
 }
+
+// prTitleDraftError marks a title turn that ran but produced no usable title.
+// Only this failure may fall back to a placeholder title; diff and other
+// errors propagate.
+type prTitleDraftError struct{ err error }
+
+func (e *prTitleDraftError) Error() string { return e.err.Error() }
+func (e *prTitleDraftError) Unwrap() error { return e.err }
 
 func (s *PRStep) draftConfiguredPRTitle(sctx *pipeline.StepContext, branch, baseBranch, baseSHA string) (string, error) {
 	paths, err := git.Run(sctx.Ctx, sctx.WorkDir, "diff", "--name-status", baseSHA+".."+sctx.Run.HeadSHA)
@@ -825,13 +840,13 @@ Final diff paths and statuses:
 		OnChunk:    sctx.LogChunk,
 	})
 	if err != nil {
-		return "", fmt.Errorf("draft configured PR title: %w", err)
+		return "", &prTitleDraftError{fmt.Errorf("draft configured PR title: %w", err)}
 	}
 	var content prContent
 	if result == nil || json.Unmarshal(result.Output, &content) != nil || strings.TrimSpace(content.Title) == "" {
-		return "", fmt.Errorf("agent returned no valid configured PR title")
+		return "", &prTitleDraftError{fmt.Errorf("agent returned no valid configured PR title")}
 	}
-	if err := acceptPRIntentBrief(sctx, content.IntentBrief); err != nil {
+	if err := tolerateDefaultPRIntentBrief(sctx, acceptPRIntentBrief(sctx, content.IntentBrief)); err != nil {
 		return "", err
 	}
 	title, err := renderPRTitle(sctx, strings.TrimSpace(content.Title))
@@ -1911,11 +1926,12 @@ func isGeneratedSectionHeading(line string) bool {
 	}
 }
 
-// prependIntentSection prepends a "## Intent" section sourced from the
-// already-extracted user intent. The intent text is reused verbatim (after
-// the same secret/adversarial scrubbing the agent prompt path applies)
-// rather than being paraphrased by the agent. Returns body unchanged when
-// no intent is available or publication is disabled.
+// prependIntentSection prepends the public "## Intent" section from
+// publicPRIntent: the drafted brief by default, or under an explicit
+// pr.intent.format: raw the extracted user intent after the same
+// secret/adversarial scrubbing the agent prompt path applies. Returns body
+// unchanged when no intent is available, publication is disabled, or a
+// defaulted brief was omitted.
 func prependIntentSection(body string, sctx *pipeline.StepContext) string {
 	// Intent is agent-extracted text that lands ahead of the pipeline section,
 	// so it can shadow the real attestation the same way the Testing section
@@ -1932,8 +1948,8 @@ func prependIntentSection(body string, sctx *pipeline.StepContext) string {
 }
 
 func (s *PRStep) fallbackPRContent(sctx *pipeline.StepContext, finalDiff, riskLine, testingMD, pipelineMD, evidenceMD string, bodyLimit int, provider scm.Provider) (prContent, error) {
-	if needsPRIntentBrief(sctx) && strings.TrimSpace(sctx.PublicIntentBrief) == "" {
-		return prContent{}, fmt.Errorf("cannot publish configured public Intent brief without a valid draft")
+	if err := requirePRIntentBrief(sctx, "cannot publish configured public Intent brief without a valid draft"); err != nil {
+		return prContent{}, err
 	}
 	title := "update pull request"
 	if !s.titleReplaced {

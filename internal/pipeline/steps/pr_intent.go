@@ -34,7 +34,10 @@ func publicPRIntent(sctx *pipeline.StepContext) string {
 	if source == "" {
 		return ""
 	}
-	if sctx.Config != nil && strings.EqualFold(strings.TrimSpace(sctx.Config.PR.Intent.Format), "brief") {
+	// The brief is the default rendering. When it is unavailable the section
+	// is omitted; the raw intent is published only under an explicit
+	// pr.intent.format: raw.
+	if rendersPRIntentBrief(sctx) {
 		return strings.TrimSpace(sctx.PublicIntentBrief)
 	}
 	return source

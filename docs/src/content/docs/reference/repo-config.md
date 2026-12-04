@@ -348,8 +348,8 @@ Configure the reviewer-facing rendering of the generated `Intent` section. This 
 
 | Field | Type | Default |
 | --- | --- | --- |
-| `pr.intent.format` | `string` | `raw` |
-| `pr.intent.sections` | `string[]` | `why`, `scope`, `out_of_scope` when format is `brief` |
+| `pr.intent.format` | `string` | `brief` when unset |
+| `pr.intent.sections` | `string[]` | `why`, `scope`, `out_of_scope` |
 
 ```yaml
 pr:
@@ -358,9 +358,9 @@ pr:
     sections: [why, scope, out_of_scope]
 ```
 
-`raw` preserves today's Intent rendering. `brief` asks the existing PR-drafting turn for a separate structured value: a one-line goal and selected bullet lists. The code renders the selected sections as `### Why`, `### Scope`, and `### Out of scope` headings, in the configured order. Empty lists are omitted. Valid section names are `why`, `scope`, and `out_of_scope`; duplicates and unknown names fail config loading. If `sections` is empty or omitted, brief mode uses all three in that order.
+The default renders a brief: the existing PR-drafting turn returns a separate structured value with a one-line goal and selected bullet lists, written from the final change for a reader of the PR. The code renders the selected sections as `### Why`, `### Scope`, and `### Out of scope` headings, in the configured order. Empty lists are omitted. Valid section names are `why`, `scope`, and `out_of_scope`; duplicates and unknown names fail config loading. If `sections` is empty or omitted, all three are used in that order. `raw` publishes the cleaned run intent text instead.
 
-The original run intent remains unchanged and continues to guide review. The Intent step does not rewrite it. Brief output is drafted as a separate value alongside the PR narrative, then rendered as headings and bullets. It is limited to a 200-character goal, up to three 220-character bullets per section, and 2,500 characters total. A missing or invalid brief fails publication; no path falls back to publishing the raw intent. `pr.publish_intent: false` and caller-side intent omission suppress the section and skip brief generation.
+The original run intent remains unchanged and continues to guide review. The Intent step does not rewrite it. Brief output is drafted as a separate value alongside the PR narrative, then rendered as headings and bullets. It is limited to a 200-character goal, up to three 220-character bullets per section, and 2,500 characters total. No path falls back to publishing the raw intent. When `format` is unset, a missing or invalid brief omits the Intent section and the PR step log says why; the rest of the PR is published as usual. An explicit `format: brief` fails publication instead. When a run supplies both the PR title and description with [`axi run --pr-title` and `--pr-body-file`](/no-mistakes/reference/cli/#supplied-pr-title-and-description), the unset default skips the brief and omits the section rather than start an agent turn for it; an explicit `brief` is still drafted. `pr.publish_intent: false` and caller-side intent omission suppress the section and skip brief generation.
 
 This format structures the Intent section; it is not a general PR-body privacy filter. The separate What Changed narrative and other evidence can still contain sensitive text.
 

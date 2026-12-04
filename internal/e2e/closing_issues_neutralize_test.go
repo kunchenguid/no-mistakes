@@ -14,6 +14,12 @@ import (
 func TestClosingIssueRefsPublishedIntentIsNeutralized(t *testing.T) {
 	h := NewHarness(t, SetupOpts{Agent: "claude"})
 	statePath := setupStatefulGitHub(t, h)
+	// The raw rendering publishes the intent text whose closing keywords this
+	// journey checks; the default brief does not publish it at all.
+	h.CommitChange("main", ".no-mistakes.yaml", "ignore_patterns:\n  - '*.generated.go'\n  - 'vendor/**'\nallow_repo_commands: true\npr:\n  intent:\n    format: raw\n", "publish raw intent")
+	if out, err := h.runGit(t.Context(), h.WorkDir, "push", "origin", "main"); err != nil {
+		t.Fatalf("push main: %v\n%s", err, out)
+	}
 	if out, err := h.Run("init"); err != nil {
 		t.Fatalf("init: %v\n%s", err, out)
 	}

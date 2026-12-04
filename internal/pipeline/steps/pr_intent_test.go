@@ -43,6 +43,7 @@ func TestPROmitIntentSuppressionIsTightenOnly(t *testing.T) {
 				t.Fatal(err)
 			}
 			sctx.Config.PR = config.Merge(config.DefaultGlobalConfig(), config.EffectiveRepoConfig(nil, trusted, false)).PR
+			sctx.Config.PR.Intent.Format = "raw"
 			sctx.UserIntent = "Entire original intent remains reviewer input."
 			got, err := (&PRStep{}).buildPRContent(sctx, "feature", "main", base, scm.ProviderGitHub, 0)
 			if err != nil {
@@ -147,6 +148,7 @@ func TestPRPublishIntentSuppressionCoversDefaultAgentAndFallback(t *testing.T) {
 					t.Fatal(err)
 				}
 				sctx.Config.PR = config.Merge(config.DefaultGlobalConfig(), config.EffectiveRepoConfig(pushed, trusted, true)).PR
+				sctx.Config.PR.Intent.Format = "raw"
 				sctx.UserIntent = "Entire original intent remains reviewer input."
 				for _, limit := range []int{0, 4000} {
 					got, err := (&PRStep{}).buildPRContent(sctx, "feature", "main", base, scm.ProviderGitHub, limit)
