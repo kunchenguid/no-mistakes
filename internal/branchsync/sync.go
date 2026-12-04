@@ -733,6 +733,10 @@ func (s *Service) recover(ctx context.Context, keepLocal, takePreserved bool) St
 		return rebound
 	}
 	if run != nil && run.CustodyReturnedAt != nil {
+		if takePreserved && state.Local.Head != run.HeadSHA {
+			return blockedPlan(state, state.State, "blocked_recover_take_preserved_not_applicable",
+				"--take-preserved cannot adopt the preserved head after custody was already returned at a different local head; no files or refs were changed")
+		}
 		state.Recovered = true
 		state.Changed = false
 		return state
@@ -741,6 +745,10 @@ func (s *Service) recover(ctx context.Context, keepLocal, takePreserved bool) St
 	// nothing pipeline-created exists to recover, so recovery is an idempotent
 	// no-op that mutates no file, ref, or database row.
 	if state.State == StateUserOwned {
+		if takePreserved {
+			return blockedPlan(state, state.State, "blocked_recover_take_preserved_not_applicable",
+				"--take-preserved does not apply when cancellation already released the branch without unpublished pipeline commits; no files or refs were changed")
+		}
 		state.Recovered = true
 		state.Changed = false
 		return state

@@ -2975,6 +2975,117 @@ func TestRecoverPlainDivergencePreservesChoicesOnlyWhenCallerMustChoose(t *testi
 	})
 }
 
+func TestRecoverTakePreservedCustodyReturnedEarlyPath(t *testing.T) {
+	t.Parallel()
+
+	t.Run("refuses when custody was returned at a different local head", func(t *testing.T) {
+		t.Parallel()
+		f := newRebasedRecoverFixtureWithPipelineWork(t, types.RunCancelled, func(t *testing.T, pipelineDir string) {
+			mustWrite(t, filepath.Join(pipelineDir, "feature.txt"), "feature one\nfeature two guarded\n")
+			mustRun(t, pipelineDir, "commit", "-am", "no-mistakes(review): guard the second line")
+		})
+		mustRun(t, f.gate, "update-ref", f.anchorRef(), f.preserved)
+
+		kept := f.service.Recover(f.ctx, true)
+		if !kept.Recovered || kept.Changed {
+			t.Fatalf("keep-local recover = %#v", kept)
+		}
+
+		localHead := mustRun(t, f.local, "rev-parse", "HEAD")
+		if localHead == f.preserved {
+			t.Fatal("expected kept local head to differ from preserved head")
+		}
+		localRefs := mustRun(t, f.local, "for-each-ref", "--format=%(refname) %(objectname)", "refs/no-mistakes")
+		gateRefs := mustRun(t, f.gate, "for-each-ref", "--format=%(refname) %(objectname)", "refs/no-mistakes")
+
+		refused := f.service.RecoverTakePreserved(f.ctx)
+		if refused.Recovered || refused.Changed || refused.Safety != "blocked_recover_take_preserved_not_applicable" {
+			t.Fatalf("take-preserved after keep-local = %#v", refused)
+		}
+		if len(refused.RecoveryChoices) != 0 {
+			t.Fatalf("refusal retained recovery choices: %#v", refused.RecoveryChoices)
+		}
+		if got := mustRun(t, f.local, "rev-parse", "HEAD"); got != localHead {
+			t.Fatalf("HEAD changed: got %s, want %s", got, localHead)
+		}
+		if got := mustRun(t, f.local, "for-each-ref", "--format=%(refname) %(objectname)", "refs/no-mistakes"); got != localRefs {
+			t.Fatalf("local recovery refs changed: %q != %q", got, localRefs)
+		}
+		if got := mustRun(t, f.gate, "for-each-ref", "--format=%(refname) %(objectname)", "refs/no-mistakes"); got != gateRefs {
+			t.Fatalf("gate recovery refs changed: %q != %q", got, gateRefs)
+		}
+
+		for _, keepLocal := range []bool{false, true} {
+			noop := f.service.Recover(f.ctx, keepLocal)
+			if !noop.Recovered || noop.Changed {
+				t.Fatalf("ordinary recover(keepLocal=%v) after custody return = %#v", keepLocal, noop)
+			}
+		}
+	})
+
+	t.Run("idempotent when HEAD already equals preserved head", func(t *testing.T) {
+		t.Parallel()
+		f := newRebasedRecoverFixtureWithPipelineWork(t, types.RunCancelled, func(t *testing.T, pipelineDir string) {
+			mustWrite(t, filepath.Join(pipelineDir, "feature.txt"), "feature one\nfeature two guarded\n")
+			mustRun(t, pipelineDir, "commit", "-am", "no-mistakes(review): guard the second line")
+		})
+		mustRun(t, f.gate, "update-ref", f.anchorRef(), f.preserved)
+
+		first := f.service.RecoverTakePreserved(f.ctx)
+		if !first.Recovered || !first.Changed {
+			t.Fatalf("first take-preserved = %#v", first)
+		}
+
+		second := f.service.RecoverTakePreserved(f.ctx)
+		if !second.Recovered || second.Changed {
+			t.Fatalf("repeated take-preserved = %#v", second)
+		}
+		if got := mustRun(t, f.local, "rev-parse", "HEAD"); got != f.preserved {
+			t.Fatalf("HEAD changed: got %s, want %s", got, f.preserved)
+		}
+	})
+}
+
+func TestRecoverTakePreservedRefusesUserOwnedBranch(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name         string
+		advanceLocal bool
+	}{
+		{name: "at submitted head"},
+		{name: "after local commit past submitted head", advanceLocal: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newUnmovedRecoverFixture(t, types.RunCancelled)
+			if tc.advanceLocal {
+				mustWrite(t, filepath.Join(f.local, "local-followup.txt"), "local work\n")
+				mustRun(t, f.local, "add", "local-followup.txt")
+				mustRun(t, f.local, "commit", "-m", "local follow-up")
+			}
+			localHead := mustRun(t, f.local, "rev-parse", "HEAD")
+
+			refused := f.service.RecoverTakePreserved(f.ctx)
+			if refused.Recovered || refused.Changed || refused.State != StateUserOwned || refused.Safety != "blocked_recover_take_preserved_not_applicable" {
+				t.Fatalf("take-preserved on user_owned branch = %#v", refused)
+			}
+			if len(refused.RecoveryChoices) != 0 {
+				t.Fatalf("user_owned refusal retained recovery choices: %#v", refused.RecoveryChoices)
+			}
+			if got := mustRun(t, f.local, "rev-parse", "HEAD"); got != localHead {
+				t.Fatalf("HEAD changed: got %s, want %s", got, localHead)
+			}
+			if f.custodyReturned() {
+				t.Fatal("refused take-preserved stamped custody")
+			}
+
+			assertReleasedNoOpRecover(t, f, false, localHead)
+			assertReleasedNoOpRecover(t, f, true, localHead)
+		})
+	}
+}
+
 func TestCancelledRebasedRewriteOffersKeepLocalAndTheCommandSucceeds(t *testing.T) {
 	t.Parallel()
 
