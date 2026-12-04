@@ -600,33 +600,38 @@ func (s *Service) BindRecoveryArchive(ctx context.Context, archiveRef string) St
 // was correct; once it is terminal nothing will ever publish the head, so an
 // explicit guarded exit must exist. A terminal run whose verified worktree
 // head never changed from the submitted head needs no recovery at all, so
-// Recover treats that user_owned state as an idempotent no-op success.
+// plain Recover and --keep-local treat that user_owned state as an idempotent
+// no-op success (RecoverTakePreserved refuses it, as well as custody_returned
+// runs at a different local head and pushed runs without unpublished commits).
 //
 // The decision matrix, by worktree relation to the preserved pipeline head P
 // (the terminally verified run head, pinned by its private recovery ref):
 //
-//	relation   worktree  default                        --keep-local
-//	equal      any       anchor locally; return custody same
-//	ahead      any       anchor locally; return custody same
-//	behind     clean     strict fast-forward to P,      custody at local head;
-//	                     then return custody            gate reset to it (CAS)
-//	behind     dirty     refuse (commit/stash first)    custody at local head;
+//	relation   worktree  default                        --keep-local             --take-preserved (RecoverTakePreserved)
+//	equal      clean     anchor locally; return custody same                     anchor locally; return custody
+//	equal      dirty     anchor locally; return custody same                     refuse (dirty worktree)
+//	ahead      any       anchor locally; return custody same                     refuse (ahead / dirty)
+//	behind     clean     strict fast-forward to P,      custody at local head;   anchor pre-recovery head, adopt P
+//	                     then return custody            gate reset to it (CAS)   with fail-closed ops; return custody
+//	behind     dirty     refuse (commit/stash first)    custody at local head;   refuse (dirty worktree)
 //	                                                    gate reset to it (CAS)
-//	diverged,  clean     anchor the pre-recovery local  custody at local head;
-//	P contains           head, then move to P with      gate reset to it (CAS)
+//	diverged,  clean     anchor the pre-recovery local  custody at local head;   anchor pre-recovery head, adopt P
+//	P contains           head, then move to P with      gate reset to it (CAS)   with fail-closed ops; return custody
 //	all local            fail-closed ops; return custody
 //	work
-//	diverged,  dirty     refuse (commit/stash first)    custody at local head;
+//	diverged,  dirty     refuse (commit/stash first)    custody at local head;   refuse (dirty worktree)
 //	P contains                                          gate reset to it (CAS)
 //	all local
 //	work
-//	diverged,  clean     anchor P; return custody at    custody at local head;
-//	local      (P is anchored, nothing moves)   the local head;
+//	diverged,  clean     anchor P; return custody at    custody at local head;   anchor pre-recovery head, adopt P
+//	local      (P is anchored, nothing moves)   the local head;          with fail-closed ops; return custody
 //	carries                                     gate reset to it (CAS)
 //	all P work
-//	diverged   any       refuse (anchor named, manual   custody at local head;
-//	                     reconcile / guarded rerun)     gate reset to it (CAS)
-//	P missing  any       refuse                         custody at local head;
+//	diverged   clean     refuse (choices when pinned,   custody at local head;   if verified & pinned: anchor pre-recovery
+//	                     else anchor/manual reconcile)  gate reset to it (CAS)   head, adopt P with fail-closed ops
+//	diverged   dirty     refuse (commit/stash first)    custody at local head;   refuse (dirty worktree)
+//	                                                    gate reset to it (CAS)
+//	P missing  any       refuse                         custody at local head;   refuse (unverified/missing)
 //	                                                    gate reset to it (CAS)
 //
 // The containment row exists because a cancelled validation routinely leaves P
@@ -677,8 +682,10 @@ func (s *Service) BindRecoveryArchive(ctx context.Context, archiveRef string) St
 //     advance.
 //   - The only possible worktree mutation is a guarded move of a clean checked-out
 //     branch: a strict fast-forward, or an anchored move to a proven-containing
-//     head performed by Git operations that refuse on their own rather than by a
-//     preceding observation (see recoverAdoptPreserved). When the operator explicitly keeps a behind or diverged local
+//     head (or an eligible verified, pinned preserved head when explicitly
+//     authorized by RecoverTakePreserved) performed by Git operations that
+//     refuse on their own rather than by a preceding observation (see
+//     recoverAdoptPreserved). When the operator explicitly keeps a behind or diverged local
 //     head instead of taking P, --keep-local never touches the worktree and moves
 //     the gate branch to the kept head with an atomic compare-and-swap, so a
 //     concurrent gate push wins and recovery refuses. An independently moved
@@ -687,8 +694,10 @@ func (s *Service) BindRecoveryArchive(ctx context.Context, archiveRef string) St
 //     divergent later P without authorizing P as the working result. Exactly one
 //     append-only record must revalidate its repository, run, branch, exact
 //     required and preserved heads, raw non-symbolic archive ref, and the gate's
-//     run-specific recovery ref. Plain --recover refuses this source before any
-//     ref write; only the reported --recover --keep-local action can use it.
+//     run-specific recovery ref. Plain --recover and RecoverTakePreserved refuse
+//     this source before any ref write; only the reported --recover --keep-local
+//     action can use it. RecoverTakePreserved also refuses unverified heads and
+//     legacy unpinned available_head offers.
 //   - Anything unverifiable (an unverified recorded head, missing gate where
 //     required, conflicting evidence, failed anchor write or fetch, or changed
 //     assumptions) refuses with a reason. The sole exception is a verified head
