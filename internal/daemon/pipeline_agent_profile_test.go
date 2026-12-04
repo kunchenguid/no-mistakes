@@ -18,13 +18,13 @@ import (
 func TestNewPipelineAgent_ThreadsTheAgentProfile(t *testing.T) {
 	cfg := &config.Config{
 		Agent:       types.AgentAntigravity,
-		AgentConfig: map[string]agentcfg.Profile{"antigravity": {Model: "some-model"}},
+		AgentConfig: map[string]agentcfg.Profile{"antigravity": {Effort: agentcfg.EffortHigh}},
 	}
 	_, _, err := newPipelineAgent(context.Background(), cfg, t.TempDir(), fakeLookPath, runenv.Overlay{}, nil)
 	if err == nil {
-		t.Fatal("a model on a harness that cannot express one must fail setup")
+		t.Fatal("an effort on a harness that cannot express one must fail setup")
 	}
-	if !strings.Contains(err.Error(), "cannot express model") {
+	if !strings.Contains(err.Error(), "cannot express effort") {
 		t.Fatalf("refusal should explain the reason, got: %v", err)
 	}
 }

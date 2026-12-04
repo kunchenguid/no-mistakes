@@ -90,6 +90,30 @@ func TestNewWithOptions_RawOverrideKeepsWinning(t *testing.T) {
 	}
 }
 
+// TestNewWithOptions_AntigravityModelOnly: agy maps the model knob to --model
+// (effort stays refused, see TestNewWithOptions_RefusesUnmappableKnob), and a
+// raw agent_args_override --model still wins without a second --model.
+func TestNewWithOptions_AntigravityModelOnly(t *testing.T) {
+	ag, err := NewWithOptions(types.AgentAntigravity, "agy", nil, Options{Profile: agentcfg.Profile{Model: "gemini-3.8-flash-medium"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ag.Close()
+	if got, want := nativeExtraArgs(t, ag), []string{"--model", "gemini-3.8-flash-medium"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("extraArgs = %v, want %v", got, want)
+	}
+
+	raw := []string{"--model", "gemini-4-hydrogen-medium"}
+	ag2, err := NewWithOptions(types.AgentAntigravity, "agy", raw, Options{Profile: agentcfg.Profile{Model: "gemini-3.8-flash-medium"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ag2.Close()
+	if got := nativeExtraArgs(t, ag2); !reflect.DeepEqual(got, raw) {
+		t.Fatalf("extraArgs = %v, want the raw pin alone %v", got, raw)
+	}
+}
+
 func TestPiProfileParametersSurviveColdStartAndSessionResume(t *testing.T) {
 	profile := agentcfg.Profile{Model: "openai-codex/gpt-5.4", Effort: agentcfg.EffortHigh}
 	created, err := NewWithOptions(types.AgentPi, "pi", []string{"--provider", "openai-codex"}, Options{Profile: profile, DisableProjectSettings: true})
