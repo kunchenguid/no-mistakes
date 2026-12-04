@@ -881,6 +881,7 @@ func (s *Service) recover(ctx context.Context, keepLocal, takePreserved bool) St
 		blocked := blockedPlan(state, StatePipelineOwned, "blocked_recover_diverged",
 			"the verified preserved pipeline head is pinned, but containment of the current local work cannot be proven; explicitly choose --keep-local or --take-preserved; no files or refs were changed")
 		blocked.Recovery = source.evidence
+		blocked.RecoveryChoices = state.RecoveryChoices
 		return blocked
 	}
 
@@ -1362,6 +1363,7 @@ func (s *Service) recoverFastForward(ctx context.Context, run *db.Run, state Sta
 		state.Safety = "blocked_post_recover_" + finalReason
 		state.Error = "HEAD reached the preserved pipeline head, but a Git hook left the worktree non-clean; custody was not recorded"
 		state.NextAction = &NextAction{Code: "inspect_worktree", Command: "git status"}
+		state.RecoveryChoices = nil
 		return state
 	}
 	return s.finishRecover(ctx, run, true)
@@ -1610,6 +1612,7 @@ func (s *Service) recoverAdoptPreserved(ctx context.Context, run *db.Run, state 
 		state.Safety = "blocked_post_recover_" + finalReason
 		state.Error = fmt.Sprintf("HEAD reached the preserved pipeline head, but the worktree is not clean; nothing was overwritten and the pre-recovery head is anchored at %s; custody was not recorded", localAnchor)
 		state.NextAction = &NextAction{Code: "inspect_worktree", Command: "git status"}
+		state.RecoveryChoices = nil
 		return state
 	}
 	return s.finishRecover(ctx, run, true)
@@ -1800,6 +1803,7 @@ func (s *Service) finishRecover(ctx context.Context, run *db.Run, changed bool) 
 		state.Safety = "blocked_recover_stamp_failed"
 		state.Error = "the custody return could not be recorded; re-run the recovery"
 		state.NextAction = nil
+		state.RecoveryChoices = nil
 		return state
 	}
 	state, _, _ := s.inspect(ctx)
@@ -1845,6 +1849,7 @@ func (s *Service) finishKeepLocalRecover(ctx context.Context, state State, runID
 		fresh.Safety = "blocked_recover_stamp_failed"
 		fresh.Error = "the custody return could not be recorded; re-run the recovery"
 		fresh.NextAction = nil
+		fresh.RecoveryChoices = nil
 		return fresh
 	}
 	fresh, _, _ := s.inspect(ctx)
@@ -3119,6 +3124,7 @@ func blockedPlan(state State, resultState, safety, message string) State {
 	state.Safety = safety
 	state.Changed = false
 	state.NextAction = nil
+	state.RecoveryChoices = nil
 	state.Error = message
 	return state
 }

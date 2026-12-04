@@ -438,7 +438,11 @@ func newCLIRecoverFixture(t *testing.T) cliRecoverFixture {
 // descendant of the submitted local head.
 func newCLIRebasedRecoverFixture(t *testing.T) cliRecoverFixture {
 	t.Helper()
-	nmHome := filepath.Join(t.TempDir(), "nm-home")
+	return newCLIRebasedRecoverFixtureWithHome(t, filepath.Join(t.TempDir(), "nm-home"))
+}
+
+func newCLIRebasedRecoverFixtureWithHome(t *testing.T, nmHome string) cliRecoverFixture {
+	t.Helper()
 	t.Setenv("NM_HOME", nmHome)
 	root := t.TempDir()
 	remote := filepath.Join(root, "remote.git")
@@ -1995,14 +1999,11 @@ func TestHumanSyncTakePreservedTTYConfirmation(t *testing.T) {
 }
 
 func TestAxiAbortPresentsRecoveryChoicesForPinnedDivergence(t *testing.T) {
-	f := newCLIRebasedRecoverFixture(t)
+	f := newCLIRebasedRecoverFixtureWithHome(t, makeSocketSafeTempDir(t))
 	p, err := paths.New()
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Put a short socket path inside NM_HOME if needed; makeSocketSafeTempDir
-	// ensures sun_path fits on Linux/macOS, while t.TempDir() can exceed 104
-	// bytes when Test names are long. Re-home socket-safe NM_HOME if needed.
 	database, err := db.Open(p.DB())
 	if err != nil {
 		t.Fatal(err)

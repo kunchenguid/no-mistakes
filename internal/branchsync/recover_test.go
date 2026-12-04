@@ -2851,6 +2851,9 @@ func TestRecoverTakePreservedRefusesConflictingLocalAnchor(t *testing.T) {
 	if state.Recovered || state.Changed || state.Safety != "blocked_recover_preserve_failed" {
 		t.Fatalf("take-preserved with conflicting local anchor = %#v", state)
 	}
+	if len(state.RecoveryChoices) != 0 {
+		t.Fatalf("operational refusal retained stale recovery choices: %#v", state.RecoveryChoices)
+	}
 	if got := mustRun(t, f.local, "rev-parse", "HEAD"); got != f.submitted {
 		t.Fatalf("HEAD = %s, want original submitted head %s", got, f.submitted)
 	}
@@ -2903,6 +2906,73 @@ func TestRecoverRebasedPreservedHeadEscalatesWhenFixRoundsRewroteOperatorLines(t
 	if f.custodyReturned() {
 		t.Fatal("escalation stamped custody")
 	}
+}
+
+func TestRecoverPlainDivergencePreservesChoicesOnlyWhenCallerMustChoose(t *testing.T) {
+	t.Parallel()
+
+	t.Run("plain recover at submitted head preserves recovery choices", func(t *testing.T) {
+		t.Parallel()
+		f := newRebasedRecoverFixtureWithPipelineWork(t, types.RunCancelled, func(t *testing.T, pipelineDir string) {
+			mustWrite(t, filepath.Join(pipelineDir, "feature.txt"), "feature one\nfeature two guarded\n")
+			mustRun(t, pipelineDir, "commit", "-am", "no-mistakes(review): guard the second line")
+		})
+		mustRun(t, f.gate, "update-ref", f.anchorRef(), f.preserved)
+
+		refused := f.service.Recover(f.ctx, false)
+		if refused.Recovered || refused.Changed || refused.Safety != "blocked_recover_diverged" {
+			t.Fatalf("plain recover at submitted head = %#v", refused)
+		}
+		if len(refused.RecoveryChoices) != 2 {
+			t.Fatalf("plain recover refusal dropped recovery choices: %#v", refused.RecoveryChoices)
+		}
+	})
+
+	t.Run("plain recover with manual-reconcile next action clears recovery choices", func(t *testing.T) {
+		t.Parallel()
+		f := newRebasedRecoverFixtureWithPipelineWork(t, types.RunCancelled, func(t *testing.T, pipelineDir string) {
+			mustWrite(t, filepath.Join(pipelineDir, "feature.txt"), "feature one\nfeature two guarded\n")
+			mustRun(t, pipelineDir, "commit", "-am", "no-mistakes(review): guard the second line")
+		})
+		mustRun(t, f.gate, "update-ref", f.anchorRef(), f.preserved)
+		mustWrite(t, filepath.Join(f.local, "local-followup.txt"), "extra local work\n")
+		mustRun(t, f.local, "add", "local-followup.txt")
+		mustRun(t, f.local, "commit", "-m", "extra local commit")
+
+		refused := f.service.Recover(f.ctx, false)
+		if refused.Recovered || refused.Changed || refused.Safety != "blocked_recover_diverged" {
+			t.Fatalf("plain recover with extra local commit = %#v", refused)
+		}
+		if refused.NextAction == nil || refused.NextAction.Code != "inspect_and_reconcile_manually" {
+			t.Fatalf("next action = %#v, want inspect_and_reconcile_manually", refused.NextAction)
+		}
+		if len(refused.RecoveryChoices) != 0 {
+			t.Fatalf("manual-reconcile refusal retained recovery choices: %#v", refused.RecoveryChoices)
+		}
+	})
+
+	t.Run("post-move non-clean adopt refusal clears recovery choices", func(t *testing.T) {
+		t.Parallel()
+		f := newRebasedRecoverFixtureWithPipelineWork(t, types.RunCancelled, func(t *testing.T, pipelineDir string) {
+			mustWrite(t, filepath.Join(pipelineDir, "feature.txt"), "feature one\nfeature two guarded\n")
+			mustRun(t, pipelineDir, "commit", "-am", "no-mistakes(review): guard the second line")
+		})
+		mustRun(t, f.gate, "update-ref", f.anchorRef(), f.preserved)
+		f.service.afterRecoverBranchMove = func() {
+			mustWrite(t, filepath.Join(f.local, "concurrent-untracked.txt"), "untracked\n")
+		}
+
+		refused := f.service.RecoverTakePreserved(f.ctx)
+		if refused.Recovered || !refused.Changed || !strings.HasPrefix(refused.Safety, "blocked_post_recover_") {
+			t.Fatalf("post-move dirty take-preserved = %#v", refused)
+		}
+		if refused.NextAction == nil || refused.NextAction.Code != "inspect_worktree" || refused.NextAction.Command != "git status" {
+			t.Fatalf("post-move dirty next action = %#v", refused.NextAction)
+		}
+		if len(refused.RecoveryChoices) != 0 {
+			t.Fatalf("post-move dirty refusal retained recovery choices: %#v", refused.RecoveryChoices)
+		}
+	})
 }
 
 func TestCancelledRebasedRewriteOffersKeepLocalAndTheCommandSucceeds(t *testing.T) {
