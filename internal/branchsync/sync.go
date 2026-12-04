@@ -730,16 +730,19 @@ func (s *Service) recover(ctx context.Context, keepLocal, takePreserved bool) St
 	}
 	state, run, _ := s.inspect(ctx)
 	terminalHeadWasVerified := run != nil && run.TerminalHeadVerifiedAt != nil
-	if takePreserved && run != nil && terminalRunStatus(run.Status) &&
-		run.LastPushedSHA != nil && !unpublishedPipelineHead(run) {
-		return blockedPlan(state, state.State, "blocked_recover_take_preserved_not_applicable",
-			"--take-preserved applies only to an unpublished terminal pipeline head, not a rewritten remote push binding; no files or refs were changed")
-	}
-	// Only a live read can observe a rewritten remote, and a custody-returned
-	// run keeps a push binding a third party can still rewrite, so this check
-	// precedes every cached no-op below.
-	if rebound, handled := s.recoverRemoteRewritten(ctx, run, keepLocal); handled {
-		return rebound
+	if takePreserved {
+		if run != nil && terminalRunStatus(run.Status) &&
+			run.LastPushedSHA != nil && run.HeadSHA == ptr(run.LastPushedSHA) {
+			return blockedPlan(state, state.State, "blocked_recover_take_preserved_not_applicable",
+				"--take-preserved applies only to an unpublished terminal pipeline head, not a rewritten remote push binding; no files or refs were changed")
+		}
+	} else {
+		// Only a live read can observe a rewritten remote, and a custody-returned
+		// run keeps a push binding a third party can still rewrite, so this check
+		// precedes every cached no-op below.
+		if rebound, handled := s.recoverRemoteRewritten(ctx, run, keepLocal); handled {
+			return rebound
+		}
 	}
 	if run != nil && run.CustodyReturnedAt != nil {
 		if takePreserved && state.Local.Head != run.HeadSHA {

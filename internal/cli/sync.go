@@ -418,7 +418,8 @@ func printHumanSyncState(cmd *cobra.Command, state branchsync.State) {
 	}
 	if state.Pipeline.PushedHead != "" {
 		fmt.Fprintf(w, "  pipeline: %s\n", state.Pipeline.PushedHead)
-	} else if state.Pipeline.CurrentHead != "" && state.Pipeline.CurrentHead != state.Local.Head {
+	}
+	if state.Pipeline.CurrentHead != "" && state.Pipeline.CurrentHead != state.Local.Head && state.Pipeline.CurrentHead != state.Pipeline.PushedHead {
 		fmt.Fprintf(w, "  preserved: %s (run %s, %s)\n", state.Pipeline.CurrentHead, state.Pipeline.RunID, state.Pipeline.Status)
 	}
 	if state.Recovery != nil && state.Recovery.ArchiveRef != "" {

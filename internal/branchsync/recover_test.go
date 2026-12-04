@@ -3044,6 +3044,114 @@ func TestRecoverTakePreservedCustodyReturnedEarlyPath(t *testing.T) {
 			t.Fatalf("HEAD changed: got %s, want %s", got, f.preserved)
 		}
 	})
+
+	t.Run("idempotent after recovering unpublished commits on previously pushed run without rebinding remote", func(t *testing.T) {
+		t.Parallel()
+		f := newRebasedRecoverFixtureWithPipelineWork(t, types.RunFailed, func(t *testing.T, pipelineDir string) {
+			mustWrite(t, filepath.Join(pipelineDir, "feature.txt"), "feature one\nfeature two guarded\n")
+			mustRun(t, pipelineDir, "commit", "-am", "no-mistakes(review): guard the second line")
+		})
+		mustRun(t, f.gate, "update-ref", f.anchorRef(), f.preserved)
+		mustRun(t, f.local, "push", f.remote, "refs/heads/feature/recover:refs/heads/feature/recover")
+		if err := f.db.UpdateRunPushBinding(f.run.ID, db.PushBinding{
+			HeadSHA: f.submitted, TargetKind: "upstream", TargetFingerprint: TargetFingerprint(f.remote), Ref: "refs/heads/feature/recover",
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		first := f.service.RecoverTakePreserved(f.ctx)
+		if !first.Recovered || !first.Changed {
+			t.Fatalf("first take-preserved on previously pushed run = %#v", first)
+		}
+		if got := mustRun(t, f.local, "rev-parse", "HEAD"); got != f.preserved {
+			t.Fatalf("HEAD = %s, want preserved %s", got, f.preserved)
+		}
+
+		// Force-rewrite the remote branch outside the pipeline after custody return.
+		// Repeating --take-preserved must stay an idempotent no-op at the matching
+		// preserved head without contacting or rebinding the rewritten remote.
+		rewriter := filepath.Join(t.TempDir(), "rewriter")
+		mustRun(t, filepath.Dir(rewriter), "-c", "core.autocrlf=false", "clone", "-b", "feature/recover", f.remote, rewriter)
+		mustRun(t, rewriter, "checkout", "--orphan", "rewritten-remote")
+		mustRun(t, rewriter, "rm", "-rf", ".")
+		mustWrite(t, filepath.Join(rewriter, "rewrite.txt"), "rewritten\n")
+		mustRun(t, rewriter, "add", "rewrite.txt")
+		mustRun(t, rewriter, "commit", "-m", "rewrite")
+		rewritten := mustRun(t, rewriter, "rev-parse", "HEAD")
+		mustRun(t, rewriter, "push", "--force", "origin", "HEAD:refs/heads/feature/recover")
+
+		lsRemoteCalls := 0
+		f.service.lsRemote = func(context.Context, string, string, string) (string, error) {
+			lsRemoteCalls++
+			return rewritten, nil
+		}
+
+		second := f.service.RecoverTakePreserved(f.ctx)
+		if !second.Recovered || second.Changed {
+			t.Fatalf("repeated take-preserved after pushed run recovery = %#v", second)
+		}
+		if lsRemoteCalls != 0 {
+			t.Fatalf("repeated take-preserved queried remote %d times, want 0", lsRemoteCalls)
+		}
+		if got := mustRun(t, f.local, "rev-parse", "HEAD"); got != f.preserved {
+			t.Fatalf("HEAD changed: got %s, want %s", got, f.preserved)
+		}
+		stored, err := f.db.GetRun(f.run.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ptr(stored.LastPushedSHA) != f.submitted || value(stored.PushGeneration) != 1 {
+			t.Fatalf("repeated take-preserved rebound push binding: pushed=%s gen=%d, want %s gen 1", ptr(stored.LastPushedSHA), value(stored.PushGeneration), f.submitted)
+		}
+		if _, err := gitpkg.Run(f.ctx, f.gate, "rev-parse", "--verify", "-q", rewrittenAnchorRef(f.run.ID, 1)); err == nil {
+			t.Fatal("repeated take-preserved wrote a remote-rewritten anchor")
+		}
+
+		// Plain --recover still rebinds the rewritten remote push binding.
+		f.service.lsRemote = nil
+		rebound := f.service.Recover(f.ctx, false)
+		if !rebound.Recovered || rebound.Changed || rebound.Recovery == nil || rebound.Recovery.Source != "remote_rewritten" || rebound.Pipeline.PushedHead != rewritten {
+			t.Fatalf("plain recover after take-preserved did not rebind rewritten remote = %#v", rebound)
+		}
+	})
+
+	t.Run("refuses after keep-local on previously pushed run with unpublished commits", func(t *testing.T) {
+		t.Parallel()
+		f := newRebasedRecoverFixtureWithPipelineWork(t, types.RunFailed, func(t *testing.T, pipelineDir string) {
+			mustWrite(t, filepath.Join(pipelineDir, "feature.txt"), "feature one\nfeature two guarded\n")
+			mustRun(t, pipelineDir, "commit", "-am", "no-mistakes(review): guard the second line")
+		})
+		mustRun(t, f.gate, "update-ref", f.anchorRef(), f.preserved)
+		mustRun(t, f.local, "push", f.remote, "refs/heads/feature/recover:refs/heads/feature/recover")
+		if err := f.db.UpdateRunPushBinding(f.run.ID, db.PushBinding{
+			HeadSHA: f.submitted, TargetKind: "upstream", TargetFingerprint: TargetFingerprint(f.remote), Ref: "refs/heads/feature/recover",
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		kept := f.service.Recover(f.ctx, true)
+		if !kept.Recovered || kept.Changed {
+			t.Fatalf("keep-local recover = %#v", kept)
+		}
+
+		refused := f.service.RecoverTakePreserved(f.ctx)
+		if refused.Recovered || refused.Changed || refused.Safety != "blocked_recover_take_preserved_not_applicable" {
+			t.Fatalf("take-preserved after keep-local on previously pushed run = %#v", refused)
+		}
+		if got := mustRun(t, f.local, "rev-parse", "HEAD"); got != f.submitted {
+			t.Fatalf("HEAD changed: got %s, want %s", got, f.submitted)
+		}
+	})
+
+	t.Run("refuses pushed run without unpublished commits even when remote is rewritten", func(t *testing.T) {
+		t.Parallel()
+		f, _ := newRemoteRewrittenFixture(t)
+		refused := f.service.RecoverTakePreserved(f.ctx)
+		if refused.Recovered || refused.Changed || refused.Safety != "blocked_recover_take_preserved_not_applicable" {
+			t.Fatalf("take-preserved on pushed run without unpublished commits = %#v", refused)
+		}
+		assertRewrittenBindingUntouched(t, f)
+	})
 }
 
 func TestRecoverTakePreservedRefusesUserOwnedBranch(t *testing.T) {

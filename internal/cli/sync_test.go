@@ -1998,6 +1998,69 @@ func TestHumanSyncTakePreservedTTYConfirmation(t *testing.T) {
 	}
 }
 
+func TestHumanSyncTakePreservedShowsPreservedHeadWhenEarlierPushExists(t *testing.T) {
+	f := newCLIRebasedRecoverFixture(t)
+	cliGit(t, f.local, "push", f.remote, "refs/heads/feature/recover:refs/heads/feature/recover")
+	p, err := paths.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	database, err := db.Open(p.DB())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := database.UpdateRunPushBinding(f.runID, db.PushBinding{
+		HeadSHA: f.submitted, TargetKind: "upstream", TargetFingerprint: branchsync.TargetFingerprint(f.remote), Ref: "refs/heads/feature/recover",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	previous := syncInteractive
+	syncInteractive = func() bool { return true }
+	t.Cleanup(func() { syncInteractive = previous })
+
+	cmd := newRootCmd()
+	buf := new(bytes.Buffer)
+	cmd.SetOut(buf)
+	cmd.SetErr(buf)
+	cmd.SetIn(strings.NewReader("n\n"))
+	cmd.SetArgs([]string{"sync", "--recover", "--take-preserved"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("cancelled interactive take-preserved: %v\n%s", err, buf.String())
+	}
+	out := buf.String()
+	wantPushed := "pipeline: " + f.submitted
+	wantPreserved := fmt.Sprintf("preserved: %s (run %s, failed)", f.preserved, f.runID)
+	prompt := "Move to the exact preserved pipeline head? [y/N]"
+	if !strings.Contains(out, wantPushed) {
+		t.Fatalf("confirmation output missing pushed head %q:\n%s", wantPushed, out)
+	}
+	preservedIdx := strings.Index(out, wantPreserved)
+	promptIdx := strings.Index(out, prompt)
+	if preservedIdx < 0 || promptIdx < 0 || preservedIdx >= promptIdx {
+		t.Fatalf("confirmation output did not show %q before prompt %q:\n%s", wantPreserved, prompt, out)
+	}
+	if got := cliGit(t, f.local, "rev-parse", "HEAD"); got != f.submitted {
+		t.Fatalf("cancelled confirmation changed HEAD: got %s, want %s", got, f.submitted)
+	}
+
+	confirmCmd := newRootCmd()
+	confirmBuf := new(bytes.Buffer)
+	confirmCmd.SetOut(confirmBuf)
+	confirmCmd.SetErr(confirmBuf)
+	confirmCmd.SetIn(strings.NewReader("yes\n"))
+	confirmCmd.SetArgs([]string{"sync", "--recover", "--take-preserved"})
+	if err := confirmCmd.Execute(); err != nil {
+		t.Fatalf("confirmed interactive take-preserved: %v\n%s", err, confirmBuf.String())
+	}
+	if got := cliGit(t, f.local, "rev-parse", "HEAD"); got != f.preserved {
+		t.Fatalf("confirmed HEAD = %s, want preserved %s", got, f.preserved)
+	}
+}
+
 func TestAxiAbortPresentsRecoveryChoicesForPinnedDivergence(t *testing.T) {
 	f := newCLIRebasedRecoverFixtureWithHome(t, makeSocketSafeTempDir(t))
 	p, err := paths.New()
