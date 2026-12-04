@@ -1812,11 +1812,12 @@ log_level: info
 # --model/--effort for claude and copilot, -m plus -c model_reasoning_effort for
 # codex, --model/--reasoning-effort for grok, --model/--thinking for pi, the
 # session-message body for opencode (its model needs the provider/model form),
-# and acpx --model for cursor, devin, and acp:<target>. Effort is one of
+# acpx --model for cursor, devin, and acp:<target>, and agy --model for
+# antigravity (model only). Effort is one of
 # minimal, low, medium, high, xhigh, max; a harness rejects any level it does not
-# implement. rovodev and antigravity expose no mechanism no-mistakes can set, so
-# agent_config is refused for them; agent_args_override remains an escape hatch
-# only if your installed CLI build accepts a suitable flag.
+# implement. rovodev exposes no mechanism no-mistakes can set, and antigravity
+# has none for effort, so agent_config is refused for them; agent_args_override
+# remains an escape hatch only if your installed CLI build accepts a suitable flag.
 # agent_config:
 #   codex:
 #     model: gpt-5.4
