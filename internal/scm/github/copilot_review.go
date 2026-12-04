@@ -17,13 +17,12 @@ import (
 // as the copilot-pull-request-reviewer bot and publishes no check run, so its
 // required-review gate reads the review itself: the latest verified review of
 // the PR's current head, its summary body (which can hold issues that have no
-// inline comment), and the bot's review threads. It is read-only: it never
-// requests a review, replies, or resolves a thread.
+// inline comment), and the bot's review threads.
 
 // copilotReviewsQuery reads the held pull request's live head, its open review
 // requests, and one page of its reviews. Every page repeats the head so a push
 // during pagination is detected.
-const copilotReviewsQuery = `query($owner:String!,$name:String!,$number:Int!,$cursor:String){repository(owner:$owner,name:$name){pullRequest(number:$number){number headRefOid reviewRequests(first:100){nodes{requestedReviewer{__typename ... on Bot{databaseId login}}} pageInfo{hasNextPage}} reviews(first:100,after:$cursor){nodes{id fullDatabaseId author{__typename login ... on Bot{databaseId}} commit{oid} submittedAt updatedAt state body url} pageInfo{hasNextPage endCursor}}}}}`
+const copilotReviewsQuery = `query($owner:String!,$name:String!,$number:Int!,$cursor:String){repository(owner:$owner,name:$name){pullRequest(number:$number){id number headRefOid state isDraft reviewRequests(first:100){nodes{requestedReviewer{__typename ... on Bot{databaseId login}}} pageInfo{hasNextPage}} reviews(first:100,after:$cursor){nodes{id fullDatabaseId author{__typename login ... on Bot{databaseId}} commit{oid} submittedAt updatedAt state body url} pageInfo{hasNextPage endCursor}}}}}`
 
 // maxCopilotReviewPages bounds one observation's review pagination. A pull
 // request with more reviews than this cannot be read completely, and an
@@ -61,6 +60,7 @@ type copilotReviewNode struct {
 type copilotReviewSnapshot struct {
 	requested bool
 	reviews   []copilotReviewNode
+	readyPRID string
 }
 
 type copilotObservation struct {
@@ -69,6 +69,7 @@ type copilotObservation struct {
 	Review      *copilotReviewNode
 	ReviewState string
 	Findings    []scm.ReviewComment
+	RequestPRID string
 }
 
 // copilotReviewIdentity is what must stay the same between the two reads of
@@ -118,6 +119,9 @@ func (h *Host) getCopilotReview(ctx context.Context, pr *scm.PR) (copilotObserva
 	if again.identity() != selectionIdentity(result) {
 		return result, errors.New("Copilot review changed during discovery")
 	}
+	if result.State == reviewCompletionMissing && result.RequestPRID != second.readyPRID {
+		result.RequestPRID = ""
+	}
 	return result, nil
 }
 
@@ -164,6 +168,7 @@ func selectCopilotReview(snapshot copilotReviewSnapshot, head string) (copilotOb
 		return result, nil
 	}
 	if latest == nil {
+		result.RequestPRID = snapshot.readyPRID
 		return result, nil
 	}
 	if ambiguous {
@@ -312,8 +317,11 @@ func (h *Host) readCopilotReviews(ctx context.Context, owner, name string, numbe
 			Data struct {
 				Repository *struct {
 					PullRequest *struct {
+						ID             string `json:"id"`
 						Number         int    `json:"number"`
 						HeadRefOid     string `json:"headRefOid"`
+						State          string `json:"state"`
+						IsDraft        *bool  `json:"isDraft"`
 						ReviewRequests *struct {
 							Nodes []struct {
 								RequestedReviewer *struct {
@@ -354,6 +362,15 @@ func (h *Host) readCopilotReviews(ctx context.Context, owner, name string, numbe
 		}
 		if pull.HeadRefOid != head {
 			return snapshot, fmt.Errorf("%w during Copilot review discovery", scm.ErrHeadChanged)
+		}
+		readyPRID := ""
+		if pull.State == "OPEN" && pull.IsDraft != nil && !*pull.IsDraft {
+			readyPRID = pull.ID
+		}
+		if page == 0 {
+			snapshot.readyPRID = readyPRID
+		} else if snapshot.readyPRID != readyPRID {
+			snapshot.readyPRID = ""
 		}
 		requests := pull.ReviewRequests
 		if requests == nil || requests.Nodes == nil || requests.PageInfo == nil {
@@ -448,7 +465,8 @@ func (h *Host) copilotReviewChecks(ctx context.Context, pr *scm.PR, checks []scm
 	}
 	check := scm.Check{
 		Name: "External review: copilot", ProviderID: "external-review:copilot", ExternalReview: "copilot",
-		HeadSHA: observation.HeadSHA, AppHost: h.host, ExecutionID: observation.HeadSHA + ":" + selectionIdentity(observation),
+		CopilotRequestPRID: observation.RequestPRID,
+		HeadSHA:            observation.HeadSHA, AppHost: h.host, ExecutionID: observation.HeadSHA + ":" + selectionIdentity(observation),
 		Bucket: scm.CheckBucketFail, State: strings.ToUpper(string(observation.State)),
 	}
 	if review := observation.Review; review != nil {

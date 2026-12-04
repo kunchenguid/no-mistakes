@@ -191,9 +191,8 @@ func (s *CIStep) ReconcileApprovalGate(sctx *pipeline.StepContext) (bool, error)
 }
 
 // VerifyApprovalOverride reads live checks without fixing or rerunning them.
-// Required reviews must be proven complete at the run's current head before
-// approval can use the ordinary CI override path. Any earlier return leaves
-// that proof absent, so the deferred guard refuses completion.
+// Required reviews must be proven complete at the run's current head unless
+// the parked gate explicitly offers a Copilot waiver for that head.
 func (s *CIStep) VerifyApprovalOverride(sctx *pipeline.StepContext) (reason string, verifyErr error) {
 	requiredComplete := !requiresExternalReview(sctx)
 	defer func() {
@@ -257,12 +256,22 @@ func (s *CIStep) VerifyApprovalOverride(sctx *pipeline.StepContext) (reason stri
 		}
 		return fmt.Sprintf("could not verify live CI state: %v", err), nil
 	}
+	waiver, err := copilotApprovalWaiver(sctx, checks)
+	if err != nil {
+		return "", fmt.Errorf("read parked Copilot request decision: %w", err)
+	}
 	for _, check := range checks {
+		if waiver != "" && check.ExternalReview == "copilot" {
+			continue
+		}
 		if check.ExternalReview != "" && check.Bucket != scm.CheckBucketPass {
 			return fmt.Sprintf("%s is %s at the current PR head", check.Name, check.State), nil
 		}
 	}
 	requiredComplete = true
+	if waiver != "" {
+		return waiver, nil
+	}
 	if allChecksPassed(checks) {
 		// A green head can still carry a green review bot's unresolved
 		// comments under ci.review_bot_comments: always; approving over
@@ -464,13 +473,20 @@ func (s *CIStep) Execute(sctx *pipeline.StepContext) (outcome *pipeline.StepOutc
 	if strings.TrimSpace(pr.BaseBranch) != "" {
 		baseBranch = strings.TrimSpace(pr.BaseBranch)
 	}
+	allowExtraCopilotRequest := false
 	if repairRequested {
+		allowExtraCopilotRequest = selectedCopilotRequest(sctx)
 		repairOutcome, err := s.repairFromFindings(sctx, host, pr)
 		if err != nil {
 			return nil, err
 		}
 		if repairOutcome != nil {
 			return repairOutcome, nil
+		}
+		if allowExtraCopilotRequest && sctx.MarkRunning != nil {
+			if err := sctx.MarkRunning(); err != nil {
+				return nil, err
+			}
 		}
 		// A repair that recorded nothing (the fixer failed) must not fall
 		// through to monitoring the old published head while a carried review
@@ -781,7 +797,7 @@ func (s *CIStep) Execute(sctx *pipeline.StepContext) (outcome *pipeline.StepOutc
 			// rerun policy, even though it is not a verdict on the code. A
 			// check held for maintainer approval will not finish on its own,
 			// so it does not defer the other checks' issues.
-			checksPending := hasExecutingPendingChecks(checks)
+			checksPending := hasExecutingPendingChecks(checks, sctx.Config.CI.CopilotReviewRequests > 0)
 			// readinessPending is deliberately broader: any state that is not a
 			// conclusive pass, failure, or skip must keep the PR non-ready. This
 			// includes cancelled, held, and unknown provider states.
@@ -968,6 +984,10 @@ func (s *CIStep) Execute(sctx *pipeline.StepContext) (outcome *pipeline.StepOutc
 					// never waived.
 					if err := logStatus(ciWaitingMessage(checks)); err != nil {
 						return nil, err
+					}
+					requestOutcome, err := maybeRequestCopilotReview(sctx, host, pr, checks, allowExtraCopilotRequest)
+					if requestOutcome != nil || err != nil {
+						return requestOutcome, err
 					}
 				case len(checks) == 0 && (sctx.Config == nil || !sctx.Config.NoCI):
 					// Empty forge results are ready ONLY with positive durable

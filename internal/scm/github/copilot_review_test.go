@@ -40,11 +40,76 @@ func copilotReviewsPage(head string, requested bool, next string, reviews ...map
 		requests = append(requests, map[string]any{"requestedReviewer": map[string]any{"__typename": "Bot", "databaseId": scm.CopilotAuthorID, "login": "copilot-pull-request-reviewer"}})
 	}
 	data, _ := json.Marshal(map[string]any{"data": map[string]any{"repository": map[string]any{"pullRequest": map[string]any{
-		"number": 42, "headRefOid": head,
+		"id": "PR_synthetic", "number": 42, "headRefOid": head, "state": "OPEN", "isDraft": false,
 		"reviewRequests": map[string]any{"nodes": requests, "pageInfo": map[string]any{"hasNextPage": false}},
 		"reviews":        map[string]any{"nodes": reviews, "pageInfo": map[string]any{"hasNextPage": next != "", "endCursor": next}},
 	}}}})
 	return string(data)
+}
+
+func TestCopilotRequestRechecksLiveEligibility(t *testing.T) {
+	t.Parallel()
+	const oldHead = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	missing := copilotReviewsPayload(reviewHead, false)
+	for _, tc := range []struct {
+		name, response, prID string
+		wantErr              error
+		wantRequest          bool
+	}{
+		{name: "ready and missing", response: missing, prID: "PR_synthetic", wantRequest: true},
+		{name: "converted to draft", response: strings.Replace(missing, `"isDraft":false`, `"isDraft":true`, 1), prID: "PR_synthetic"},
+		{name: "new pending review request", response: copilotReviewsPayload(reviewHead, true), prID: "PR_synthetic"},
+		{name: "new submitted review", prID: "PR_synthetic", response: copilotReviewsPayload(reviewHead, false,
+			copilotReview("101", "COMMENTED", reviewHead, "2026-11-19T02:00:00Z", copilotCleanBody))},
+		{name: "moved head", response: copilotReviewsPayload(oldHead, false), prID: "PR_synthetic", wantErr: scm.ErrHeadChanged},
+		{name: "different PR identity", response: missing, prID: "PR_other"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := copilotHost(tc.response, "")
+			pr := &scm.PR{URL: "https://github.com/test/repo/pull/42", Number: "42", HeadSHA: reviewHead}
+			request, err := h.PrepareCopilotReviewRequest(context.Background(), pr, tc.prID)
+			if !errors.Is(err, tc.wantErr) || (request != nil) != tc.wantRequest {
+				t.Fatalf("prepared request=%v err=%v", request != nil, err)
+			}
+		})
+	}
+}
+
+func TestCopilotRequestHeadMovesDuringDispatch(t *testing.T) {
+	t.Parallel()
+	const post = "gh api --hostname github.com --method POST repos/test/repo/pulls/42/copilot-code-review -H X-GitHub-Api-Version: 2026-03-10"
+	newHead := strings.Repeat("b", 40)
+	liveHead := reviewHead
+	requests := 0
+	h := New(func(ctx context.Context, name string, args ...string) *exec.Cmd {
+		command := name + " " + strings.Join(args, " ")
+		if command == post {
+			// A push lands as GitHub processes the PR-scoped request.
+			liveHead = newHead
+			requests++
+		}
+		return githubTestCmdFactory(map[string]githubTestResponse{
+			copilotReviewsCommand: {stdout: copilotReviewsPayload(liveHead, false)},
+			post:                  {stdout: `{"node_id":"RRR_test","state":"PENDING"}`},
+		})(ctx, name, args...)
+	}, nil, "github.com", "test/repo")
+	pr := &scm.PR{URL: "https://github.com/test/repo/pull/42", Number: "42", HeadSHA: reviewHead}
+	request, err := h.PrepareCopilotReviewRequest(context.Background(), pr, "PR_synthetic")
+	if request == nil || err != nil {
+		t.Fatalf("prepare request: %v", err)
+	}
+	if err := request(); err != nil {
+		t.Fatal(err)
+	}
+	if requests != 1 {
+		t.Fatalf("forge received %d requests, want 1", requests)
+	}
+	// GitHub accepts the POST by PR number. The next eligibility read
+	// must reject the old run's head once it can observe the push.
+	if again, err := h.PrepareCopilotReviewRequest(context.Background(), pr, "PR_synthetic"); again != nil || !errors.Is(err, scm.ErrHeadChanged) {
+		t.Fatalf("prepared another request=%v after head moved: %v", again != nil, err)
+	}
 }
 
 type copilotThread struct {

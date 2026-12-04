@@ -1,6 +1,46 @@
 package config
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
+
+func TestCopilotReviewRequestsConfiguration(t *testing.T) {
+	loadRepo := func(value string) *RepoConfig {
+		t.Helper()
+		repo, err := LoadRepoFromBytes([]byte("ci:\n  copilot_review_requests: " + value + "\n"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return repo
+	}
+	if got := Merge(DefaultGlobalConfig(), &RepoConfig{}).CI.CopilotReviewRequests; got != 1 {
+		t.Fatalf("default budget = %d, want 1", got)
+	}
+	global, err := LoadGlobalFromBytes([]byte("ci:\n  copilot_review_requests: 2\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pushed, trusted := loadRepo("3"), loadRepo("0")
+	for _, allow := range []bool{false, true} {
+		if got := Merge(global, EffectiveRepoConfig(pushed, trusted, allow)).CI.CopilotReviewRequests; got != 0 {
+			t.Fatalf("trusted explicit zero with allow_repo_commands=%v: budget = %d", allow, got)
+		}
+		if got := Merge(global, EffectiveRepoConfig(pushed, &RepoConfig{}, allow)).CI.CopilotReviewRequests; got != 2 {
+			t.Fatalf("global fallback with allow_repo_commands=%v: budget = %d", allow, got)
+		}
+	}
+	for _, value := range []string{"-1", "1.5", "\"1\"", "true"} {
+		raw := []byte("ci:\n  copilot_review_requests: " + value + "\n")
+		_, globalErr := LoadGlobalFromBytes(raw)
+		_, repoErr := LoadRepoFromBytes(raw)
+		for _, err := range []error{globalErr, repoErr} {
+			if err == nil || !strings.Contains(err.Error(), "ci.copilot_review_requests must be a non-negative integer") {
+				t.Fatalf("invalid %s: err=%v", value, err)
+			}
+		}
+	}
+}
 
 func TestRequiredReviewsConfiguration(t *testing.T) {
 	t.Parallel()
