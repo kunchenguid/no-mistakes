@@ -13,21 +13,31 @@ import (
 
 // ValidatePRTemplatePath accepts a literal repository-relative Git path, not a
 // filesystem path, glob, ref expression or URL. Empty leaves template mode off.
-// Keep this platform-independent: a Windows spelling is unsafe on POSIX too.
 func ValidatePRTemplatePath(name string) error {
+	return ValidateTrustedFilePath("pr.template", name)
+}
+
+// ValidateTrustedFilePath accepts a literal repository-relative Git path that
+// the daemon reads as a tree entry of the pinned trusted default-branch commit
+// (pr.template, test.instructions_file, test.path_instructions[].
+// instructions_file). It is not a filesystem path, glob, ref expression or URL.
+// Empty is valid and means the setting is off. setting names the key in the
+// error. Keep this platform-independent: a Windows spelling is unsafe on POSIX
+// too.
+func ValidateTrustedFilePath(setting, name string) error {
 	if name == "" {
 		return nil
 	}
 	if len(name) > 1024 || strings.TrimSpace(name) != name || strings.HasPrefix(name, "/") || strings.HasPrefix(name, "-") || strings.ContainsAny(name, "\\:") || path.Clean(name) != name {
-		return fmt.Errorf("pr.template must be a literal repository-relative path")
+		return fmt.Errorf("%s must be a literal repository-relative path", setting)
 	}
 	for _, part := range strings.Split(name, "/") {
 		if part == "." || part == ".." || part == ".git" || part == "" {
-			return fmt.Errorf("pr.template must not traverse directories or name .git")
+			return fmt.Errorf("%s must not traverse directories or name .git", setting)
 		}
 	}
 	if strings.IndexFunc(name, unicode.IsControl) >= 0 {
-		return fmt.Errorf("pr.template must not contain control characters")
+		return fmt.Errorf("%s must not contain control characters", setting)
 	}
 	return nil
 }
@@ -195,4 +205,33 @@ func (p PR) RenderTitle(branch, title string) (string, error) {
 		return "", err
 	}
 	return result, nil
+}
+
+// DefaultPRTitleCheckAttempts is how many redrafts a drafted PR title gets
+// when pr.title_check rejects it and pr.title_check_attempts is unset.
+const DefaultPRTitleCheckAttempts = 2
+
+// MaxPRTitleCheckAttempts bounds pr.title_check_attempts: each attempt is
+// another agent turn and another run of the check command.
+const MaxPRTitleCheckAttempts = 5
+
+const maxPRTitleCheckBytes = 4096
+
+func validatePRTitleCheck(command string, attempts *int) error {
+	if len(command) > maxPRTitleCheckBytes {
+		return fmt.Errorf("pr.title_check must not exceed %d bytes", maxPRTitleCheckBytes)
+	}
+	if command != "" && strings.TrimSpace(command) == "" {
+		return fmt.Errorf("pr.title_check must not be whitespace-only")
+	}
+	if attempts == nil {
+		return nil
+	}
+	if *attempts < 0 || *attempts > MaxPRTitleCheckAttempts {
+		return fmt.Errorf("pr.title_check_attempts must be between 0 and %d", MaxPRTitleCheckAttempts)
+	}
+	if command == "" {
+		return fmt.Errorf("pr.title_check_attempts requires pr.title_check")
+	}
+	return nil
 }
