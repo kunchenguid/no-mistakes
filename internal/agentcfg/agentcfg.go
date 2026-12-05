@@ -295,11 +295,17 @@ var harnesses = map[types.AgentName]harness{
 		effort: knob{mechanism: MechanismRequest},
 	},
 	// rovodev is driven through `acli rovodev serve` plus a REST session API
-	// that takes no model parameter, and antigravity's agy CLI parses flags
-	// strictly. Neither has a mechanism no-mistakes can set, so both knobs are
-	// refused here rather than emitted and silently ignored.
-	types.AgentRovoDev:     {model: unsupported(), effort: unsupported()},
-	types.AgentAntigravity: {model: unsupported(), effort: unsupported()},
+	// that takes no model parameter, so it has no mechanism no-mistakes can
+	// set; both knobs are refused rather than emitted and silently ignored.
+	types.AgentRovoDev: {model: unsupported(), effort: unsupported()},
+	// agy takes `--model` (listed in `agy --help`; honoured in headless -p
+	// runs since agy 1.1.10, and an unresolvable id hard-fails since 1.1.2).
+	// Its `--effort` is not mapped: model ids already carry an effort suffix
+	// and the combination is untested.
+	types.AgentAntigravity: {
+		model:  knob{mechanism: MechanismArgs, args: flagArgs("--model"), pinned: flagPinned("--model")},
+		effort: unsupported(),
+	},
 }
 
 // acpHarness covers every ACP-driven name: the first-class aliases (cursor, devin) and
