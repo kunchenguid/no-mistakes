@@ -858,7 +858,11 @@ cancels it before starting over. Treat rerun as a between-runs action after a
 failed or cancelled outcome; use `axi run` for separate local fixes, and do not
 use rerun to bypass a gate. When the run failed only because an agent invocation
 failed, [`no-mistakes axi retry`](#no-mistakes-axi-retry) continues it from the
-failed step instead of repeating every completed step.
+failed step instead of repeating every completed step. With the opt-in global
+[`rerun_resume`](/no-mistakes/reference/global-config/#rerun_resume), rerun itself
+continues a run that failed or was superseded in Review, Test, Document or Lint
+from that step, for any cause, whenever the same-SHA fence holds, and validates
+from step 1 otherwise.
 
 | Flag | Type | Default | Description |
 | ---- | ---- | ------- | ----------- |

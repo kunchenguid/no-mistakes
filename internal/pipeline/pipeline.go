@@ -39,6 +39,7 @@ type StepContext struct {
 	Config           *config.Config
 	ForgeContext     *forgecontext.Context
 	DB               *db.DB
+	ValidationStamp  *db.ValidationStamp
 	Log              func(string) // discrete log line (newline-terminated, user-visible + file)
 	LogChunk         func(string) // raw streaming chunk (user-visible + file)
 	LogFile          func(string) // file-only log callback (not shown to user)

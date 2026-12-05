@@ -10,9 +10,42 @@ import (
 	"github.com/kunchenguid/no-mistakes/internal/agent"
 	"github.com/kunchenguid/no-mistakes/internal/config"
 	"github.com/kunchenguid/no-mistakes/internal/db"
+	"github.com/kunchenguid/no-mistakes/internal/integration"
 	"github.com/kunchenguid/no-mistakes/internal/pipeline"
 	"github.com/kunchenguid/no-mistakes/internal/scm"
 )
+
+func TestResumeStampDoesNotEnforceAnImmutableLiveBase(t *testing.T) {
+	for _, selected := range []bool{false, true} {
+		name := "origin"
+		if selected {
+			name = "integration"
+		}
+		t.Run(name, func(t *testing.T) {
+			dir, base, head := setupGitRepo(t)
+			sctx := newTestContextWithDBRecords(t, nil, dir, base, head, config.Commands{})
+			sctx.Config.RerunResume = true
+			sctx.Config.ReplayGlobalYAML, sctx.Config.ReplayRepoYAML = []byte("global"), []byte("repo")
+			branch := "release"
+			sctx.Run.PRBaseBranch = &branch
+			ensureLocalBranch(t, dir, branch, base)
+			if selected {
+				sctx.Run.Integration = &integration.Destination{Remote: "origin", URL: dir, TransportURL: dir, DefaultBranch: "main", Key: "0123456789abcdef"}
+			}
+			if got, err := resolveBranchBaseSHA(sctx.Ctx, sctx, sctx.Run.BaseSHA, branch); err != nil || got != base {
+				t.Fatalf("initial base = %q, %v; want %s", got, err, base)
+			}
+			first := *sctx.ValidationStamp
+			gitCmd(t, dir, "update-ref", "refs/heads/release", head)
+			if got, err := resolveBranchBaseSHA(sctx.Ctx, sctx, sctx.Run.BaseSHA, branch); err != nil || got != head {
+				t.Fatalf("live turn rejected new base: %q, %v; want %s", got, err, head)
+			}
+			if first.BaseRef != branch || first.BaseSHA != base || sctx.ValidationStamp.BaseRef != branch || sctx.ValidationStamp.BaseSHA != head {
+				t.Fatalf("validation did not capture each turn's actual base: first=%+v latest=%+v", first, sctx.ValidationStamp)
+			}
+		})
+	}
+}
 
 func TestEffectivePRBaseBranch_PerRunOverrideWinsOverRepoConfig(t *testing.T) {
 	t.Parallel()

@@ -91,9 +91,14 @@ func TestOpenCreatesSchema(t *testing.T) {
 			t.Fatalf("step_rounds.%s column missing from fresh schema", column)
 		}
 	}
-	for _, column := range []string{"round_started_at", "last_activity_at", "last_activity", "agent_pid", "ci_fix_attempts"} {
+	for _, column := range []string{"round_started_at", "last_activity_at", "last_activity", "agent_pid", "ci_fix_attempts", "validation_stamp"} {
 		if !hasColumn(t, d, "step_results", column) {
 			t.Fatalf("step_results.%s column missing from fresh schema", column)
+		}
+	}
+	for _, column := range []string{"evidence_digest", "validation_base_branch", "validation_base_tip"} {
+		if hasColumn(t, d, "step_results", column) {
+			t.Fatalf("unused step_results.%s column exists in fresh schema", column)
 		}
 	}
 }
