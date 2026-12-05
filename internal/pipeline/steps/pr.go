@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/kunchenguid/no-mistakes/internal/agent"
@@ -37,6 +38,9 @@ type PRStep struct {
 	titleReplaced bool
 
 	headProofUnavailable string
+	// titleCheckTimeout overrides prTitleCheckTimeout so tests can prove a
+	// hung pr.title_check is a rejection without waiting minutes.
+	titleCheckTimeout time.Duration
 	// gitlabUploader uploads image evidence to a GitLab project. Nil uses the
 	// GitLab host. Tests inject a stub so they never talk to live GitLab.
 	gitlabUploader gitlabEvidenceUploader
@@ -308,6 +312,10 @@ func (s *PRStep) Execute(sctx *pipeline.StepContext) (*pipeline.StepOutcome, err
 					return nil, err
 				}
 			}
+			title, err = s.enforcePRTitleCheck(sctx, title, freshTitle, branch, baseBranch, baseSHA)
+			if err != nil {
+				return nil, err
+			}
 			appendix, err := s.buildPRAppendix(sctx, provider)
 			if err != nil {
 				return nil, err
@@ -335,6 +343,10 @@ func (s *PRStep) Execute(sctx *pipeline.StepContext) (*pipeline.StepOutcome, err
 				if err != nil {
 					return nil, err
 				}
+			}
+			content.Title, err = s.enforcePRTitleCheck(sctx, content.Title, freshTitle || keepAppliedTitle, branch, baseBranch, baseSHA)
+			if err != nil {
+				return nil, err
 			}
 			if err := verifyClosingIssuesInBody(content.Body, sctx); err != nil {
 				return nil, err
@@ -393,6 +405,10 @@ func (s *PRStep) Execute(sctx *pipeline.StepContext) (*pipeline.StepOutcome, err
 			content, err = applySuppliedPRTitle(sctx, content)
 		}
 	}
+	if err != nil {
+		return nil, err
+	}
+	content.Title, err = s.enforcePRTitleCheck(sctx, content.Title, suppliedPRTitle(sctx) != "", branch, baseBranch, baseSHA)
 	if err != nil {
 		return nil, err
 	}
