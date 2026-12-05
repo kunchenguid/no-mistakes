@@ -620,6 +620,13 @@ type PRRaw struct {
 	// TitleFormat controls PR title rendering when set. It is a non-executing
 	// repository convention and is therefore read from the pushed branch.
 	TitleFormat *string `yaml:"title_format"`
+	// TitleCheck is a shell command the PR step runs with the final title on
+	// stdin before publishing it, and TitleCheckAttempts bounds the redrafts a
+	// failing drafted title gets. Both are trusted-only even when
+	// allow_repo_commands is enabled: the command executes, and the branch it
+	// checks must not be able to change or disable it.
+	TitleCheck         string `yaml:"title_check"`
+	TitleCheckAttempts *int   `yaml:"title_check_attempts"`
 }
 
 // PathInstruction is one glob-scoped block of review guidance. Path follows the
@@ -1171,6 +1178,12 @@ type PR struct {
 	// from a matching repository_overrides entry.
 	UpdateText  string
 	TitleFormat string
+	// TitleCheck is the trusted command that must accept the final PR title
+	// before publication. Empty leaves the check off.
+	TitleCheck string
+	// TitleCheckAttempts is how many times a drafted title that fails
+	// TitleCheck is redrafted before the PR step fails.
+	TitleCheckAttempts int
 }
 
 // Document is the resolved document-step config. Instructions come from the
@@ -3419,6 +3432,9 @@ func validatePRRaw(pr PRRaw) error {
 	if err := validatePRIntent(pr.Intent); err != nil {
 		return err
 	}
+	if err := validatePRTitleCheck(pr.TitleCheck, pr.TitleCheckAttempts); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -3710,6 +3726,12 @@ func EffectiveRepoConfig(pushed, trusted *RepoConfig, allowRepoCommands bool) *R
 		effective.PR.PublishIntent = trusted.PR.PublishIntent
 		effective.PR.Appendix = trusted.PR.Appendix
 		effective.PR.Intent = trusted.PR.Intent
+		// pr.title_check executes, and pr.title_check_attempts spends agent
+		// turns on redrafts; the branch whose title is checked must not be
+		// able to change, disable, or widen either, so both stay trusted-only
+		// regardless of the commands opt-in.
+		effective.PR.TitleCheck = trusted.PR.TitleCheck
+		effective.PR.TitleCheckAttempts = trusted.PR.TitleCheckAttempts
 		effective.Intent.Check = trusted.Intent.Check
 	} else {
 		effective.Document = DocumentRaw{}
@@ -3736,6 +3758,8 @@ func EffectiveRepoConfig(pushed, trusted *RepoConfig, allowRepoCommands bool) *R
 		effective.PR.PublishIntent = nil
 		effective.PR.Appendix = ""
 		effective.PR.Intent = PRIntentRaw{}
+		effective.PR.TitleCheck = ""
+		effective.PR.TitleCheckAttempts = nil
 		effective.Intent.Check = IntentCheckRaw{}
 	}
 	if allowRepoCommands {
@@ -4423,6 +4447,11 @@ func merge(global *GlobalConfig, repo *RepoConfig, override *RepositoryOverride)
 	}
 	if repo.PR.TitleFormat != nil {
 		pr.TitleFormat = *repo.PR.TitleFormat
+	}
+	pr.TitleCheck = strings.TrimSpace(repo.PR.TitleCheck)
+	pr.TitleCheckAttempts = DefaultPRTitleCheckAttempts
+	if repo.PR.TitleCheckAttempts != nil {
+		pr.TitleCheckAttempts = *repo.PR.TitleCheckAttempts
 	}
 
 	cfg := &Config{

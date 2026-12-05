@@ -26,7 +26,7 @@ After refusal, run `no-mistakes axi sync --recover` from the registered working 
 :::caution[Security: gate-control fields are read from the default branch]
 `commands.*` and `gates[].command` execute arbitrary shell on the daemon host via `sh -c` / `cmd.exe /c`, and `agent` selects which process launches there (including ordered fallback lists, ACP aliases such as `cursor` and `devin`, and `acp:` targets) with the maintainer's credentials.
 To prevent a supply-chain attack where a contributor lands a hostile value on a gated branch, the daemon always reads **`commands` and `agent` from your default branch**, never from the pushed SHA, and reads them at the exact commit a fresh fetch resolved. The trusted default branch belongs to the run's [integration remote](/no-mistakes/reference/cli/#other-run-options), which defaults to `origin`. A stale cached ref cannot serve a value the live default branch removed.
-The daemon also reads `document.instructions`, `review.conversation`, `review.path_instructions`, `review.agent_timeout`, `review.max_fix_rounds`, `review.prepare`, `gates`, `auto_fix.gates`, `protected_paths`, `disable_project_settings`, `no_ci`, `ci.rerun_transient`, `ci.revalidate_repairs`, `ci.required_reviews`, `ci.review_bot_comments`, `ci.rebase_behind`, `ci.carry_review_on_replay`, `ci.release_after_checks_pass`, `ci.instructions`, `ci.remote_only_verification`, `rebase.strategy`, `rebase.signoff`, `test.prepare`, `test.base_attribution`, `test.instructions`, `test.instructions_file`, `test.path_instructions`, `test.allow_approve_over_failure`, `test.evidence.branch`, `intent.check`, `pr.template`, `pr.publish_intent`, `pr.intent`, and `pr.appendix` only from that trusted copy.
+The daemon also reads `document.instructions`, `review.conversation`, `review.path_instructions`, `review.agent_timeout`, `review.max_fix_rounds`, `review.prepare`, `gates`, `auto_fix.gates`, `protected_paths`, `disable_project_settings`, `no_ci`, `ci.rerun_transient`, `ci.revalidate_repairs`, `ci.required_reviews`, `ci.review_bot_comments`, `ci.rebase_behind`, `ci.carry_review_on_replay`, `ci.release_after_checks_pass`, `ci.instructions`, `ci.remote_only_verification`, `rebase.strategy`, `rebase.signoff`, `test.prepare`, `test.base_attribution`, `test.instructions`, `test.instructions_file`, `test.path_instructions`, `test.allow_approve_over_failure`, `test.evidence.branch`, `intent.check`, `pr.template`, `pr.publish_intent`, `pr.intent`, `pr.appendix`, `pr.title_check`, and `pr.title_check_attempts` only from that trusted copy.
 `pr.base_branch` is trusted-default-branch-only as well, but unlike those fields it follows the same `allow_repo_commands: true` opt-in exception as `commands`/`agent` (see [`pr.base_branch`](#prbase_branch) below).
 If the default branch cannot be fetched and resolved to a readable commit, or its present `.no-mistakes.yaml` cannot be read and parsed, the run aborts before launching an agent. The pre-admission `intent.check` fetch is the exception: if that fetch fails, intent checks are unavailable/off for that launch, a warning is logged, and the same failed result is reused by trusted-config loading without retrying.
 A readable default-branch tree with no `.no-mistakes.yaml` is valid and uses defaults.
@@ -94,6 +94,8 @@ pr:
   #   sections: [why, scope, out_of_scope]
   # appendix: collapsed # full | collapsed | minimal
   # title_format: "{{.Branch}}: {{.Title}}"
+  # title_check: "npx --no -- commitlint" # trusted; title on stdin
+  # title_check_attempts: 2
 
 auto_fix:
   rebase: 3
@@ -417,6 +419,52 @@ Because the format redrafts the bare title on every managed update, a later run 
 
 When this setting is omitted, no-mistakes keeps its default conventional commit title behavior, including release type guidance and title tightening.
 For a machine-local title convention that does not require repository configuration, see global [`repository_overrides`](/no-mistakes/reference/global-config/#repository_overrides).
+
+### pr.title_check
+
+Run a repository command that must accept the PR title before the PR step publishes it.
+
+| | |
+| --- | --- |
+| Type | `string` shell command |
+| Default | Unset, which runs no check |
+| Trust | Trusted default branch only, regardless of [`allow_repo_commands`](#allow_repo_commands) |
+
+Use it when the repository already lints titles elsewhere, for example a commitlint `header-max-length` rule that a required CI check applies to the PR title:
+
+```yaml
+pr:
+  title_check: "npx --no -- commitlint"
+  title_check_attempts: 2
+```
+
+The PR step runs the command after the title is drafted and formatted (conventional tightening or [`pr.title_format`](#prtitle_format)), with the exact title it is about to publish on stdin, through `sh -c` (`cmd.exe /c` on Windows) in the run worktree, with the run's command environment and a two-minute timeout.
+Exit status 0 publishes the title.
+Any other outcome is a rejection: a non-zero exit, a command that cannot be found or started, and a timeout.
+
+A rejected title that the agent drafted is redrafted, title only, with the command's output as feedback, and checked again, up to [`pr.title_check_attempts`](#prtitle_check_attempts) times.
+The body is not redrafted.
+If the title still fails after the last attempt, the PR step fails before creating or updating the pull request and shows the command's output.
+A title supplied with [`axi run --pr-title`](/no-mistakes/reference/cli/#supplied-pr-title-and-description) is checked too, after `pr.title_format` is applied, but is never rewritten: if it fails, the PR step fails and says so.
+The check runs whenever the step writes a title, on creation and when it updates the title of an existing pull request; an update that keeps the live title runs no check.
+It reads and changes only the PR title, never commits or branch history.
+
+`pr.title_check` executes on the daemon host, and it decides whether a title may be published, so it is read only from the trusted default-branch copy, like `commands`: the branch under validation can neither change nor disable it, even with `allow_repo_commands: true`.
+The command is limited to 4,096 bytes and must not be whitespace-only.
+
+### pr.title_check_attempts
+
+How many times a drafted title that [`pr.title_check`](#prtitle_check) rejects is redrafted before the PR step fails.
+
+| | |
+| --- | --- |
+| Type | `integer`, 0 to 5 |
+| Default | `2` |
+| Trust | Trusted default branch only, like `pr.title_check` |
+
+`0` checks the drafted title once and fails the step on a rejection without redrafting.
+Each attempt is one more agent turn and one more run of the check.
+Setting it without `pr.title_check` fails config parsing.
 
 ### commands.prepare
 

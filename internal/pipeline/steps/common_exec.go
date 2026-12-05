@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -356,6 +357,16 @@ func runShellCommandWithProcessEnv(ctx context.Context, dir string, env []string
 }
 
 func runShellCommandWithPriority(ctx context.Context, dir string, env []string, cmdStr string, nice int) (string, int, error) {
+	return runShellCommandWithInput(ctx, dir, env, cmdStr, nice, nil)
+}
+
+// runStepShellCommandWithInput is runStepShellCommand with stdin fed from
+// input, for commands that read the value they check from stdin.
+func runStepShellCommandWithInput(sctx *pipeline.StepContext, ctx context.Context, cmdStr, input string) (string, int, error) {
+	return runShellCommandWithInput(ctx, sctx.WorkDir, configuredCommandEnvironment(sctx), cmdStr, 0, strings.NewReader(input))
+}
+
+func runShellCommandWithInput(ctx context.Context, dir string, env []string, cmdStr string, nice int, stdin io.Reader) (string, int, error) {
 	var cmd *exec.Cmd
 	if runtime.GOOS == "windows" {
 		cmd = exec.CommandContext(ctx, "cmd.exe", "/c", cmdStr)
@@ -376,6 +387,9 @@ func runShellCommandWithPriority(ctx context.Context, dir string, env []string, 
 	cmd.Dir = dir
 	if env != nil {
 		cmd.Env = env
+	}
+	if stdin != nil {
+		cmd.Stdin = stdin
 	}
 	out, err := shellenv.CombinedOutputShellCommand(cmd)
 	if err != nil {
