@@ -88,7 +88,7 @@ The integration branch used below is the effective PR base described in the scop
 - Without fork routing, the pushed-branch target is the branch fetched from the run's integration remote
 - With GitHub fork routing, the pushed-branch target is the fork branch fetched into `refs/remotes/no-mistakes-push/<branch>`
 - If the branch is not the PR base branch, integrates the pushed-branch target first, then the fetched PR base branch
-- If the push rewrote branch history, skips the pushed-branch rebase target so prior remote autofix commits do not get reintroduced
+- If the push rewrote branch history, skips the pushed-branch integration target so prior remote autofix commits do not get reintroduced
 - If the push rewrote the PR base branch and the fetched PR base advanced after that rewrite, pauses for manual approval before updating the branch
 - If the local default tip equals the branch `HEAD`, treats those local-only commits as the intended delivery work and continues
 - If the local default tip is a strict ancestor of the branch `HEAD`, pauses with an `ask-user` finding instead of silently bundling potentially unrelated local work into the PR
@@ -96,8 +96,8 @@ The integration branch used below is the effective PR base described in the scop
 - Skips targets that don't exist or are already ancestors
 - If a fast-forward is possible, does a hard-reset instead of a rebase
 - If the diff against the PR base branch is empty after rebase, completes rebase and skips all remaining pipeline steps
-- On conflict: records conflicting files, aborts the rebase, and reports findings
-- In merge mode, every step above is unchanged except the integration itself: each target is merged with `git merge --no-ff` rather than rebased onto, so the head the pipeline reviewed stays on the branch as the merge commit's first parent, publication is a fast-forward rather than a force-push, and the merge commit's two parents keep the conflict resolution auditable afterwards. The skip, fast-forward, force-push and bundled-local-commit rules are the same in both strategies
+- On conflict: records conflicting files, aborts the merge or rebase, and reports findings
+- The skip, fast-forward, force-push and bundled-local-commit rules are the same in both [integration strategies](/no-mistakes/reference/repo-config/#rebasestrategy)
 - In merge mode, a repaired conflict must leave the merge behind: after the agent finishes, the step checks that the branch moved and that both the head it started from and the fetched target are in the resulting history, and fails the step if the agent ended the conflict any other way - leaving the merge unconcluded, leaving a rebase in progress, aborting it, or replacing it with a rebase or a reset onto the target - rather than recording an integration that did not happen. A rejected shape is not left checked out: the worktree is reset back to the head that integration started from before the failure is reported, and a restore that does not land exactly there, or that leaves an interrupted rebase underneath it, is reported inside the same error rather than described as recovered
 - In merge mode with [`rebase.signoff`](/no-mistakes/reference/repo-config/#rebasesignoff) enabled, adds the submitting committer's `Signed-off-by` trailer to merge integration commits created cleanly or by conflict repair (replaying any follow-up commits on top while preserving authors and trees), and restores the pre-merge head if signing fails
 - Bounds the conflict-repair agent with [`agent_timeout`](/no-mistakes/reference/global-config/#agent_timeout): a silent turn is cancelled at that stall budget, a still-working one continues past that budget only when its still-working cap is set, and cancellation fails the step with a timeout diagnostic rather than leaving the run active indefinitely

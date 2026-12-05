@@ -1256,7 +1256,7 @@ The two differ in what survives the integration, which matters in three places:
 | | `rebase` on unpublished branches | `merge` |
 |---|---|---|
 | The reviewed head after integration | rewritten; no longer exists on the branch | still on the branch, as the first parent |
-| Publication | creates the remote branch | fast-forward; the PR's head is appended to |
+| Publication | creates the remote branch | creates the remote branch or appends to its existing head |
 | Evidence of what a conflict resolution did | none; the result is just commits | the merge commit's two parents and their merge base |
 | Cost | none | one merge commit per integration |
 

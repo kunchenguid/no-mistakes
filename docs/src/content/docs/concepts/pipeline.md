@@ -39,7 +39,7 @@ The pipeline is opinionated so that "passed the gate" has a stable meaning:
 | # | Step | What it does | Default auto-fix limit |
 |---|---|---|---|
 | 1 | **Intent** | Use supplied intent or infer it from recent local agent transcripts | n/a |
-| 2 | **Rebase** | Fetch fresh remote upstream and the configured branch target, then rebase your branch onto them | `3` |
+| 2 | **Rebase** | Integrate fresh upstream and the configured branch target using the [integration strategy](/no-mistakes/reference/repo-config/#rebasestrategy) | `3` |
 | 3 | **Review** | AI code review of your diff | `0` (requires approval) |
 | 4 | **Test** | Targeted local validation of the change and intent (not a full CI suite), plus evidence when intent is available | `3` |
 | 5 | **Document** | Update docs when needed and report unresolved gaps | initial pass |
