@@ -40,9 +40,14 @@ func newAxiRetryCmd() *cobra.Command {
 			"names the branch's latest run; that run failed and nothing is active on\n" +
 			"the branch; for a run that never pushed, its record shows exactly one\n" +
 			"failed step, failed on an agent invocation error, at or before Test; its preserved head\n" +
-			"is still anchored in the local gate; the working tree is clean at exactly\n" +
-			"that head (adopt it first with `no-mistakes axi sync --recover`); and the\n" +
-			"run's model profile and the repository's gates are unchanged, and a carried\n" +
+			"is still anchored in the local gate; the working tree is clean and its HEAD\n" +
+			"must match that preserved head before retry. If it differs, inspect\n" +
+			"`no-mistakes axi status` and its `branch_sync.recovery_choices`. If\n" +
+			"`recover_take_preserved` is offered, explicitly choose `no-mistakes\n" +
+			"axi sync --recover --take-preserved` to adopt the verified preserved\n" +
+			"head. Choose `--keep-local` only if you intend to retain the local\n" +
+			"head; retry will still refuse until HEAD matches the preserved head.\n" +
+			"The run's model profile and the repository's gates are unchanged, and a carried\n" +
 			"Review's repository configuration, recorded global configuration, agent,\n" +
 			"and model are still the ones a new run would use. A failure\n" +
 			"about the change itself - a review finding, a failing test, a refused\n" +

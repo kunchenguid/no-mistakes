@@ -39,3 +39,22 @@ func TestAxiRetryRequiresTheFailedRunsID(t *testing.T) {
 		t.Fatalf("axi retry without --run = %v:\n%s", err, out)
 	}
 }
+
+func TestAxiRetryHelpExplainsExplicitRecoveryChoices(t *testing.T) {
+	long := newAxiRetryCmd().Long
+	for _, want := range []string{
+		"branch_sync.recovery_choices",
+		"`recover_take_preserved` is offered",
+		"`no-mistakes",
+		"axi sync --recover --take-preserved`",
+		"`--keep-local` only if you intend to retain the local",
+		"retry will still refuse until HEAD matches the preserved head",
+	} {
+		if !strings.Contains(long, want) {
+			t.Errorf("axi retry help is missing %q", want)
+		}
+	}
+	if strings.Contains(long, "To retry,\n") {
+		t.Error("axi retry help unconditionally recommends take-preserved")
+	}
+}

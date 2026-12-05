@@ -17,7 +17,7 @@ import (
 var syncInteractive = terminalInteractive
 
 func newSyncCmd() *cobra.Command {
-	var check, yes, recover, keepLocal, adoptPublished bool
+	var check, yes, recover, keepLocal, takePreserved, adoptPublished bool
 	var bindArchiveRef string
 	cmd := &cobra.Command{
 		Use:   "sync",
@@ -32,7 +32,9 @@ func newSyncCmd() *cobra.Command {
 			"--recover returns custody of a branch whose run went terminal with unpublished\n" +
 			"pipeline commits: it anchors an available preserved head, then either\n" +
 			"fast-forwards a clean behind worktree or adopts a diverged preserved head only\n" +
-			"when proven to carry every local change. Unproven divergence refuses. A run\n" +
+			"when proven to carry every local change. For unproven divergence, a clean\n" +
+			"worktree may explicitly choose --recover --take-preserved, which anchors the\n" +
+			"old local head before moving to the exact verified preserved head. A run\n" +
 			"cancelled before the pipeline changed anything releases the branch by itself\n" +
 			"(user_owned) and makes --recover a no-op. --recover --keep-local keeps the\n" +
 			"current local head and never touches the worktree; available preserved commits\n" +
@@ -51,17 +53,20 @@ func newSyncCmd() *cobra.Command {
 			if (check && recover) || (check && adoptPublished) || (recover && adoptPublished) {
 				return &exitError{code: 2, err: fmt.Errorf("choose only one of --check, --recover, and --adopt-published")}
 			}
-			if keepLocal && !recover {
-				return &exitError{code: 2, err: fmt.Errorf("--keep-local requires --recover")}
+			if keepLocal && takePreserved {
+				return &exitError{code: 2, err: fmt.Errorf("--keep-local and --take-preserved are mutually exclusive")}
 			}
-			if bindArchiveRef != "" && (check || yes || recover || keepLocal || adoptPublished) {
+			if (keepLocal || takePreserved) && !recover {
+				return &exitError{code: 2, err: fmt.Errorf("--keep-local and --take-preserved require --recover")}
+			}
+			if bindArchiveRef != "" && (check || yes || recover || keepLocal || takePreserved || adoptPublished) {
 				return &exitError{code: 2, err: fmt.Errorf("--bind-archive-ref cannot be combined with synchronization or recovery flags")}
 			}
 			if bindArchiveRef != "" {
 				return runHumanBindRecoveryArchive(cmd, bindArchiveRef)
 			}
 			if recover {
-				return runHumanRecover(cmd, keepLocal, yes)
+				return runHumanRecover(cmd, keepLocal, takePreserved, yes)
 			}
 			if adoptPublished {
 				return runHumanAdoptPublished(cmd, yes)
@@ -73,13 +78,14 @@ func newSyncCmd() *cobra.Command {
 	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "apply an eligible guarded synchronization without prompting")
 	cmd.Flags().BoolVar(&recover, "recover", false, "return custody of a branch stranded by a terminal run with unpublished pipeline commits (a no-op when cancellation already released the branch), or rebind a terminal run's push binding to a verified rewritten remote head (recover_remote_rewritten)")
 	cmd.Flags().BoolVar(&keepLocal, "keep-local", false, "with --recover: keep the current local head; anchor available preserved commits, discard genuinely missing ones, and make the gate follow the kept head")
+	cmd.Flags().BoolVar(&takePreserved, "take-preserved", false, "with --recover: explicitly adopt the verified preserved pipeline head after anchoring the old local head")
 	cmd.Flags().BoolVar(&adoptPublished, "adopt-published", false, "adopt a clean diverged local head into its stale gate lane only when the configured push target already has that exact head")
 	cmd.Flags().StringVar(&bindArchiveRef, "bind-archive-ref", "", "bind one existing refs/heads/archive/* commit as exact keep-local recovery evidence without changing Git refs")
 	return cmd
 }
 
 func newAxiSyncCmd() *cobra.Command {
-	var check, recover, keepLocal, adoptPublished bool
+	var check, recover, keepLocal, takePreserved, adoptPublished bool
 	var bindArchiveRef string
 	cmd := &cobra.Command{
 		Use:   "sync",
@@ -92,7 +98,10 @@ func newAxiSyncCmd() *cobra.Command {
 			"verified pipeline head with reset semantics.\n" +
 			"--check performs the same fresh read-only plan. Blocked states change nothing.\n" +
 			"--recover performs the guarded custody return offered by\n" +
-			"next_action.code: recover_custody; --keep-local keeps the current local head.\n" +
+			"next_action.code: recover_custody. --keep-local keeps the current local head.\n" +
+			"For eligible clean divergent worktrees, recovery_choices lists both explicit\n" +
+			"options: --keep-local and --take-preserved. The latter anchors the old local\n" +
+			"head before adopting the exact verified preserved head. Neither is automatic.\n" +
 			"It also performs next_action.code: recover_remote_rewritten, which anchors the\n" +
 			"superseded pipeline head and rebinds the push binding to the re-verified live head.\n" +
 			"--bind-archive-ref binds one exact existing refs/heads/archive/* commit to\n" +
@@ -106,18 +115,22 @@ func newAxiSyncCmd() *cobra.Command {
 			if (check && recover) || (check && adoptPublished) || (recover && adoptPublished) {
 				return emitError(cmd, 2, "choose only one of --check, --recover, and --adopt-published")
 			}
-			if keepLocal && !recover {
-				return emitError(cmd, 2, "--keep-local requires --recover")
+			if keepLocal && takePreserved {
+				return emitError(cmd, 2, "--keep-local and --take-preserved are mutually exclusive")
 			}
-			if bindArchiveRef != "" && (check || recover || keepLocal || adoptPublished) {
+			if (keepLocal || takePreserved) && !recover {
+				return emitError(cmd, 2, "--keep-local and --take-preserved require --recover")
+			}
+			if bindArchiveRef != "" && (check || recover || keepLocal || takePreserved || adoptPublished) {
 				return emitError(cmd, 2, "--bind-archive-ref cannot be combined with synchronization or recovery flags")
 			}
-			return runAxiSync(cmd, check, recover, keepLocal, adoptPublished, bindArchiveRef)
+			return runAxiSync(cmd, check, recover, keepLocal, takePreserved, adoptPublished, bindArchiveRef)
 		},
 	}
 	cmd.Flags().BoolVar(&check, "check", false, "freshly verify and return the plan without changing HEAD")
 	cmd.Flags().BoolVar(&recover, "recover", false, "return custody of a branch stranded by a terminal run with unpublished pipeline commits (a no-op when cancellation already released the branch), or rebind a terminal run's push binding to a verified rewritten remote head (recover_remote_rewritten)")
 	cmd.Flags().BoolVar(&keepLocal, "keep-local", false, "with --recover: keep the current local head; anchor available preserved commits, discard genuinely missing ones, and make the gate follow the kept head")
+	cmd.Flags().BoolVar(&takePreserved, "take-preserved", false, "with --recover: explicitly adopt the verified preserved pipeline head after anchoring the old local head")
 	cmd.Flags().BoolVar(&adoptPublished, "adopt-published", false, "adopt a clean diverged local head into its stale gate lane only when the configured push target already has that exact head")
 	cmd.Flags().StringVar(&bindArchiveRef, "bind-archive-ref", "", "bind one existing refs/heads/archive/* commit as exact keep-local recovery evidence without changing Git refs")
 	return cmd
@@ -238,11 +251,13 @@ func runHumanBindRecoveryArchive(cmd *cobra.Command, archiveRef string) error {
 	return &exitError{code: 1}
 }
 
-func runHumanRecover(cmd *cobra.Command, keepLocal, yes bool) error {
+func runHumanRecover(cmd *cobra.Command, keepLocal, takePreserved, yes bool) error {
 	started := time.Now()
 	mode := "recover"
 	if keepLocal {
 		mode = "recover_keep_local"
+	} else if takePreserved {
+		mode = "recover_take_preserved"
 	}
 	var observed branchsync.State
 	result := "error"
@@ -264,6 +279,8 @@ func runHumanRecover(cmd *cobra.Command, keepLocal, yes bool) error {
 			retry := "no-mistakes sync --recover --yes"
 			if keepLocal {
 				retry = "no-mistakes sync --recover --keep-local --yes"
+			} else if takePreserved {
+				retry = "no-mistakes sync --recover --take-preserved --yes"
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "  Non-interactive input cannot confirm this recovery. Re-run with `%s`.\n", retry)
 			result = "refused"
@@ -287,6 +304,11 @@ func runHumanRecover(cmd *cobra.Command, keepLocal, yes bool) error {
 				fmt.Fprintln(cmd.OutOrStdout(), "  genuinely missing ones, and moving the local gate branch to your current head;")
 				fmt.Fprintln(cmd.OutOrStdout(), "  the worktree is never touched.")
 			}
+		} else if takePreserved {
+			fmt.Fprintln(cmd.OutOrStdout(), "  You explicitly selected the verified preserved pipeline head.")
+			fmt.Fprintln(cmd.OutOrStdout(), "  The current clean local branch and worktree will move to that exact head.")
+			fmt.Fprintln(cmd.OutOrStdout(), "  The old local head is anchored first; the operation retains branch identity,")
+			fmt.Fprintln(cmd.OutOrStdout(), "  compare-and-swap, and rollback guards. No remote is updated.")
 		} else {
 			fmt.Fprintln(cmd.OutOrStdout(), "  Recovery may return custody from the terminal run. The possible worktree")
 			fmt.Fprintln(cmd.OutOrStdout(), "  change is a fast-forward of this clean behind branch, or")
@@ -298,6 +320,8 @@ func runHumanRecover(cmd *cobra.Command, keepLocal, yes bool) error {
 		}
 		if keepLocal {
 			fmt.Fprint(cmd.OutOrStdout(), "  Return custody of this branch? [y/N] ")
+		} else if takePreserved {
+			fmt.Fprint(cmd.OutOrStdout(), "  Move to the exact preserved pipeline head? [y/N] ")
 		} else {
 			fmt.Fprint(cmd.OutOrStdout(), "  Proceed with this recovery? [y/N] ")
 		}
@@ -313,7 +337,12 @@ func runHumanRecover(cmd *cobra.Command, keepLocal, yes bool) error {
 		}
 	}
 
-	recovered := service.Recover(cmd.Context(), keepLocal)
+	var recovered branchsync.State
+	if takePreserved {
+		recovered = service.RecoverTakePreserved(cmd.Context())
+	} else {
+		recovered = service.Recover(cmd.Context(), keepLocal)
+	}
 	observed = recovered
 	printHumanSyncState(cmd, recovered)
 	if recovered.Recovered {
@@ -389,7 +418,8 @@ func printHumanSyncState(cmd *cobra.Command, state branchsync.State) {
 	}
 	if state.Pipeline.PushedHead != "" {
 		fmt.Fprintf(w, "  pipeline: %s\n", state.Pipeline.PushedHead)
-	} else if state.Pipeline.CurrentHead != "" && state.Pipeline.CurrentHead != state.Local.Head {
+	}
+	if state.Pipeline.CurrentHead != "" && state.Pipeline.CurrentHead != state.Local.Head && state.Pipeline.CurrentHead != state.Pipeline.PushedHead {
 		fmt.Fprintf(w, "  preserved: %s (run %s, %s)\n", state.Pipeline.CurrentHead, state.Pipeline.RunID, state.Pipeline.Status)
 	}
 	if state.Recovery != nil && state.Recovery.ArchiveRef != "" {
@@ -408,6 +438,9 @@ func humanSyncSummary(state branchsync.State) string {
 	switch state.State {
 	case branchsync.StatePipelineOwned:
 		if state.Safety == "blocked_pipeline_owned_recoverable" {
+			if len(state.RecoveryChoices) > 0 {
+				return "pipeline commits stay at the recovery ref and are not on the branch; explicitly choose `no-mistakes sync --recover --keep-local` to keep the current local head or `no-mistakes sync --recover --take-preserved` to adopt the verified preserved head"
+			}
 			if state.Recovery != nil && state.Recovery.KeepLocal && state.Recovery.Source == "available_head" {
 				return "explicit recovery will preserve the pipeline commits at the recovery ref and keep the current local head with `no-mistakes sync --recover --keep-local`"
 			}
@@ -417,7 +450,7 @@ func humanSyncSummary(state branchsync.State) string {
 			if state.Recovery != nil && state.Recovery.KeepLocal {
 				return "later pipeline work is preserved by a verified archive; recover custody at the exact required head with `no-mistakes sync --recover --keep-local`"
 			}
-			return "run ended without publishing its pipeline commits; recover custody with `no-mistakes sync --recover`. `no-mistakes rerun` resumes validating the selected preserved head, but refuses a known clean caller HEAD mismatch. If heads differ, inspect `no-mistakes axi status` and follow its exact `branch_sync.next_action.command` for custody or synchronization, then submit intended local commits with a fresh `no-mistakes axi run` once custody permits"
+			return "run ended without publishing its pipeline commits; recover custody with `no-mistakes sync --recover`. `no-mistakes rerun` resumes validating the selected preserved head, but refuses a known clean caller HEAD mismatch. If heads differ, inspect `no-mistakes axi status`; when `branch_sync.recovery_choices` is present, explicitly choose whether to keep the local head or take the preserved head, otherwise follow `branch_sync.next_action.command`. Then submit intended local commits with a fresh `no-mistakes axi run` once custody permits"
 		}
 		if state.Safety == "blocked_recover_preserved_head_missing" {
 			return "run ended without a recoverable preserved head; recover custody with `no-mistakes sync --recover --keep-local` to keep the current local head"
@@ -461,7 +494,7 @@ func humanSyncSummary(state branchsync.State) string {
 	}
 }
 
-func runAxiSync(cmd *cobra.Command, check, recover, keepLocal, adoptPublished bool, bindArchiveRef string) error {
+func runAxiSync(cmd *cobra.Command, check, recover, keepLocal, takePreserved, adoptPublished bool, bindArchiveRef string) error {
 	started := time.Now()
 	mode := "apply"
 	switch {
@@ -471,6 +504,8 @@ func runAxiSync(cmd *cobra.Command, check, recover, keepLocal, adoptPublished bo
 		mode = "check"
 	case recover && keepLocal:
 		mode = "recover_keep_local"
+	case recover && takePreserved:
+		mode = "recover_take_preserved"
 	case recover:
 		mode = "recover"
 	case adoptPublished:
@@ -492,7 +527,11 @@ func runAxiSync(cmd *cobra.Command, check, recover, keepLocal, adoptPublished bo
 	case check:
 		state = service.Refresh(cmd.Context())
 	case recover:
-		state = service.Recover(cmd.Context(), keepLocal)
+		if takePreserved {
+			state = service.RecoverTakePreserved(cmd.Context())
+		} else {
+			state = service.Recover(cmd.Context(), keepLocal)
+		}
 	case adoptPublished:
 		state = service.AdoptPublished(cmd.Context())
 	default:
@@ -507,11 +546,9 @@ func runAxiSync(cmd *cobra.Command, check, recover, keepLocal, adoptPublished bo
 		fields = append(fields, toON.Field{Key: "error", Value: state.Error})
 	}
 	var help []string
-	if state.NextAction != nil {
-		help = append(help, "Run `"+state.NextAction.Command+"`")
-	}
+	help = append(help, branchSyncActionHelp(state)...)
 	if state.Safety == "blocked_pipeline_owned_recoverable" && (state.Recovery == nil || !state.Recovery.KeepLocal) {
-		help = append(help, "Run `no-mistakes rerun` instead to resume validating the selected preserved pipeline head; it refuses a known clean caller HEAD mismatch. If heads differ, inspect `no-mistakes axi status` and follow its exact `branch_sync.next_action.command` for custody or synchronization, then submit intended local commits with a fresh `no-mistakes axi run` once custody permits")
+		help = append(help, "Run `no-mistakes rerun` instead to resume validating the selected preserved pipeline head; it refuses a known clean caller HEAD mismatch. If heads differ, inspect `no-mistakes axi status`; when `branch_sync.recovery_choices` is present, explicitly choose whether to keep the local head or take the preserved head, otherwise follow `branch_sync.next_action.command`. Then submit intended local commits with a fresh `no-mistakes axi run` once custody permits")
 	}
 	if len(help) > 0 {
 		fields = append(fields, toON.Field{Key: "help", Value: help})
@@ -537,6 +574,21 @@ func runAxiSync(cmd *cobra.Command, check, recover, keepLocal, adoptPublished bo
 	}
 	result = "refused"
 	return &exitError{code: 1}
+}
+
+func branchSyncActionHelp(state branchsync.State) []string {
+	if len(state.RecoveryChoices) > 0 {
+		help := make([]string, 0, len(state.RecoveryChoices)+1)
+		help = append(help, "Choose one recovery option; no option is selected automatically:")
+		for _, choice := range state.RecoveryChoices {
+			help = append(help, choice.Command)
+		}
+		return help
+	}
+	if state.NextAction != nil {
+		return []string{"Run `" + state.NextAction.Command + "`"}
+	}
+	return nil
 }
 
 func verifiedArchiveRecovery(state branchsync.State) bool {
@@ -662,6 +714,16 @@ func branchSyncField(state branchsync.State) toON.Field {
 			toON.Field{Key: "code", Value: state.NextAction.Code},
 			toON.Field{Key: "command", Value: state.NextAction.Command},
 		)})
+	}
+	if len(state.RecoveryChoices) > 0 {
+		choices := make([]toON.Object, 0, len(state.RecoveryChoices))
+		for _, choice := range state.RecoveryChoices {
+			choices = append(choices, toON.NewObject(
+				toON.Field{Key: "code", Value: choice.Code},
+				toON.Field{Key: "command", Value: choice.Command},
+			))
+		}
+		fields = append(fields, toON.Field{Key: "recovery_choices", Value: choices})
 	}
 	return toON.Field{Key: "branch_sync", Value: toON.NewObject(fields...)}
 }

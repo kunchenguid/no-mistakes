@@ -78,10 +78,11 @@ type State struct {
 	// returned (by this call or an earlier, idempotent one), or the terminal
 	// outcome had already released the branch (user_owned), making recovery an
 	// idempotent no-op.
-	Recovered  bool
-	Recovery   *RecoveryEvidence
-	NextAction *NextAction
-	Error      string
+	Recovered       bool
+	Recovery        *RecoveryEvidence
+	NextAction      *NextAction
+	RecoveryChoices []NextAction
+	Error           string
 }
 
 type LocalState struct {
@@ -599,33 +600,38 @@ func (s *Service) BindRecoveryArchive(ctx context.Context, archiveRef string) St
 // was correct; once it is terminal nothing will ever publish the head, so an
 // explicit guarded exit must exist. A terminal run whose verified worktree
 // head never changed from the submitted head needs no recovery at all, so
-// Recover treats that user_owned state as an idempotent no-op success.
+// plain Recover and --keep-local treat that user_owned state as an idempotent
+// no-op success (RecoverTakePreserved refuses it, as well as custody_returned
+// runs at a different local head and pushed runs without unpublished commits).
 //
 // The decision matrix, by worktree relation to the preserved pipeline head P
 // (the terminally verified run head, pinned by its private recovery ref):
 //
-//	relation   worktree  default                        --keep-local
-//	equal      any       anchor locally; return custody same
-//	ahead      any       anchor locally; return custody same
-//	behind     clean     strict fast-forward to P,      custody at local head;
-//	                     then return custody            gate reset to it (CAS)
-//	behind     dirty     refuse (commit/stash first)    custody at local head;
+//	relation   worktree  default                        --keep-local             --take-preserved (RecoverTakePreserved)
+//	equal      clean     anchor locally; return custody same                     anchor locally; return custody
+//	equal      dirty     anchor locally; return custody same                     refuse (dirty worktree)
+//	ahead      any       anchor locally; return custody same                     refuse (ahead / dirty)
+//	behind     clean     strict fast-forward to P,      custody at local head;   anchor pre-recovery head, adopt P
+//	                     then return custody            gate reset to it (CAS)   with fail-closed ops; return custody
+//	behind     dirty     refuse (commit/stash first)    custody at local head;   refuse (dirty worktree)
 //	                                                    gate reset to it (CAS)
-//	diverged,  clean     anchor the pre-recovery local  custody at local head;
-//	P contains           head, then move to P with      gate reset to it (CAS)
+//	diverged,  clean     anchor the pre-recovery local  custody at local head;   anchor pre-recovery head, adopt P
+//	P contains           head, then move to P with      gate reset to it (CAS)   with fail-closed ops; return custody
 //	all local            fail-closed ops; return custody
 //	work
-//	diverged,  dirty     refuse (commit/stash first)    custody at local head;
+//	diverged,  dirty     refuse (commit/stash first)    custody at local head;   refuse (dirty worktree)
 //	P contains                                          gate reset to it (CAS)
 //	all local
 //	work
-//	diverged,  clean     anchor P; return custody at    custody at local head;
-//	local      (P is anchored, nothing moves)   the local head;
+//	diverged,  clean     anchor P; return custody at    custody at local head;   anchor pre-recovery head, adopt P
+//	local      (P is anchored, nothing moves)   the local head;          with fail-closed ops; return custody
 //	carries                                     gate reset to it (CAS)
 //	all P work
-//	diverged   any       refuse (anchor named, manual   custody at local head;
-//	                     reconcile / guarded rerun)     gate reset to it (CAS)
-//	P missing  any       refuse                         custody at local head;
+//	diverged   clean     refuse (choices when pinned,   custody at local head;   if verified & pinned: anchor pre-recovery
+//	                     else anchor/manual reconcile)  gate reset to it (CAS)   head, adopt P with fail-closed ops
+//	diverged   dirty     refuse (commit/stash first)    custody at local head;   refuse (dirty worktree)
+//	                                                    gate reset to it (CAS)
+//	P missing  any       refuse                         custody at local head;   refuse (unverified/missing)
 //	                                                    gate reset to it (CAS)
 //
 // The containment row exists because a cancelled validation routinely leaves P
@@ -676,8 +682,10 @@ func (s *Service) BindRecoveryArchive(ctx context.Context, archiveRef string) St
 //     advance.
 //   - The only possible worktree mutation is a guarded move of a clean checked-out
 //     branch: a strict fast-forward, or an anchored move to a proven-containing
-//     head performed by Git operations that refuse on their own rather than by a
-//     preceding observation (see recoverAdoptPreserved). When the operator explicitly keeps a behind or diverged local
+//     head (or an eligible verified, pinned preserved head when explicitly
+//     authorized by RecoverTakePreserved) performed by Git operations that
+//     refuse on their own rather than by a preceding observation (see
+//     recoverAdoptPreserved). When the operator explicitly keeps a behind or diverged local
 //     head instead of taking P, --keep-local never touches the worktree and moves
 //     the gate branch to the kept head with an atomic compare-and-swap, so a
 //     concurrent gate push wins and recovery refuses. An independently moved
@@ -686,8 +694,10 @@ func (s *Service) BindRecoveryArchive(ctx context.Context, archiveRef string) St
 //     divergent later P without authorizing P as the working result. Exactly one
 //     append-only record must revalidate its repository, run, branch, exact
 //     required and preserved heads, raw non-symbolic archive ref, and the gate's
-//     run-specific recovery ref. Plain --recover refuses this source before any
-//     ref write; only the reported --recover --keep-local action can use it.
+//     run-specific recovery ref. Plain --recover and RecoverTakePreserved refuse
+//     this source before any ref write; only the reported --recover --keep-local
+//     action can use it. RecoverTakePreserved also refuses unverified heads and
+//     legacy unpinned available_head offers.
 //   - Anything unverifiable (an unverified recorded head, missing gate where
 //     required, conflicting evidence, failed anchor write or fetch, or changed
 //     assumptions) refuses with a reason. The sole exception is a verified head
@@ -703,17 +713,42 @@ func (s *Service) BindRecoveryArchive(ctx context.Context, archiveRef string) St
 // or the ordinary classification against the last push binding (pushed runs),
 // both pointing at run_pipeline as the next step.
 func (s *Service) Recover(ctx context.Context, keepLocal bool) State {
+	return s.recover(ctx, keepLocal, false)
+}
+
+// RecoverTakePreserved explicitly adopts the verified, anchored terminal
+// pipeline head even when containment of the current local work cannot be
+// proven. The operator's explicit choice authorizes that replacement; all
+// worktree, anchor, branch identity, and compare-and-swap guards still apply.
+func (s *Service) RecoverTakePreserved(ctx context.Context) State {
+	return s.recover(ctx, false, true)
+}
+
+func (s *Service) recover(ctx context.Context, keepLocal, takePreserved bool) State {
 	if refusal, blocked := s.gateContextRefusal(ctx); blocked {
 		return refusal
 	}
 	state, run, _ := s.inspect(ctx)
-	// Only a live read can observe a rewritten remote, and a custody-returned
-	// run keeps a push binding a third party can still rewrite, so this check
-	// precedes every cached no-op below.
-	if rebound, handled := s.recoverRemoteRewritten(ctx, run, keepLocal); handled {
-		return rebound
+	terminalHeadWasVerified := run != nil && run.TerminalHeadVerifiedAt != nil
+	if takePreserved {
+		if run != nil && terminalRunStatus(run.Status) &&
+			run.LastPushedSHA != nil && run.HeadSHA == ptr(run.LastPushedSHA) {
+			return blockedPlan(state, state.State, "blocked_recover_take_preserved_not_applicable",
+				"--take-preserved applies only to an unpublished terminal pipeline head, not a rewritten remote push binding; no files or refs were changed")
+		}
+	} else {
+		// Only a live read can observe a rewritten remote, and a custody-returned
+		// run keeps a push binding a third party can still rewrite, so this check
+		// precedes every cached no-op below.
+		if rebound, handled := s.recoverRemoteRewritten(ctx, run, keepLocal); handled {
+			return rebound
+		}
 	}
 	if run != nil && run.CustodyReturnedAt != nil {
+		if takePreserved && state.Local.Head != run.HeadSHA {
+			return blockedPlan(state, state.State, "blocked_recover_take_preserved_not_applicable",
+				"--take-preserved cannot adopt the preserved head after custody was already returned at a different local head; no files or refs were changed")
+		}
 		state.Recovered = true
 		state.Changed = false
 		return state
@@ -722,6 +757,10 @@ func (s *Service) Recover(ctx context.Context, keepLocal bool) State {
 	// nothing pipeline-created exists to recover, so recovery is an idempotent
 	// no-op that mutates no file, ref, or database row.
 	if state.State == StateUserOwned {
+		if takePreserved {
+			return blockedPlan(state, state.State, "blocked_recover_take_preserved_not_applicable",
+				"--take-preserved does not apply when cancellation already released the branch without unpublished pipeline commits; no files or refs were changed")
+		}
 		state.Recovered = true
 		state.Changed = false
 		return state
@@ -740,6 +779,10 @@ func (s *Service) Recover(ctx context.Context, keepLocal bool) State {
 		if anyMissing {
 			return s.recoverKeepLocalAtCurrentHead(ctx, run, state, runIDs, candidateHeads)
 		}
+	}
+	if takePreserved && !terminalHeadWasVerified {
+		return blockedPlan(state, StatePipelineOwned, "blocked_recover_take_preserved_unverified",
+			"--take-preserved requires a terminal pipeline head that was verified before this recovery invocation; no files or refs were changed")
 	}
 	if run.TerminalHeadVerifiedAt == nil {
 		branch := state.Local.Branch
@@ -806,6 +849,10 @@ func (s *Service) Recover(ctx context.Context, keepLocal bool) State {
 	// keep-local path at the exact required head recorded in the proof.
 	source := s.recoverySourceAvailable(ctx, &state, run)
 	if source.archiveClaimed {
+		if takePreserved {
+			return blockedPlan(state, StatePipelineOwned, "blocked_recover_archive_requires_keep_local",
+				"the verified archive recovery is keep-local-only; --take-preserved cannot adopt its divergent later head; no files or refs were changed")
+		}
 		if !source.available {
 			return source.apply(state)
 		}
@@ -828,8 +875,41 @@ func (s *Service) Recover(ctx context.Context, keepLocal bool) State {
 		}
 		return s.recoverKeepLocalFromArchive(ctx, run, state, gateHead, source.archive)
 	}
+	// Explicit adoption must never run against a dirty worktree. Check this
+	// before source eligibility, whose ordinary proof also requires cleanliness.
+	if takePreserved && !state.Local.Clean {
+		blocked := blockedPlan(state, StatePipelineOwned, "blocked_recover_dirty",
+			fmt.Sprintf("the invoking worktree is not clean (%s); clean it before explicitly taking the preserved head; no files or refs were changed", state.Local.Reason))
+		blocked.NextAction = &NextAction{Code: "inspect_worktree", Command: "git status"}
+		return blocked
+	}
+	if takePreserved && (!source.available || source.archive != nil ||
+		(source.evidence != nil &&
+			(source.evidence.Source != "pinned_head" ||
+				source.evidence.Proof != "verified" ||
+				!source.evidence.KeepLocal))) {
+		return blockedPlan(state, StatePipelineOwned, "blocked_recover_take_preserved_unverified",
+			"--take-preserved requires an eligible verified preserved-head recovery source; the source is missing, archived, unverified, or otherwise ineligible; no files or refs were changed")
+	}
+
+	// A pinned keep-local offer is verified custody evidence, but it does
+	// not prove that the preserved head contains the caller's local work.
+	// Refuse implicit adoption before importing or creating any recovery refs.
+	if source.evidence != nil && source.evidence.Source == "pinned_head" &&
+		terminalHeadWasVerified && local == state.Pipeline.SubmittedHead &&
+		!keepLocal && !takePreserved {
+		blocked := blockedPlan(state, StatePipelineOwned, "blocked_recover_diverged",
+			"the verified preserved pipeline head is pinned, but containment of the current local work cannot be proven; explicitly choose --keep-local or --take-preserved; no files or refs were changed")
+		blocked.Recovery = source.evidence
+		blocked.RecoveryChoices = state.RecoveryChoices
+		return blocked
+	}
 
 	if objectExists(ctx, wd, preserved) && (local == preserved || isAncestor(ctx, wd, preserved, local)) {
+		if takePreserved && local != preserved {
+			return blockedPlan(state, StatePipelineOwned, "blocked_recover_take_preserved_not_applicable",
+				"--take-preserved is offered only for an eligible divergence or a local branch behind the preserved head; the local branch is already ahead, so no files or refs were changed")
+		}
 		if blocked, ok := s.anchorReachablePreserved(ctx, state, run.ID, preserved); !ok {
 			return blocked
 		}
@@ -890,6 +970,10 @@ func (s *Service) Recover(ctx context.Context, keepLocal bool) State {
 	case local == preserved, isAncestor(ctx, wd, preserved, local):
 		// Equal or ahead, discovered only after anchoring made the preserved
 		// head comparable locally.
+		if takePreserved && local != preserved {
+			return blockedPlan(state, StatePipelineOwned, "blocked_recover_take_preserved_not_applicable",
+				"--take-preserved is offered only for an eligible divergence or a local branch behind the preserved head; the local branch is already ahead, so no files or refs were changed")
+		}
 		if keepLocal {
 			return s.finishKeepLocalRecover(ctx, state, []string{run.ID})
 		}
@@ -897,6 +981,9 @@ func (s *Service) Recover(ctx context.Context, keepLocal bool) State {
 	case isAncestor(ctx, wd, local, preserved):
 		if keepLocal {
 			return s.recoverKeepLocalAtCurrentHead(ctx, run, state, []string{run.ID}, []string{run.HeadSHA})
+		}
+		if takePreserved {
+			return s.recoverAdoptPreserved(ctx, run, state, preserved, false, true)
 		}
 		if !state.Local.Clean {
 			state.Relation = RelationBehind
@@ -908,6 +995,9 @@ func (s *Service) Recover(ctx context.Context, keepLocal bool) State {
 	default:
 		if keepLocal {
 			return s.recoverKeepLocalAtCurrentHead(ctx, run, state, []string{run.ID}, []string{run.HeadSHA})
+		}
+		if takePreserved {
+			return s.recoverAdoptPreserved(ctx, run, state, preserved, false, true)
 		}
 		if state.Local.Clean && localCarriesPreservedWork(ctx, wd, local, preserved) {
 			// The preserved head is anchored in the worktree and every net change
@@ -922,7 +1012,7 @@ func (s *Service) Recover(ctx context.Context, keepLocal bool) State {
 				blocked.NextAction = &NextAction{Code: "inspect_worktree", Command: "git status"}
 				return blocked
 			}
-			return s.recoverAdoptPreserved(ctx, run, state, preserved, trustedEqualTreeRewrite)
+			return s.recoverAdoptPreserved(ctx, run, state, preserved, trustedEqualTreeRewrite, false)
 		}
 		state.Relation = RelationDiverged
 		blocked := blockedPlan(state, StatePipelineOwned, "blocked_recover_diverged", fmt.Sprintf("the local branch and the preserved pipeline head have diverged; the preserved commits are anchored at %s - reconcile manually and re-run the recovery, or use --keep-local to keep the current head. `no-mistakes rerun` resumes validating the selected preserved head, but refuses a known clean caller HEAD mismatch. If heads differ, inspect `no-mistakes axi status` and follow its exact `branch_sync.next_action.command` for custody or synchronization, then submit intended local commits with a fresh `no-mistakes axi run` once custody permits; no files or refs were changed", anchorRef))
@@ -1293,6 +1383,7 @@ func (s *Service) recoverFastForward(ctx context.Context, run *db.Run, state Sta
 		state.Safety = "blocked_post_recover_" + finalReason
 		state.Error = "HEAD reached the preserved pipeline head, but a Git hook left the worktree non-clean; custody was not recorded"
 		state.NextAction = &NextAction{Code: "inspect_worktree", Command: "git status"}
+		state.RecoveryChoices = nil
 		return state
 	}
 	return s.finishRecover(ctx, run, true)
@@ -1441,10 +1532,11 @@ func reviewedHeadProvesEquivalentTarget(ctx context.Context, dir, local, reviewe
 //
 // A crash between the two leaves the branch at the preserved head with the
 // working tree still holding the pre-recovery content, which reads as ordinary
-// uncommitted changes and loses nothing: containment was proven before the move
-// and the pre-recovery head stays anchored. Custody is stamped only after the
+// uncommitted changes and loses nothing: the pre-recovery head stays anchored.
+// Containment is proven for automatic adoption; explicit operator selection
+// authorizes adoption without that proof. Custody is stamped only after the
 // whole move is verified.
-func (s *Service) recoverAdoptPreserved(ctx context.Context, run *db.Run, state State, preserved string, containmentProven bool) State {
+func (s *Service) recoverAdoptPreserved(ctx context.Context, run *db.Run, state State, preserved string, containmentProven, operatorSelected bool) State {
 	if s.beforeRecoverWorktreeMove != nil {
 		s.beforeRecoverWorktreeMove()
 	}
@@ -1455,9 +1547,10 @@ func (s *Service) recoverAdoptPreserved(ctx context.Context, run *db.Run, state 
 	if branchErr != nil || branch != state.Local.Branch || headErr != nil || head != state.Local.Head || !clean {
 		return blockedPlan(state, StatePipelineOwned, "blocked_recover_assumptions_changed", "the local branch or worktree changed while custody was being returned; no files or refs were changed")
 	}
-	// The containment proof runs before the anchor and the move so that no
-	// slow work sits between the last guard and the mutation.
-	if !containmentProven && !preservedContainsLocalWork(ctx, wd, head, preserved) {
+	// Automatic adoption proves containment before anchoring and moving the branch.
+	// Explicit operator selection may bypass containment, but still requires the
+	// clean-worktree, old-head anchor, branch-identity, and compare-and-swap guards.
+	if !containmentProven && !operatorSelected && !preservedContainsLocalWork(ctx, wd, head, preserved) {
 		return blockedPlan(state, StatePipelineOwned, "blocked_recover_assumptions_changed", "the containment proof changed while custody was being returned; no files or refs were changed")
 	}
 	localAnchor := recoverLocalAnchorRef(run.ID)
@@ -1494,8 +1587,9 @@ func (s *Service) recoverAdoptPreserved(ctx context.Context, run *db.Run, state 
 	// KNOWN BOUNDED FUNDAMENTAL-GIT LIMITATION: a concurrent git checkout
 	// landing between this branch-identity verification and the read-tree
 	// working-tree update can apply the preserved tree to another branch's
-	// worktree. This is not data loss: containment is proven before the move,
-	// the pre-recovery head stays anchored at
+	// worktree. This is not data loss: the pre-recovery head stays anchored;
+	// automatic adoption proves containment, while explicit adoption is
+	// authorized by the operator's choice. The pre-recovery head stays anchored at
 	// refs/no-mistakes/recover-local/<run>, custody is never stamped, and the
 	// operation fails closed to a reported failure rather than a false success.
 	// The window is sub-millisecond and inside a worktree the pipeline already
@@ -1514,7 +1608,7 @@ func (s *Service) recoverAdoptPreserved(ctx context.Context, run *db.Run, state 
 	if _, err := git.Run(ctx, wd, "read-tree", "-m", "-u", head, preserved); err != nil {
 		rolledBack := ""
 		if _, rollbackErr := git.Run(ctx, wd, "update-ref", branchRef, head, preserved); rollbackErr != nil {
-			rolledBack = fmt.Sprintf("; the branch could not be restored to %s and now points at %s, whose content the pre-recovery head is contained in", head, preserved)
+			rolledBack = fmt.Sprintf("; the branch could not be restored to %s and still points at %s; the pre-recovery head remains anchored at %s", head, preserved, localAnchor)
 		}
 		blocked := blockedPlan(state, StatePipelineOwned, "blocked_recover_worktree_busy", fmt.Sprintf("the working tree changed while custody was being returned, so no file was overwritten%s; re-run the recovery once the working tree is settled", rolledBack))
 		blocked.NextAction = &NextAction{Code: "inspect_worktree", Command: "git status"}
@@ -1538,6 +1632,7 @@ func (s *Service) recoverAdoptPreserved(ctx context.Context, run *db.Run, state 
 		state.Safety = "blocked_post_recover_" + finalReason
 		state.Error = fmt.Sprintf("HEAD reached the preserved pipeline head, but the worktree is not clean; nothing was overwritten and the pre-recovery head is anchored at %s; custody was not recorded", localAnchor)
 		state.NextAction = &NextAction{Code: "inspect_worktree", Command: "git status"}
+		state.RecoveryChoices = nil
 		return state
 	}
 	return s.finishRecover(ctx, run, true)
@@ -1728,6 +1823,7 @@ func (s *Service) finishRecover(ctx context.Context, run *db.Run, changed bool) 
 		state.Safety = "blocked_recover_stamp_failed"
 		state.Error = "the custody return could not be recorded; re-run the recovery"
 		state.NextAction = nil
+		state.RecoveryChoices = nil
 		return state
 	}
 	state, _, _ := s.inspect(ctx)
@@ -1773,6 +1869,7 @@ func (s *Service) finishKeepLocalRecover(ctx context.Context, state State, runID
 		fresh.Safety = "blocked_recover_stamp_failed"
 		fresh.Error = "the custody return could not be recorded; re-run the recovery"
 		fresh.NextAction = nil
+		fresh.RecoveryChoices = nil
 		return fresh
 	}
 	fresh, _, _ := s.inspect(ctx)
@@ -2401,6 +2498,17 @@ func (s *Service) classifyPipelineOwned(ctx context.Context, state *State, run *
 		}
 		action := source.action
 		state.NextAction = &action
+		verifiedPinnedHead := source.evidence != nil &&
+			source.evidence.Source == "pinned_head" &&
+			source.evidence.Proof == "verified" &&
+			source.evidence.KeepLocal &&
+			run.TerminalHeadVerifiedAt != nil
+		if source.available && source.archive == nil && state.Local.Clean && verifiedPinnedHead {
+			state.RecoveryChoices = []NextAction{
+				{Code: "recover_keep_local", Command: "no-mistakes axi sync --recover --keep-local"},
+				{Code: "recover_take_preserved", Command: "no-mistakes axi sync --recover --take-preserved"},
+			}
+		}
 		return
 	}
 	state.Safety = "blocked_pipeline_owned"
@@ -3036,6 +3144,7 @@ func blockedPlan(state State, resultState, safety, message string) State {
 	state.Safety = safety
 	state.Changed = false
 	state.NextAction = nil
+	state.RecoveryChoices = nil
 	state.Error = message
 	return state
 }
