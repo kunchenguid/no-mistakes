@@ -78,6 +78,10 @@ type RunManager struct {
 	wg                sync.WaitGroup // tracks background run goroutines
 	shuttingDown      atomic.Bool    // prevents new runs during shutdown
 	restart           restartState   // restart scheduled for an update; see restart_when_idle.go
+	// awaitingAgentKept records, per run, the park a worktree.awaiting_agent_ttl
+	// expiry already reported as kept, so the warning is logged once per park.
+	// Touched only by the expiry loop; see awaiting_agent_ttl.go.
+	awaitingAgentKept map[string]int64
 
 	afterRetryProof func() // test seam: runs between HandleRetry's proof and the launch
 	db              *db.DB
@@ -2846,21 +2850,27 @@ func (m *RunManager) Shutdown() {
 // A queued run is removed and recorded cancelled without starting or resuming
 // its executor.
 func (m *RunManager) HandleCancel(runID string) error {
+	return m.cancelRun(runID, types.RunCancelReasonAbortedByUser)
+}
+
+// cancelRun is HandleCancel with the recorded cause as a parameter, so the
+// awaiting-agent timeout cancels exactly as an explicit cancel would.
+func (m *RunManager) cancelRun(runID, cause string) error {
 	m.mu.Lock()
 	if qe, ok := m.extractQueuedLocked(runID); ok {
 		m.mu.Unlock()
-		m.cancelQueuedRun(qe, types.RunCancelReasonAbortedByUser)
+		m.cancelQueuedRun(qe, cause)
 		return nil
 	}
 	cancel, ok := m.cancels[runID]
-	m.resolveHandoffRequestLocked(runID, fmt.Errorf(types.RunCancelReasonAbortedByUser))
+	m.resolveHandoffRequestLocked(runID, errors.New(cause))
 	m.mu.Unlock()
 
 	if !ok {
 		return fmt.Errorf("no active run %s", runID)
 	}
 
-	cancel(fmt.Errorf(types.RunCancelReasonAbortedByUser))
+	cancel(errors.New(cause))
 	return nil
 }
 
