@@ -20,9 +20,8 @@ import (
 // ciRepairFixture is one CI monitor run wired to a real git worktree, a real
 // bare upstream, and a fake gh reporting one failing check, so a test can
 // observe what a repair does to the local head, the remote, and the run's
-// review authority. Tests using this process-heavy fixture intentionally run
-// serially: running all of their git and fake-gh subprocesses in parallel can
-// exhaust macOS CI process capacity and stall a child indefinitely.
+// review authority. Each fixture owns its repositories, database, and child
+// environment, so independent tests can use it in parallel.
 type ciRepairFixture struct {
 	sctx     *pipeline.StepContext
 	dir      string
@@ -60,7 +59,7 @@ func newCIRepairFixture(t *testing.T, revalidate bool, agentAction func(workDir 
 		if agentAction != nil {
 			agentAction(opts.CWD)
 		}
-		return &agent.Result{Output: []byte(`{"summary":"repair the failing check"}`)}, nil
+		return &agent.Result{Output: []byte(`{"status":"completed","summary":"repair the failing check","code_change_needed":true}`)}, nil
 	}}
 
 	prURL := "https://github.com/test/repo/pull/42"

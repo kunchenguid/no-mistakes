@@ -82,7 +82,7 @@ func TestCIStep_GreenBehindPRTakesTheRebaseRepairOnceAfterTheBaseSettles(t *test
 		// The repair is a real clean rebase onto the advanced base.
 		gitCmd(t, opts.CWD, "fetch", "origin", "main")
 		gitCmd(t, opts.CWD, "rebase", "origin/main")
-		return &agent.Result{}, nil
+		return &agent.Result{Output: []byte(`{"status":"completed","summary":"repair checks","code_change_needed":true}`)}, nil
 	}}
 	sctx, logs := behindBaseContext(t, ag, "MERGEABLE BEHIND")
 	originalHead := sctx.Run.HeadSHA
@@ -197,7 +197,7 @@ func TestCIStep_GreenBehindPROnAMovingBaseIsNotRebased(t *testing.T) {
 	t.Parallel()
 	ag := &mockAgent{name: "test", runFn: func(context.Context, agent.RunOpts) (*agent.Result, error) {
 		t.Error("agent ran while the base kept moving")
-		return &agent.Result{}, nil
+		return &agent.Result{Output: []byte(`{"status":"completed","summary":"repair checks","code_change_needed":true}`)}, nil
 	}}
 	sctx, logs := behindBaseContext(t, ag, "MERGEABLE BEHIND")
 	ctx, cancel := context.WithCancel(context.Background())
@@ -234,7 +234,7 @@ func TestCIStep_GreenPRThatIsNotBehindIsNeverRebased(t *testing.T) {
 			t.Parallel()
 			ag := &mockAgent{name: "test", runFn: func(context.Context, agent.RunOpts) (*agent.Result, error) {
 				t.Error("agent ran for a PR that is not BEHIND")
-				return &agent.Result{}, nil
+				return &agent.Result{Output: []byte(`{"status":"completed","summary":"repair checks","code_change_needed":true}`)}, nil
 			}}
 			sctx, logs := behindBaseContext(t, ag, mergeable)
 			ctx, cancel := context.WithCancel(context.Background())
@@ -266,7 +266,7 @@ func TestCIStep_GreenBehindPRReportsChecksPassedWhenRebaseBehindIsOff(t *testing
 	t.Parallel()
 	ag := &mockAgent{name: "test", runFn: func(context.Context, agent.RunOpts) (*agent.Result, error) {
 		t.Error("agent ran for a BEHIND PR with ci.rebase_behind off")
-		return &agent.Result{}, nil
+		return &agent.Result{Output: []byte(`{"status":"completed","summary":"repair checks","code_change_needed":true}`)}, nil
 	}}
 	sctx, logs := behindBaseContext(t, ag, "MERGEABLE BEHIND")
 	sctx.Config.CI.RebaseBehind = false // the default when unset

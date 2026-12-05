@@ -353,7 +353,7 @@ func TestCIStep_CarryReviewOnReplay_BehindPRRestartsAtTest(t *testing.T) {
 		prompts = append(prompts, opts.Prompt)
 		gitCmd(t, opts.CWD, "fetch", "origin", "main")
 		gitCmd(t, opts.CWD, "rebase", "origin/main")
-		return &agent.Result{}, nil
+		return &agent.Result{Output: []byte(`{"status":"completed","summary":"repair checks","code_change_needed":true}`)}, nil
 	}}
 	sctx, logs := behindBaseContext(t, ag, "MERGEABLE BEHIND")
 	sctx.Config.CI.CarryReviewOnReplay = true

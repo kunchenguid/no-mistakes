@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -17,8 +18,8 @@ import (
 )
 
 // This integration driver uses the production renderer, SQLite, git publication,
-// and an installed gh. The wrapper records argv and execs gh without substituting
-// its response. No agent, uploader, forge, or credential is mocked.
+// and an installed gh. The wrapper records argv and runs the real token lookup
+// with no access to the desktop keyring. Only that offline command may run.
 func TestPRMediaOptOutWithRealGH(t *testing.T) {
 	realGH, err := exec.LookPath("gh")
 	if err != nil {
@@ -27,18 +28,28 @@ func TestPRMediaOptOutWithRealGH(t *testing.T) {
 	home := t.TempDir()
 	bin := t.TempDir()
 	calls := filepath.Join(home, "gh-calls.txt")
-	wrapper := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$NM_MEDIA_GH_CALLS\"\nexec \"$NM_MEDIA_REAL_GH\" \"$@\"\n"
+	const tokenLookup = "auth token --hostname github.com"
+	ghCommand := `"$NM_MEDIA_REAL_GH" "$@"`
+	if runtime.GOOS == "darwin" {
+		// gh's keyring backend invokes security by absolute path on macOS.
+		ghCommand = `/usr/bin/sandbox-exec -p '(version 1) (allow default) (deny network*) (deny process-exec (literal "/usr/bin/security"))' ` + ghCommand
+	}
+	// A nonempty private D-Bus address prevents keyring discovery or
+	// autolaunch on Linux even when the test runs in a desktop session.
+	wrapper := fmt.Sprintf(`#!/bin/sh
+printf '%%s\n' "$*" >> "$NM_MEDIA_GH_CALLS"
+[ "$*" = %q ] || exit 1
+exec /usr/bin/env -i HOME="$HOME" XDG_CONFIG_HOME="$HOME/xdg" GH_CONFIG_DIR="$HOME/gh" \
+  DBUS_SESSION_BUS_ADDRESS="unix:path=$HOME/unused-session-bus.sock" \
+  GH_PROMPT_DISABLED=1 GH_NO_UPDATE_NOTIFIER=1 GH_NO_EXTENSION_UPDATE_NOTIFIER=1 \
+  HTTP_PROXY=http://127.0.0.1:0 HTTPS_PROXY=http://127.0.0.1:0 \
+  %s
+`, tokenLookup, ghCommand)
 	if err := os.WriteFile(filepath.Join(bin, "gh"), []byte(wrapper), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("HOME", home)
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "xdg"))
-	t.Setenv("GH_CONFIG_DIR", filepath.Join(home, "gh"))
-	for _, key := range []string{"GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"} {
-		t.Setenv(key, "")
-	}
-	t.Setenv("GH_HOST", "github.com")
-	t.Setenv("GH_PROMPT_DISABLED", "1")
+	t.Setenv("GIT_ALLOW_PROTOCOL", "file")
 	t.Setenv("NM_MEDIA_GH_CALLS", calls)
 	t.Setenv("NM_MEDIA_REAL_GH", realGH)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -91,12 +102,12 @@ func TestPRMediaOptOutWithRealGH(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			wantCalls := 0
+			wantCalls := ""
 			if tc.attach {
-				wantCalls = 1
+				wantCalls = tokenLookup + "\n"
 			}
-			if got := strings.Count(string(recorded), "auth token"); got != wantCalls {
-				t.Errorf("gh auth token calls = %d, want %d: %s", got, wantCalls, recorded)
+			if string(recorded) != wantCalls {
+				t.Errorf("gh calls = %q, want %q", recorded, wantCalls)
 			}
 			if strings.Contains(markdown, "user-attachments") {
 				t.Error("opt-out or credential refusal must not emit an attachment URL")
@@ -118,8 +129,12 @@ func TestPRMediaOptOutWithRealGH(t *testing.T) {
 			} else if !strings.Contains(markdown, "local file:") {
 				t.Errorf("missing local-path fallback: %s", markdown)
 			}
-			if tc.attach && !strings.Contains(strings.Join(logs, "\n"), "skipping GitHub media attachments for 3 pending file(s)") {
-				t.Errorf("enabled control did not encounter real credential refusal: %v", logs)
+			if tc.attach {
+				log := strings.Join(logs, "\n")
+				if !strings.Contains(log, "skipping GitHub media attachments for 3 pending file(s)") ||
+					!strings.Contains(log, "gh auth token: no oauth token found for github.com") {
+					t.Errorf("enabled control did not encounter real credential refusal: %v", logs)
+				}
 			}
 			if got := gitCmd(t, sctx.WorkDir, "status", "--porcelain"); got != "" {
 				t.Errorf("publication dirtied code branch: %s", got)

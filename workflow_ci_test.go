@@ -27,6 +27,8 @@ func TestCIWorkflowRunsTestsOnAllSupportedDesktopPlatforms(t *testing.T) {
 	}
 }
 
+// CI owns the full race suite. Its Unix package budget must match the 15m
+// Windows budget: the macOS daemon and steps suites exceed Go's default 10m.
 func TestCIWorkflowUsesRaceTestsOnUnixRunners(t *testing.T) {
 	job := ciTestJob(t)
 	commands := workflowCommandsMatching(job.Steps, func(step wfStep) bool {
@@ -35,11 +37,11 @@ func TestCIWorkflowUsesRaceTestsOnUnixRunners(t *testing.T) {
 
 	var raceTests []workflowCommand
 	for _, command := range commands {
-		if command.name == "go" && slices.Equal(command.args, []string{"test", "-race", "./..."}) {
+		if command.name == "go" && slices.Equal(command.args, []string{"test", "-race", "-timeout=15m", "./..."}) {
 			raceTests = append(raceTests, command)
 		}
 	}
 	if len(raceTests) != 1 {
-		t.Fatalf("Unix-only go test -race ./... commands = %d, want 1; normalized commands: %#v", len(raceTests), commands)
+		t.Fatalf("Unix-only go test -race -timeout=15m ./... commands = %d, want 1; normalized commands: %#v", len(raceTests), commands)
 	}
 }

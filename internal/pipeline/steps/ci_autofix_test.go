@@ -65,7 +65,7 @@ func TestCIStep_CIFailureAutoFix(t *testing.T) {
 			agentCalled = true
 			// Agent "fixes" CI by creating a file
 			os.WriteFile(filepath.Join(opts.CWD, "ci-fix.txt"), []byte("fixed"), 0o644)
-			return &agent.Result{}, nil
+			return &agent.Result{Output: []byte(`{"status":"completed","summary":"repair checks","code_change_needed":true}`)}, nil
 		},
 	}
 
@@ -227,7 +227,7 @@ func TestCIStep_CIAutoFixLimitExhausted(t *testing.T) {
 			fixCount++
 			// Agent "fixes" but the check will keep failing (same checksJSON)
 			os.WriteFile(filepath.Join(opts.CWD, fmt.Sprintf("fix-%d.txt", fixCount)), []byte("fixed"), 0o644)
-			return &agent.Result{}, nil
+			return &agent.Result{Output: []byte(`{"status":"completed","summary":"repair checks","code_change_needed":true}`)}, nil
 		},
 	}
 
@@ -325,7 +325,7 @@ func TestCIStep_CIAutoFixRetriesAfterChecksRerun(t *testing.T) {
 		runFn: func(ctx context.Context, opts agent.RunOpts) (*agent.Result, error) {
 			fixCount++
 			os.WriteFile(filepath.Join(opts.CWD, fmt.Sprintf("fix-%d.txt", fixCount)), []byte("fixed"), 0o644)
-			return &agent.Result{}, nil
+			return &agent.Result{Output: []byte(`{"status":"completed","summary":"repair checks","code_change_needed":true}`)}, nil
 		},
 	}
 
@@ -399,7 +399,7 @@ func TestCIStep_CIAutoFixRetriesWhenGitHubClockLagsLocalClock(t *testing.T) {
 		runFn: func(ctx context.Context, opts agent.RunOpts) (*agent.Result, error) {
 			fixCount++
 			os.WriteFile(filepath.Join(opts.CWD, fmt.Sprintf("fix-%d.txt", fixCount)), []byte("fixed"), 0o644)
-			return &agent.Result{}, nil
+			return &agent.Result{Output: []byte(`{"status":"completed","summary":"repair checks","code_change_needed":true}`)}, nil
 		},
 	}
 
@@ -482,7 +482,7 @@ func TestCIStep_CIAutoFixRetriesWhenFastChecksSkipPendingObservation(t *testing.
 		runFn: func(ctx context.Context, opts agent.RunOpts) (*agent.Result, error) {
 			fixCount++
 			os.WriteFile(filepath.Join(opts.CWD, fmt.Sprintf("fix-%d.txt", fixCount)), []byte("fixed"), 0o644)
-			return &agent.Result{}, nil
+			return &agent.Result{Output: []byte(`{"status":"completed","summary":"repair checks","code_change_needed":true}`)}, nil
 		},
 	}
 
@@ -570,7 +570,7 @@ func TestCIStep_CIAutoFixRetriesWhenSomeChecksStayFailing(t *testing.T) {
 		runFn: func(ctx context.Context, opts agent.RunOpts) (*agent.Result, error) {
 			fixCount++
 			os.WriteFile(filepath.Join(opts.CWD, fmt.Sprintf("fix-%d.txt", fixCount)), []byte("fixed"), 0o644)
-			return &agent.Result{}, nil
+			return &agent.Result{Output: []byte(`{"status":"completed","summary":"repair checks","code_change_needed":true}`)}, nil
 		},
 	}
 
@@ -642,7 +642,7 @@ func TestCIStep_DoesNotRetryOnUnrelatedPendingCheck(t *testing.T) {
 		runFn: func(ctx context.Context, opts agent.RunOpts) (*agent.Result, error) {
 			fixCount++
 			os.WriteFile(filepath.Join(opts.CWD, fmt.Sprintf("fix-%d.txt", fixCount)), []byte("fixed"), 0o644)
-			return &agent.Result{}, nil
+			return &agent.Result{Output: []byte(`{"status":"completed","summary":"repair checks","code_change_needed":true}`)}, nil
 		},
 	}
 
@@ -721,7 +721,7 @@ func TestCIStep_RetriesMergeConflictAfterRerun(t *testing.T) {
 		runFn: func(ctx context.Context, opts agent.RunOpts) (*agent.Result, error) {
 			fixCount++
 			os.WriteFile(filepath.Join(opts.CWD, fmt.Sprintf("conflict-fix-%d.txt", fixCount)), []byte("resolved"), 0o644)
-			return &agent.Result{}, nil
+			return &agent.Result{Output: []byte(`{"status":"completed","summary":"repair checks","code_change_needed":true}`)}, nil
 		},
 	}
 
@@ -786,7 +786,7 @@ func TestCIStep_FixMode_ManualInterventionRunsCIFix(t *testing.T) {
 		runFn: func(ctx context.Context, opts agent.RunOpts) (*agent.Result, error) {
 			fixCount++
 			os.WriteFile(filepath.Join(opts.CWD, "manual-fix.txt"), []byte("fixed"), 0o644)
-			return &agent.Result{Output: json.RawMessage(`{"summary":"fix failing CI"}`)}, nil
+			return &agent.Result{Output: json.RawMessage(`{"status":"completed","summary":"fix failing CI","code_change_needed":true}`)}, nil
 		},
 	}
 
@@ -873,7 +873,7 @@ func TestCIStep_AutoFixNoChanges_CountsAsAttempt(t *testing.T) {
 		name: "test",
 		runFn: func(ctx context.Context, opts agent.RunOpts) (*agent.Result, error) {
 			fixCount++
-			return &agent.Result{Output: json.RawMessage(`{"summary":"test failure still requires a code repair","code_change_needed":true}`)}, nil
+			return &agent.Result{Output: json.RawMessage(`{"summary":"test failure still requires a code repair","status":"completed","code_change_needed":true}`)}, nil
 		},
 	}
 
@@ -953,7 +953,7 @@ func TestCIStep_AutoFixExternalFailureStopsWithAgentConclusion(t *testing.T) {
 		name: "test",
 		runFn: func(context.Context, agent.RunOpts) (*agent.Result, error) {
 			fixCount++
-			return &agent.Result{Output: json.RawMessage(`{"summary":"attestation failure is external to the PR code","code_change_needed":false}`)}, nil
+			return &agent.Result{Output: json.RawMessage(`{"summary":"attestation failure is external to the PR code","status":"completed","code_change_needed":false}`)}, nil
 		},
 	}
 	sctx := newTestContextWithDBRecords(t, ag, dir, baseSHA, headSHA, config.Commands{})
@@ -1026,7 +1026,7 @@ func TestCIStep_FixMode_NoChanges_CountsAsAttempt(t *testing.T) {
 		runFn: func(ctx context.Context, opts agent.RunOpts) (*agent.Result, error) {
 			fixCount++
 			// Agent produces NO changes
-			return &agent.Result{}, nil
+			return &agent.Result{Output: []byte(`{"status":"completed","summary":"repair checks","code_change_needed":true}`)}, nil
 		},
 	}
 
@@ -1122,7 +1122,7 @@ func TestCIStep_AutoFixPromptIncludesMustFixInstruction(t *testing.T) {
 		runFn: func(ctx context.Context, opts agent.RunOpts) (*agent.Result, error) {
 			capturedPrompt = opts.Prompt
 			os.WriteFile(filepath.Join(opts.CWD, "fix.txt"), []byte("fixed"), 0o644)
-			return &agent.Result{}, nil
+			return &agent.Result{Output: []byte(`{"status":"completed","summary":"repair checks","code_change_needed":true}`)}, nil
 		},
 	}
 
@@ -1220,7 +1220,7 @@ func TestCIStep_FixPromptLeavesPublicationAndMonitoringToPipeline(t *testing.T) 
 				name: "test",
 				runFn: func(ctx context.Context, opts agent.RunOpts) (*agent.Result, error) {
 					capturedPrompt = opts.Prompt
-					return &agent.Result{}, nil
+					return &agent.Result{Output: []byte(`{"status":"completed","summary":"repair checks","code_change_needed":true}`)}, nil
 				},
 			}
 			sctx := newTestContext(t, ag, dir, baseSHA, headSHA, config.Commands{})
@@ -1285,7 +1285,7 @@ func TestCIStep_FixPromptVerification(t *testing.T) {
 						return nil, err
 					}
 				}
-				return &agent.Result{Output: []byte(`{"summary":"repair check fixture","code_change_needed":true}`)}, nil
+				return &agent.Result{Output: []byte(`{"status":"completed","summary":"repair check fixture","code_change_needed":true}`)}, nil
 			}}
 			sctx := newTestContextWithDBRecords(t, ag, dir, baseSHA, headSHA, config.Commands{})
 			sctx.Config = config.Merge(config.DefaultGlobalConfig(), repo)
@@ -1315,7 +1315,7 @@ func TestCIStep_FixPromptPrefersSimplificationOverMachinery(t *testing.T) {
 		name: "test",
 		runFn: func(ctx context.Context, opts agent.RunOpts) (*agent.Result, error) {
 			capturedPrompt = opts.Prompt
-			return &agent.Result{}, nil
+			return &agent.Result{Output: []byte(`{"status":"completed","summary":"repair checks","code_change_needed":true}`)}, nil
 		},
 	}
 	sctx := newTestContext(t, ag, dir, baseSHA, headSHA, config.Commands{})
@@ -1365,7 +1365,7 @@ func TestCIStep_FixPromptClosesTheInvariantAcrossSiblingSites(t *testing.T) {
 				name: "test",
 				runFn: func(ctx context.Context, opts agent.RunOpts) (*agent.Result, error) {
 					capturedPrompt = opts.Prompt
-					return &agent.Result{}, nil
+					return &agent.Result{Output: []byte(`{"status":"completed","summary":"repair checks","code_change_needed":true}`)}, nil
 				},
 			}
 			sctx := newTestContext(t, ag, dir, baseSHA, headSHA, config.Commands{})
@@ -1397,7 +1397,7 @@ func TestCIStep_FixPromptDistinguishesCodeDefectFromExternalFailure(t *testing.T
 		name: "test",
 		runFn: func(ctx context.Context, opts agent.RunOpts) (*agent.Result, error) {
 			capturedPrompt = opts.Prompt
-			return &agent.Result{}, nil
+			return &agent.Result{Output: []byte(`{"status":"completed","summary":"repair checks","code_change_needed":true}`)}, nil
 		},
 	}
 	sctx := newTestContext(t, ag, dir, baseSHA, headSHA, config.Commands{})
@@ -1435,7 +1435,7 @@ func TestCIStep_HangingFixAgentFailsAfterTimeout(t *testing.T) {
 		name: "hanging-ci-fix-agent",
 		runFn: func(ctx context.Context, _ agent.RunOpts) (*agent.Result, error) {
 			<-ctx.Done()
-			return &agent.Result{}, nil
+			return &agent.Result{Output: []byte(`{"status":"completed","summary":"repair checks","code_change_needed":true}`)}, nil
 		},
 	}
 	sctx := newTestContext(t, ag, dir, baseSHA, headSHA, config.Commands{})
@@ -1460,7 +1460,7 @@ func TestCIStep_FixAgentSuccessfulReturnAfterTimeoutFailsWithoutCommit(t *testin
 				return nil, err
 			}
 			<-ctx.Done()
-			return &agent.Result{}, nil
+			return &agent.Result{Output: []byte(`{"status":"completed","summary":"repair checks","code_change_needed":true}`)}, nil
 		},
 	}
 	sctx := newTestContext(t, ag, dir, baseSHA, headSHA, config.Commands{})
@@ -1567,7 +1567,7 @@ func TestCIStep_FixAfterATimedOutRepairRevalidatesTheRecordedCommit(t *testing.T
 		runFn: func(ctx context.Context, _ agent.RunOpts) (*agent.Result, error) {
 			calls++
 			if calls > 1 {
-				return &agent.Result{Output: json.RawMessage(`{"summary":"the recorded repair already fixes it","code_change_needed":true}`)}, nil
+				return &agent.Result{Output: json.RawMessage(`{"summary":"the recorded repair already fixes it","status":"completed","code_change_needed":true}`)}, nil
 			}
 			if err := os.WriteFile(filepath.Join(dir, "repair.txt"), []byte("fixed"), 0o644); err != nil {
 				return nil, err
@@ -1722,7 +1722,7 @@ func TestCIStep_AutoFixUsesOnlySelectedFindings(t *testing.T) {
 		name: "test",
 		runFn: func(ctx context.Context, opts agent.RunOpts) (*agent.Result, error) {
 			capturedPrompt = opts.Prompt
-			return &agent.Result{}, nil
+			return &agent.Result{Output: []byte(`{"status":"completed","summary":"repair checks","code_change_needed":true}`)}, nil
 		},
 	}
 
@@ -1914,7 +1914,7 @@ func TestCIStep_FixPromptPrefersRemovalOfUnrequiredPaths(t *testing.T) {
 		name: "test",
 		runFn: func(ctx context.Context, opts agent.RunOpts) (*agent.Result, error) {
 			capturedPrompt = opts.Prompt
-			return &agent.Result{}, nil
+			return &agent.Result{Output: []byte(`{"status":"completed","summary":"repair checks","code_change_needed":true}`)}, nil
 		},
 	}
 	sctx := newTestContext(t, ag, dir, baseSHA, headSHA, config.Commands{})

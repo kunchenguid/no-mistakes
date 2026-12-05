@@ -46,7 +46,7 @@ func TestCIStep_FixPromptIncludesSummaryBudget(t *testing.T) {
 				var prompt string
 				ag := &mockAgent{name: "test", runFn: func(_ context.Context, opts agent.RunOpts) (*agent.Result, error) {
 					prompt = opts.Prompt
-					return &agent.Result{Output: json.RawMessage(`{"summary":"external check failure","code_change_needed":false}`)}, nil
+					return &agent.Result{Output: json.RawMessage(`{"summary":"external check failure","status":"completed","code_change_needed":false}`)}, nil
 				}}
 				sctx := newTestContext(t, ag, dir, base, head, config.Commands{})
 				sctx.Config.Commit.FixMessage = tc.template
@@ -84,7 +84,7 @@ func TestCIStep_ConciseRepairSummaryPreservesDiagnosticLog(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(opts.CWD, "ci-fix.txt"), []byte("fixed"), 0o644); err != nil {
 			return nil, err
 		}
-		return &agent.Result{Output: json.RawMessage(`{"summary":"` + summary + `","code_change_needed":true}`)}, nil
+		return &agent.Result{Output: json.RawMessage(`{"summary":"` + summary + `","status":"completed","code_change_needed":true}`)}, nil
 	}}
 	sctx := newTestContextWithDBRecords(t, ag, dir, base, head, config.Commands{})
 	sctx.Config.CI.RevalidateRepairs = true

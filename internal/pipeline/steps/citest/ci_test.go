@@ -211,7 +211,7 @@ func TestCIStep_Execute_FixMode_RemoteAlreadyUpdatedDoesNotReturnManualIntervent
 	ag := &stepstest.MockAgent{
 		AgentName: "test",
 		RunFn: func(ctx context.Context, opts agent.RunOpts) (*agent.Result, error) {
-			return &agent.Result{}, nil
+			return &agent.Result{Output: []byte(`{"status":"completed","summary":"repair checks","code_change_needed":true}`)}, nil
 		},
 	}
 	sctx := stepstest.NewTestContextWithDBRecords(t, ag, dir, baseSHA, originalHeadSHA, config.Commands{})
