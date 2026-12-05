@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -230,5 +231,45 @@ func TestPRTitleCheck_UnconfiguredRunsNothing(t *testing.T) {
 	}
 	if len(ag.calls) != 1 {
 		t.Fatalf("agent calls = %d", len(ag.calls))
+	}
+}
+
+func TestPRTitleCheck_LongOutputStaysWholeInTheStepLogAndBoundedInFeedback(t *testing.T) {
+	t.Parallel()
+	const middle = "TITLE_CHECK_MIDDLE_ONLY_IN_THE_STEP_LOG"
+	filler := configuredCommandFailureSummaryMaxBytes
+	command := `cat >/dev/null; echo TITLE_CHECK_HEAD; head -c ` + strconv.Itoa(filler) + ` /dev/zero | tr '\0' a; echo; echo ` + middle +
+		`; head -c ` + strconv.Itoa(filler) + ` /dev/zero | tr '\0' b; echo; echo TITLE_CHECK_TAIL; exit 1`
+	ag := titleSequenceAgent("chore: add widget export", "chore: still rejected")
+	sctx, _, logFile := titleCheckedPRContext(t, ag, command, 1)
+	var fileLog strings.Builder
+	sctx.LogFile = func(s string) { fileLog.WriteString(s) }
+
+	_, err := (&PRStep{}).Execute(sctx)
+	if err == nil || !strings.Contains(err.Error(), "still fails pr.title_check after 1 redraft(s)") {
+		t.Fatalf("error = %v, want an exhausted title check", err)
+	}
+	if !strings.Contains(fileLog.String(), middle) || !strings.Contains(fileLog.String(), "TITLE_CHECK_TAIL") {
+		t.Fatal("the step log does not keep the complete title check output")
+	}
+	if len(ag.calls) != 2 {
+		t.Fatalf("agent calls = %d, want the draft plus one redraft", len(ag.calls))
+	}
+	feedback := map[string]string{"redraft prompt": ag.calls[1].Prompt, "step error": err.Error()}
+	for name, text := range feedback {
+		if strings.Contains(text, middle) {
+			t.Errorf("%s carries the omitted middle of the check output", name)
+		}
+		for _, want := range []string{"TITLE_CHECK_HEAD", "TITLE_CHECK_TAIL", "no-mistakes axi logs --step pr --full"} {
+			if !strings.Contains(text, want) {
+				t.Errorf("%s lacks %q", name, want)
+			}
+		}
+	}
+	if limit := configuredCommandFailureSummaryMaxBytes + 1024; len(err.Error()) > limit {
+		t.Errorf("step error has %d bytes, want at most %d", len(err.Error()), limit)
+	}
+	if logs := ghLog(t, logFile); strings.Contains(logs, "pr create") {
+		t.Fatalf("a rejected title was published:\n%s", logs)
 	}
 }

@@ -79,8 +79,9 @@ func redactPRTitle(sctx *pipeline.StepContext, title string) string {
 
 // runPRTitleCheck runs command in the run worktree with title on stdin. It
 // reports whether the command accepted the title and a bounded copy of its
-// output. Only the step's own cancellation is an error: a non-zero exit, a
-// command that cannot start, and a timeout are all rejections.
+// output; the complete output is kept in the step log. Only the step's own
+// cancellation is an error: a non-zero exit, a command that cannot start, and
+// a timeout are all rejections.
 func (s *PRStep) runPRTitleCheck(sctx *pipeline.StepContext, command, title string) (string, bool, error) {
 	timeout := prTitleCheckTimeout
 	if s.titleCheckTimeout > 0 {
@@ -103,8 +104,7 @@ func (s *PRStep) runPRTitleCheck(sctx *pipeline.StepContext, command, title stri
 	default:
 		output = strings.TrimRight(output, "\n") + fmt.Sprintf("\n(pr.title_check exited with status %d)", exitCode)
 	}
-	summary := strings.TrimSpace(commandFailureSummary(strings.TrimSpace(output), prTitleCheckLabel, types.StepPR))
-	sctx.Log(summary)
+	summary := strings.TrimSpace(logCommandOutput(sctx, strings.TrimSpace(output), prTitleCheckLabel, types.StepPR))
 	return summary, false, nil
 }
 
