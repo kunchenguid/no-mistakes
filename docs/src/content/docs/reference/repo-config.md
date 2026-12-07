@@ -1023,7 +1023,7 @@ Dispatch is best effort. The request identifies the pull request by number and G
 
 The monitor reserves one slot before sending each request and records it against the head it checked. A failed request or one with no recorded result still spends that slot. The local database keeps the count across daemon restarts, fix rounds, and new runs for the same pull request. Reviews requested outside no-mistakes do not spend a slot.
 
-If GitHub accepts a request, the monitor waits for the review within the existing `ci_timeout`. If an eligible head still needs a request and the cap is spent, the CI gate asks for a decision. To allow one extra request for that head, select the request-limit finding with `axi respond --action fix --findings <id>` or with the TUI's fix action. Selecting that finding alone resumes monitoring without running a fix agent.
+If GitHub accepts a request, or answers HTTP 409 because a review is already pending, the monitor waits for the review within the existing `ci_timeout`. A 409 still spends the reserved slot. If an eligible head still needs a request and the cap is spent, the CI gate asks for a decision. To allow one extra request for that head, select the request-limit finding with `axi respond --action fix --findings <id>` or with the TUI's fix action. Selecting that finding alone resumes monitoring without running a fix agent.
 
 A request error also parks the gate, including an error during the final eligibility read before the monitor reserves an attempt. A reserved attempt with no recorded result also parks the gate. The monitor reserves at most one attempt per head. You can check or request a review on GitHub.
 
