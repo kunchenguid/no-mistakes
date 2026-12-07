@@ -50,15 +50,17 @@ const documentScopeDiscipline = `Scope discipline:
 - Prefer consolidation, deletion, and pointers to the owner over addition and synchronization.`
 
 // housekeepingLintSection adds the agent-driven lint duty to the combined
-// document+lint pass.
+// document+lint pass. Its scope rules are a hard bound, not advice: a lint fix
+// outside the diff is a change the author never wrote and review never read.
 const housekeepingLintSection = `
 
 Combined lint duty (same pass - no separate lint agent will run):
-- Discover the configured linters and formatters for this repository.
-- Run the relevant checks, preferring only the changed files when possible.
-- Apply safe formatter, linter, and static-analysis fixes yourself, then re-run the relevant checks.
+- Fix lint, format, and static-analysis issues only in files the change itself modified (the changed-files list above). Do not lint, format, or "tidy" any file outside it, even when a tool reports an issue there.
+- Use only the linters and formatters the repository configures (config files, pre-commit, CI, Makefile targets). When the repository configures none, do not pick a tool from PATH or apply a style of your own: make no lint edits, and say so in the summary.
+- Apply safe, mechanical, behavior-preserving fixes, then re-run the relevant checks.
+- Never change executable behavior or tests. Never change file modes or permissions: a mode change is not a lint fix.
 - Do not run tests or broader behavioral validation.
-- Report only unresolved lint, format, or static-analysis issues as findings with "category" set to "lint". Do not report lint issues you already fixed.
+- Report only unresolved lint, format, or static-analysis issues in changed files as findings with "category" set to "lint". Do not report lint issues you already fixed.
 
 Set "category" on every finding: "documentation" for documentation findings, "lint" for lint findings.`
 
@@ -130,7 +132,12 @@ func (s *DocumentStep) Execute(sctx *pipeline.StepContext) (*pipeline.StepOutcom
 		sctx.Log("updating documentation...")
 	}
 
-	prompt := s.buildPrompt(sctx, baseSHA, ignorePatterns, combinedLint)
+	changedPaths, err := git.Run(ctx, sctx.WorkDir, "diff", "--name-only", "-z", "--no-renames", baseSHA+".."+sctx.Run.HeadSHA)
+	if err != nil {
+		return nil, fmt.Errorf("get changed paths for the housekeeping prompt: %w", err)
+	}
+
+	prompt := s.buildPrompt(sctx, baseSHA, ignorePatterns, changedPathList(changedPaths), combinedLint)
 	schema := findingsSchema
 	purpose := "document"
 	if combinedLint {
@@ -226,7 +233,7 @@ func validateDocumentAnalyzerFindings(raw []byte, findings *Findings, changesCom
 // buildPrompt assembles the document (or combined document+lint) prompt: the
 // placement policy, scope discipline, trusted repository-specific policy,
 // the task, and - in combined mode - the lint duty.
-func (s *DocumentStep) buildPrompt(sctx *pipeline.StepContext, baseSHA, ignorePatterns string, combinedLint bool) string {
+func (s *DocumentStep) buildPrompt(sctx *pipeline.StepContext, baseSHA, ignorePatterns string, changedPaths []string, combinedLint bool) string {
 	historySection := executionContextPromptSection(sctx.WorkDir) + roundHistoryPromptSection(sctx) + userIntentPromptSection(sctx)
 
 	intro := "Keep the project documentation accurate for this change."
@@ -249,7 +256,7 @@ Context:
 - base branch: %s
 - ignore patterns: %s
 
-%s
+%s%s
 
 %s%s%s
 
@@ -281,6 +288,7 @@ Rules:
 		sctx.Run.HeadSHA,
 		effectivePRBaseBranch(sctx),
 		ignorePatterns,
+		changedFilesPromptSection(changedPaths),
 		documentPlacementPolicy,
 		documentScopeDiscipline,
 		repositoryDocumentPolicySection(sctx),
@@ -297,6 +305,23 @@ Previous findings to address:
 ` + sanitizedPreviousFindingsForPrompt(sctx.PreviousFindings)
 	}
 	return prompt
+}
+
+// changedFilesPromptSection lists the files the change itself modified, so the
+// lint duty has a concrete bound to stay inside instead of an advisory
+// instruction to "prefer" the changed files. An empty list is stated
+// explicitly: with nothing to lint, the duty has nothing to do.
+func changedFilesPromptSection(changedPaths []string) string {
+	if len(changedPaths) == 0 {
+		return "Changed files: none (there is nothing for the lint duty to touch)."
+	}
+	var b strings.Builder
+	b.WriteString("Changed files (the only files the lint duty may touch):")
+	for _, path := range changedPaths {
+		b.WriteString("\n- ")
+		b.WriteString(path)
+	}
+	return b.String()
 }
 
 // trustedDocumentPolicySection renders the repository-specific documentation

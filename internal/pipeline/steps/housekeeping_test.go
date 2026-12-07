@@ -60,8 +60,14 @@ func TestDocumentStep_CombinedPassCoversBothDutiesAndSplitsFindings(t *testing.T
 	if !strings.Contains(prompt, "Combined lint duty") {
 		t.Fatalf("combined prompt missing the lint duty:\n%s", prompt)
 	}
-	if !strings.Contains(prompt, "Discover the configured linters and formatters") {
-		t.Fatal("combined prompt lost the lint discovery responsibility")
+	if !strings.Contains(prompt, "Fix lint, format, and static-analysis issues only in files the change itself modified") {
+		t.Fatal("combined prompt lost the changed-files bound on the lint duty")
+	}
+	if !strings.Contains(prompt, "When the repository configures none, do not pick a tool from PATH") {
+		t.Fatal("combined prompt lost the configured-linter-only rule")
+	}
+	if !strings.Contains(prompt, "Never change file modes or permissions") {
+		t.Fatal("combined prompt lost the file-mode prohibition")
 	}
 	if !strings.Contains(prompt, "exactly one authoritative owner document") {
 		t.Fatal("combined prompt lost the documentation placement policy")
@@ -398,5 +404,75 @@ func TestPipeline_ConfiguredLintCommandStaysFirstClassGate(t *testing.T) {
 	}
 	if outcome.ExitCode != 3 {
 		t.Fatalf("exit code = %d, want 3", outcome.ExitCode)
+	}
+}
+
+// TestDocumentStep_CombinedLintDutyNamesTheChangedFiles proves the lint duty is
+// bounded by a concrete list of the files the change modified, not by an
+// advisory instruction to prefer them. Without the list, an agent that discovers
+// a formatter on PATH can reformat the whole tree - which is exactly how a
+// one-paragraph docs change once shipped unrelated reformatting of three Python
+// files in a repo that configured no linter at all.
+func TestDocumentStep_CombinedLintDutyNamesTheChangedFiles(t *testing.T) {
+	t.Parallel()
+	dir, baseSHA, headSHA := setupGitRepo(t)
+
+	ag := &mockAgent{
+		name: "test",
+		runFn: func(ctx context.Context, opts agent.RunOpts) (*agent.Result, error) {
+			return &agent.Result{Output: json.RawMessage(`{"findings":[],"summary":"noop"}`)}, nil
+		},
+	}
+	sctx := newHousekeepingContext(t, ag, dir, baseSHA, headSHA, config.Commands{})
+
+	if _, err := (&DocumentStep{}).Execute(sctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(ag.calls) != 1 {
+		t.Fatalf("combined pass must be one agent invocation, got %d", len(ag.calls))
+	}
+	prompt := ag.calls[0].Prompt
+	// The template repo's only change on this branch is feature.txt.
+	if !strings.Contains(prompt, "Changed files (the only files the lint duty may touch):") {
+		t.Fatalf("combined prompt missing the changed-files bound:\n%s", prompt)
+	}
+	if !strings.Contains(prompt, "- feature.txt") {
+		t.Fatalf("combined prompt does not name the changed file:\n%s", prompt)
+	}
+}
+
+// TestLintStep_FallbackPromptNamesTheChangedFiles proves the standalone agent
+// lint pass - the one that runs when no commands.lint is configured and no
+// housekeeping result is reusable - carries the same changed-files bound as the
+// combined pass, so the two prompts cannot drift apart.
+func TestLintStep_FallbackPromptNamesTheChangedFiles(t *testing.T) {
+	t.Parallel()
+	dir, baseSHA, headSHA := setupGitRepo(t)
+
+	ag := &mockAgent{
+		name: "test",
+		runFn: func(ctx context.Context, opts agent.RunOpts) (*agent.Result, error) {
+			return &agent.Result{Output: json.RawMessage(`{"findings":[],"summary":"noop"}`)}, nil
+		},
+	}
+	sctx := newHousekeepingContext(t, ag, dir, baseSHA, headSHA, config.Commands{})
+	// Fixing skips the stashed housekeeping result so the full agent pass runs.
+	sctx.Fixing = true
+
+	if _, err := (&LintStep{}).Execute(sctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(ag.calls) != 1 {
+		t.Fatalf("fallback lint pass must be one agent invocation, got %d", len(ag.calls))
+	}
+	prompt := ag.calls[0].Prompt
+	if !strings.Contains(prompt, "Changed files (the only files the lint duty may touch):") {
+		t.Fatalf("lint prompt missing the changed-files bound:\n%s", prompt)
+	}
+	if !strings.Contains(prompt, "- feature.txt") {
+		t.Fatalf("lint prompt does not name the changed file:\n%s", prompt)
+	}
+	if strings.Contains(prompt, "when possible") {
+		t.Fatal("lint prompt still carries the advisory 'when possible' wording")
 	}
 }
