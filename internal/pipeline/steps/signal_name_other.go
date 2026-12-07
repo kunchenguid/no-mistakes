@@ -2,12 +2,6 @@
 
 package steps
 
-import (
-	"fmt"
-	"syscall"
-)
+import "os/exec"
 
-// signalName names a signal by number: only POSIX reports signal provenance.
-func signalName(sig syscall.Signal) string {
-	return fmt.Sprintf("signal %d", int(sig))
-}
+func terminatingSignal(*exec.ExitError) string { return "" }

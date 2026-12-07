@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -131,6 +130,7 @@ func TestShellCommandResult_ReportsTerminatingSignal(t *testing.T) {
 	}{
 		{"exit 0", "", 0},
 		{"exit 1", "", 1},
+		{"exit 129", "SIGHUP", 129},
 		{"exit 143", "SIGTERM", 143},
 		{"exit 137", "SIGKILL", 137},
 		{"exit 139", "", 139},
@@ -138,7 +138,7 @@ func TestShellCommandResult_ReportsTerminatingSignal(t *testing.T) {
 		// A direct signal is named whatever it is, not only the inferred four.
 		{"kill -USR1 $$", "SIGUSR1", -1},
 	} {
-		result, err := runShellCommandResult(context.Background(), t.TempDir(), nil, tc.command, 0, nil)
+		result, err := runShellCommandResult(context.Background(), t.TempDir(), nil, tc.command, 0, nil, true)
 		if err != nil || result.Signal != tc.signal || result.ExitCode != tc.exit {
 			t.Errorf("%q = (%+v, %v), want signal %q and exit %d", tc.command, result, err, tc.signal, tc.exit)
 		}
@@ -159,6 +159,7 @@ func TestShellCommandResult_PipelineCancellationIsNotAttributedToASignal(t *test
 		// A wrapper that turns the cancellation's SIGTERM into exit 130 must
 		// not be reported as a SIGINT kill.
 		{"trapped cancellation", "trap 'exit 130' TERM; touch started; sleep 30 & wait", 130},
+		{"trapped cancellation with exit 137", "trap 'exit 137' TERM; touch started; sleep 30 & wait", 137},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -183,7 +184,7 @@ func TestShellCommandResult_PipelineCancellationIsNotAttributedToASignal(t *test
 					}
 				}
 			}()
-			result, err := runShellCommandResult(ctx, dir, nil, tc.command, 0, nil)
+			result, err := runShellCommandResult(ctx, dir, nil, tc.command, 0, nil, true)
 			if deadline.Err() != nil {
 				t.Fatal("the command never signalled it had started")
 			}
@@ -194,27 +195,75 @@ func TestShellCommandResult_PipelineCancellationIsNotAttributedToASignal(t *test
 	}
 }
 
-func TestTerminatingSignal_CancellationOnlyClaimsTheSignalsItSends(t *testing.T) {
+func TestLintStep_LateCancellationPreservesSignalFailure(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX signal fixtures")
 	}
 	t.Parallel()
-	cancelled, cancel := context.WithCancel(context.Background())
-	cancel()
-	for _, tc := range []struct{ kill, want string }{
-		// Cancellation sends SIGTERM then SIGKILL, so those are its own.
-		{"TERM", ""},
-		{"KILL", ""},
-		// Cancellation never sends SIGUSR1, so it stays attributed.
-		{"USR1", "SIGUSR1"},
+	const pipeHolder = `
+(
+  trap 'touch draining; while [ ! -f release ]; do sleep 0.05; done; exit 0' TERM
+  touch holder-ready
+  while :; do sleep 0.05; done
+) &
+while [ ! -f holder-ready ]; do sleep 0.05; done
+`
+	for _, tc := range []struct {
+		name, termination, diagnostic string
+		local                         bool
+	}{
+		{"configured command", "kill -TERM $$", "lint command killed by SIGTERM", false},
+		{"last local check", "sh -c 'kill -INT $$'; exit $?", "machine-local lint check killed by SIGINT", true},
 	} {
-		var ee *exec.ExitError
-		if err := exec.Command("sh", "-c", "kill -"+tc.kill+" $$").Run(); !errors.As(err, &ee) {
-			t.Fatalf("kill -%s: err = %v, want an exit error", tc.kill, err)
-		}
-		if got := terminatingSignal(cancelled, ee); got != tc.want {
-			t.Errorf("cancelled kill -%s = %q, want %q", tc.kill, got, tc.want)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir, baseSHA, headSHA := setupGitRepo(t)
+			command := pipeHolder + tc.termination
+			sctx := newTestContextWithDBRecords(t, noAgentCalls(t), dir, baseSHA, headSHA, config.Commands{Lint: command})
+			if tc.local {
+				sctx.Config.Commands.Lint = "exit 0"
+				sctx.Config.CommandOverrides = map[string]config.CommandOverride{"lint": {Additional: []string{command}}}
+			}
+			deadline, stop := context.WithTimeout(context.Background(), 10*time.Second)
+			defer stop()
+			ctx, cancel := context.WithCancel(deadline)
+			defer cancel()
+			sctx.Ctx = ctx
+			done := make(chan error, 1)
+			go func() {
+				outcome, err := (&LintStep{}).Execute(sctx)
+				if outcome != nil {
+					err = fmt.Errorf("signal should fail without findings, got outcome %+v and error %v", outcome, err)
+				}
+				done <- err
+			}()
+			poll := time.NewTicker(10 * time.Millisecond)
+			defer poll.Stop()
+			for {
+				if _, err := os.Stat(filepath.Join(dir, "draining")); err == nil {
+					break
+				}
+				select {
+				case err := <-done:
+					t.Fatalf("lint returned before output draining: %v", err)
+				case <-deadline.Done():
+					t.Fatal("the pipe holder did not receive SIGTERM from process cleanup")
+				case <-poll.C:
+				}
+			}
+			cancel()
+			if err := os.WriteFile(filepath.Join(dir, "release"), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case err := <-done:
+				if err == nil || !strings.Contains(err.Error(), tc.diagnostic) {
+					t.Fatalf("lint error = %v, want %q", err, tc.diagnostic)
+				}
+			case <-deadline.Done():
+				t.Fatal("lint did not finish after the pipe holder was released")
+			}
+		})
 	}
 }
 

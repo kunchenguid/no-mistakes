@@ -7,7 +7,6 @@ import (
 
 	"github.com/kunchenguid/no-mistakes/internal/agent"
 	"github.com/kunchenguid/no-mistakes/internal/pipeline"
-	"github.com/kunchenguid/no-mistakes/internal/shellenv"
 	"github.com/kunchenguid/no-mistakes/internal/types"
 )
 
@@ -27,19 +26,14 @@ func (s *LintStep) Execute(sctx *pipeline.StepContext) (*pipeline.StepOutcome, e
 	if sctx.Config.Commands.Lint == "" {
 		declareStepCommandOverrides(sctx, "lint")
 	}
-	output, results, err := runConfiguredChecksUntil(sctx, "lint", "", true)
+	output, results, err := runConfiguredChecks(sctx, "lint", "")
 	projectedOutput := logConfiguredCommandOutput(sctx, output, types.StepLint)
 	if err != nil {
-		return nil, fmt.Errorf("run local lint checks: %w", attributeOOMKill(err))
+		return nil, fmt.Errorf("run local lint checks: %w", err)
 	}
 	failed := failedChecks(results)
 	if len(failed) == 0 {
 		return outcome, nil
-	}
-	for _, result := range failed {
-		if result.Signal != "" {
-			return nil, result.killedError("lint")
-		}
 	}
 	findings := Findings{}
 	if outcome.Findings != "" {
@@ -215,16 +209,13 @@ Previous lint findings to address:
 	}
 	declareStepCommandOverrides(sctx, "lint")
 	sctx.Log(fmt.Sprintf("running linter: %s", lintCmd))
-	result, err := executeRepositoryCommandResult(sctx, "lint", lintCmd)
+	result, err := (checkResult{Command: lintCmd}).execute(sctx, "lint")
 	if err != nil {
 		logConfiguredCommandOutput(sctx, result.Output, types.StepLint)
-		return nil, fmt.Errorf("run lint command: %w", attributeOOMKill(err))
+		return nil, fmt.Errorf("run lint command: %w", err)
 	}
 
 	projectedOutput := logConfiguredCommandOutput(sctx, result.Output, types.StepLint)
-	if result.Signal != "" {
-		return nil, checkResult{Command: lintCmd, Signal: result.Signal}.killedError("lint")
-	}
 	exitCode := result.ExitCode
 
 	if exitCode != 0 {
@@ -247,15 +238,6 @@ Previous lint findings to address:
 
 	sctx.Log("lint passed")
 	return &pipeline.StepOutcome{FixSummary: fixSummary}, nil
-}
-
-// attributeOOMKill names the SIGKILL behind a confirmed out-of-memory kill,
-// keeping errors.Is(err, shellenv.ErrOutOfMemory).
-func attributeOOMKill(err error) error {
-	if errors.Is(err, shellenv.ErrOutOfMemory) {
-		return fmt.Errorf("killed by SIGKILL: %w", err)
-	}
-	return err
 }
 
 // lintOutcomeFromHousekeeping reports the lint findings the combined

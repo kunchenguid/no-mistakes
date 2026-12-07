@@ -1,11 +1,13 @@
 package steps
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
 	"github.com/kunchenguid/no-mistakes/internal/config"
 	"github.com/kunchenguid/no-mistakes/internal/pipeline"
+	"github.com/kunchenguid/no-mistakes/internal/shellenv"
 )
 
 func runRepositoryCommand(sctx *pipeline.StepContext, name, command string) (string, int, error) {
@@ -28,12 +30,7 @@ func declareStepCommandOverrides(sctx *pipeline.StepContext, name string) {
 }
 
 func executeRepositoryCommand(sctx *pipeline.StepContext, name, command string) (string, int, error) {
-	result, err := executeRepositoryCommandResult(sctx, name, command)
-	return result.Output, result.ExitCode, err
-}
-
-func executeRepositoryCommandResult(sctx *pipeline.StepContext, name, command string) (shellCommandResult, error) {
-	return runShellCommandResult(sctx.Ctx, sctx.WorkDir, configuredCommandEnvironment(sctx), command, sctx.Config.CommandOverrides[name].Nice, nil)
+	return runShellCommandWithPriority(sctx.Ctx, sctx.WorkDir, configuredCommandEnvironment(sctx), command, sctx.Config.CommandOverrides[name].Nice)
 }
 
 // commandOverrideDeclaration states every machine-local override applied to a
@@ -63,18 +60,37 @@ type checkResult struct {
 	Local    bool
 	ExitCode int
 	Output   string
-	// Signal names the OS signal that ended the check, or is empty.
-	Signal string
+}
+
+func (r checkResult) execute(sctx *pipeline.StepContext, name string) (shellCommandResult, error) {
+	isLint := name == "lint"
+	result, err := runShellCommandResult(sctx.Ctx, sctx.WorkDir, configuredCommandEnvironment(sctx), r.Command, sctx.Config.CommandOverrides[name].Nice, nil, isLint)
+	if result.Signal != "" {
+		return result, r.killedError(name, result.Signal)
+	}
+	if isLint {
+		err = attributeOOMKill(err)
+	}
+	return result, err
 }
 
 // killedError reports a check an OS signal ended. Its validation did not
 // complete, so the step fails instead of starting a fix round.
-func (r checkResult) killedError(name string) error {
+func (r checkResult) killedError(name, signal string) error {
 	const consequence = "validation did not complete, so no further fix round will start; re-run once the command can finish"
 	if r.Local {
-		return fmt.Errorf("machine-local %s check killed by %s (%s): %s", name, r.Signal, consequence, r.Command)
+		return fmt.Errorf("machine-local %s check killed by %s (%s): %s", name, signal, consequence, r.Command)
 	}
-	return fmt.Errorf("%s command killed by %s (%s): %s", name, r.Signal, consequence, r.Command)
+	return fmt.Errorf("%s command killed by %s (%s): %s", name, signal, consequence, r.Command)
+}
+
+// attributeOOMKill names the SIGKILL behind a confirmed out-of-memory kill,
+// keeping errors.Is(err, shellenv.ErrOutOfMemory).
+func attributeOOMKill(err error) error {
+	if errors.Is(err, shellenv.ErrOutOfMemory) {
+		return fmt.Errorf("killed by SIGKILL: %w", err)
+	}
+	return err
 }
 
 func (r checkResult) description(name string) string {
@@ -97,13 +113,6 @@ func failedChecks(results []checkResult) []checkResult {
 // runConfiguredChecks runs the repository command (when nonempty) followed by
 // the operator's machine-local additional checks for name.
 func runConfiguredChecks(sctx *pipeline.StepContext, name, command string) (string, []checkResult, error) {
-	return runConfiguredChecksUntil(sctx, name, command, false)
-}
-
-// runConfiguredChecksUntil is runConfiguredChecks that, with stopOnSignal,
-// returns as soon as a check is ended by an OS signal, so a later check can
-// neither delay nor mask that failure.
-func runConfiguredChecksUntil(sctx *pipeline.StepContext, name, command string, stopOnSignal bool) (string, []checkResult, error) {
 	override := sctx.Config.CommandOverrides[name]
 	checks := []checkResult{}
 	if command != "" {
@@ -123,19 +132,15 @@ func runConfiguredChecksUntil(sctx *pipeline.StepContext, name, command string, 
 		} else if len(override.Additional) > 0 {
 			fmt.Fprintf(&output, "\nconfigured %s command: %s\n", name, checks[i].Command)
 		}
-		result, err := executeRepositoryCommandResult(sctx, name, checks[i].Command)
+		result, err := checks[i].execute(sctx, name)
 		output.WriteString(result.Output)
 		if err != nil {
 			return output.String(), checks[:i], err
 		}
 		checks[i].ExitCode = result.ExitCode
 		checks[i].Output = result.Output
-		checks[i].Signal = result.Signal
 		if len(override.Additional) > 0 {
 			fmt.Fprintf(&output, "\nexit code: %d\n", result.ExitCode)
-		}
-		if stopOnSignal && result.Signal != "" {
-			return output.String(), checks[:i+1], nil
 		}
 	}
 	return output.String(), checks, nil

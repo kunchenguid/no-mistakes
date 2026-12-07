@@ -11,7 +11,6 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
-	"syscall"
 
 	"github.com/kunchenguid/no-mistakes/internal/git"
 	"github.com/kunchenguid/no-mistakes/internal/pipeline"
@@ -368,7 +367,7 @@ func runStepShellCommandWithInput(sctx *pipeline.StepContext, ctx context.Contex
 }
 
 func runShellCommandWithInput(ctx context.Context, dir string, env []string, cmdStr string, nice int, stdin io.Reader) (string, int, error) {
-	result, err := runShellCommandResult(ctx, dir, env, cmdStr, nice, stdin)
+	result, err := runShellCommandResult(ctx, dir, env, cmdStr, nice, stdin, false)
 	return result.Output, result.ExitCode, err
 }
 
@@ -381,7 +380,7 @@ type shellCommandResult struct {
 	Signal   string
 }
 
-func runShellCommandResult(ctx context.Context, dir string, env []string, cmdStr string, nice int, stdin io.Reader) (shellCommandResult, error) {
+func runShellCommandResult(ctx context.Context, dir string, env []string, cmdStr string, nice int, stdin io.Reader, attributeSignals bool) (shellCommandResult, error) {
 	var cmd *exec.Cmd
 	if runtime.GOOS == "windows" {
 		cmd = exec.CommandContext(ctx, "cmd.exe", "/c", cmdStr)
@@ -406,42 +405,23 @@ func runShellCommandResult(ctx context.Context, dir string, env []string, cmdStr
 	if stdin != nil {
 		cmd.Stdin = stdin
 	}
-	out, err := shellenv.CombinedOutputShellCommand(cmd)
+	var out []byte
+	var err error
+	var cancellationSent bool
+	if attributeSignals {
+		out, cancellationSent, err = shellenv.CombinedOutputShellCommandTrackingCancellation(cmd)
+	} else {
+		out, err = shellenv.CombinedOutputShellCommand(cmd)
+	}
 	if err != nil {
 		if ee, ok := err.(*exec.ExitError); ok {
-			return shellCommandResult{Output: string(out), ExitCode: ee.ExitCode(), Signal: terminatingSignal(ctx, ee)}, nil
+			result := shellCommandResult{Output: string(out), ExitCode: ee.ExitCode()}
+			if attributeSignals && !cancellationSent {
+				result.Signal = terminatingSignal(ee)
+			}
+			return result, nil
 		}
 		return shellCommandResult{Output: string(out), ExitCode: -1}, fmt.Errorf("run command %q: %w", cmdStr, err)
 	}
 	return shellCommandResult{Output: string(out)}, nil
-}
-
-// terminatingSignal names the OS signal that ended a command, or returns ""
-// when the command exited on its own or the pipeline's own cancellation may
-// have ended it, so that cancellation keeps its existing path.
-func terminatingSignal(ctx context.Context, ee *exec.ExitError) string {
-	cancelled := ctx.Err() != nil
-	if ws, ok := ee.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
-		sig := ws.Signal()
-		// Cancellation sends only SIGTERM then SIGKILL to the command's group,
-		// so any other signal still belongs to whoever sent it.
-		if cancelled && (sig == syscall.SIGTERM || sig == syscall.SIGKILL) {
-			return ""
-		}
-		return signalName(sig)
-	}
-	// An exit code is only the shell's report. After cancellation a command
-	// may exit with any code while handling SIGTERM (trap 'exit 130' TERM),
-	// so nothing is inferred then. cmd.exe and taskkill report no POSIX
-	// signal provenance at all.
-	if cancelled || runtime.GOOS == "windows" {
-		return ""
-	}
-	// sh -c reports a child killed by signal N as exit 128+N. Infer only the
-	// termination signals; other codes in that range stay ordinary exits.
-	switch sig := syscall.Signal(ee.ExitCode() - 128); sig {
-	case syscall.SIGHUP, syscall.SIGINT, syscall.SIGKILL, syscall.SIGTERM:
-		return signalName(sig)
-	}
-	return ""
 }
