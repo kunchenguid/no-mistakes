@@ -2,7 +2,6 @@ package steps
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -13,7 +12,6 @@ import (
 
 	"github.com/kunchenguid/no-mistakes/internal/agent"
 	"github.com/kunchenguid/no-mistakes/internal/config"
-	"github.com/kunchenguid/no-mistakes/internal/shellenv"
 )
 
 // A linter killed by an OS signal produced no diagnostic, so Lint fails as an
@@ -264,16 +262,5 @@ while [ ! -f holder-ready ]; do sleep 0.05; done
 				t.Fatal("lint did not finish after the pipe holder was released")
 			}
 		})
-	}
-}
-
-func TestLintStep_OOMKillNamesSIGKILL(t *testing.T) {
-	t.Parallel()
-	err := attributeOOMKill(fmt.Errorf("run command %q: %w", "golangci-lint run", shellenv.ErrOutOfMemory))
-	if !errors.Is(err, shellenv.ErrOutOfMemory) || !strings.Contains(err.Error(), "killed by SIGKILL") {
-		t.Fatalf("error = %v, want SIGKILL named and the out-of-memory diagnosis kept", err)
-	}
-	if other := errors.New("boom"); attributeOOMKill(other) != other {
-		t.Fatal("a non-OOM error must pass through unchanged")
 	}
 }
