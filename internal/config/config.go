@@ -620,6 +620,13 @@ type PRRaw struct {
 	// TitleFormat controls PR title rendering when set. It is a non-executing
 	// repository convention and is therefore read from the pushed branch.
 	TitleFormat *string `yaml:"title_format"`
+	// TitleCheck is a shell command the PR step runs with the final title on
+	// stdin before publishing it, and TitleCheckAttempts bounds the redrafts a
+	// failing drafted title gets. Both are trusted-only even when
+	// allow_repo_commands is enabled: the command executes, and the branch it
+	// checks must not be able to change or disable it.
+	TitleCheck         string `yaml:"title_check"`
+	TitleCheckAttempts *int   `yaml:"title_check_attempts"`
 }
 
 // PathInstruction is one glob-scoped block of review guidance. Path follows the
@@ -967,6 +974,7 @@ type CI struct {
 // RebaseRaw is the YAML representation of rebase-step settings.
 type RebaseRaw struct {
 	Strategy string `yaml:"strategy"`
+	Signoff  *bool  `yaml:"signoff"`
 }
 
 // Rebase holds the resolved rebase-step settings.
@@ -994,6 +1002,9 @@ type Rebase struct {
 	// The cost is a merge commit per integration. On a squash-merged default
 	// branch they never reach it; on a merge-committed one they do.
 	Strategy string
+	// Signoff adds the submitting committer's DCO trailer to integration merge
+	// commits. It is opt-in because it certifies the operator's sign-off.
+	Signoff bool
 }
 
 // AutoFix holds resolved per-step auto-fix attempt limits.
@@ -1186,6 +1197,12 @@ type PR struct {
 	// from a matching repository_overrides entry.
 	UpdateText  string
 	TitleFormat string
+	// TitleCheck is the trusted command that must accept the final PR title
+	// before publication. Empty leaves the check off.
+	TitleCheck string
+	// TitleCheckAttempts is how many times a drafted title that fails
+	// TitleCheck is redrafted before the PR step fails.
+	TitleCheckAttempts int
 }
 
 // Document is the resolved document-step config. Instructions come from the
@@ -3441,6 +3458,9 @@ func validatePRRaw(pr PRRaw) error {
 	if err := validatePRIntent(pr.Intent); err != nil {
 		return err
 	}
+	if err := validatePRTitleCheck(pr.TitleCheck, pr.TitleCheckAttempts); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -3681,13 +3701,10 @@ func EffectiveRepoConfig(pushed, trusted *RepoConfig, allowRepoCommands bool) *R
 		// Review, so a pushed branch must not be able to opt its own rebases
 		// out of the maintainer's review.
 		effective.CI = trusted.CI
-		// rebase.strategy is gate-control in the same sense no_ci is. It decides
-		// whether integrating a moved base leaves an auditable merge commit
-		// behind - two parents a resolution can be checked against afterwards -
-		// or rewrites the branch and leaves nothing. A pushed branch must not be
-		// able to opt its own integration out of the shape the maintainer chose,
-		// in either direction, so it is trusted-only regardless of
-		// allow_repo_commands.
+		// rebase.strategy and rebase.signoff are gate-control settings. They
+		// decide the integration shape and whether the operator signs the
+		// resulting merge commit. A pushed branch must not control either
+		// setting, in either direction, regardless of allow_repo_commands.
 		effective.Rebase = trusted.Rebase
 		effective.Push = copyPush(trusted.Push)
 		// test.evidence.branch names the git ref evidence commits are pushed
@@ -3735,6 +3752,12 @@ func EffectiveRepoConfig(pushed, trusted *RepoConfig, allowRepoCommands bool) *R
 		effective.PR.PublishIntent = trusted.PR.PublishIntent
 		effective.PR.Appendix = trusted.PR.Appendix
 		effective.PR.Intent = trusted.PR.Intent
+		// pr.title_check executes, and pr.title_check_attempts spends agent
+		// turns on redrafts; the branch whose title is checked must not be
+		// able to change, disable, or widen either, so both stay trusted-only
+		// regardless of the commands opt-in.
+		effective.PR.TitleCheck = trusted.PR.TitleCheck
+		effective.PR.TitleCheckAttempts = trusted.PR.TitleCheckAttempts
 		effective.Intent.Check = trusted.Intent.Check
 	} else {
 		effective.Document = DocumentRaw{}
@@ -3761,6 +3784,8 @@ func EffectiveRepoConfig(pushed, trusted *RepoConfig, allowRepoCommands bool) *R
 		effective.PR.PublishIntent = nil
 		effective.PR.Appendix = ""
 		effective.PR.Intent = PRIntentRaw{}
+		effective.PR.TitleCheck = ""
+		effective.PR.TitleCheckAttempts = nil
 		effective.Intent.Check = IntentCheckRaw{}
 	}
 	if allowRepoCommands {
@@ -4177,19 +4202,20 @@ func rebaseDefaults() Rebase {
 	return Rebase{Strategy: DefaultRebaseStrategy}
 }
 
-// applyRebaseOverrides applies a raw strategy onto resolved defaults.
-// The value was already validated at parse time, so an unrecognized one cannot
-// reach here; an empty string is treated as "not set" so a repository can
-// comment the key out without inventing a third meaning.
+// applyRebaseOverrides applies raw rebase settings onto resolved defaults.
+// Strategy is validated at parse time; a nil Signoff leaves the inherited
+// value unchanged, while an explicit boolean overrides it.
 func applyRebaseOverrides(dst *Rebase, src *RebaseRaw) {
 	if v := strings.TrimSpace(src.Strategy); v != "" {
 		dst.Strategy = v
 	}
+	if src.Signoff != nil {
+		dst.Signoff = *src.Signoff
+	}
 }
 
 // validateRebaseRaw fails the config closed on an unrecognized rebase.strategy.
-// Silently falling back to the default would let a typo ("merges") quietly keep
-// rewriting history a maintainer asked to stop rewriting.
+// The YAML decoder also enforces that rebase.signoff is a boolean when set.
 func validateRebaseRaw(r RebaseRaw) error {
 	switch strings.TrimSpace(r.Strategy) {
 	case "", RebaseStrategyRebase, RebaseStrategyMerge:
@@ -4350,8 +4376,8 @@ func merge(global *GlobalConfig, repo *RepoConfig, override *RepositoryOverride)
 	ci.Instructions = strings.TrimSpace(repo.CI.Instructions)
 
 	// The repo value is trusted-only (EffectiveRepoConfig sourced it from the
-	// default branch), so a maintainer's chosen integration shape survives a
-	// pushed branch and still overrides the operator's machine-wide default.
+	// default branch), so a maintainer's chosen integration shape and sign-off
+	// policy survive a pushed branch and override the operator's defaults.
 	rebase := rebaseDefaults()
 	applyRebaseOverrides(&rebase, &global.Rebase)
 	applyRebaseOverrides(&rebase, &repo.Rebase)
@@ -4450,6 +4476,11 @@ func merge(global *GlobalConfig, repo *RepoConfig, override *RepositoryOverride)
 	}
 	if repo.PR.TitleFormat != nil {
 		pr.TitleFormat = *repo.PR.TitleFormat
+	}
+	pr.TitleCheck = strings.TrimSpace(repo.PR.TitleCheck)
+	pr.TitleCheckAttempts = DefaultPRTitleCheckAttempts
+	if repo.PR.TitleCheckAttempts != nil {
+		pr.TitleCheckAttempts = *repo.PR.TitleCheckAttempts
 	}
 
 	cfg := &Config{
