@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -216,6 +217,10 @@ func withReviewCoverage(wd, prompt string, a Action) Action {
 // pattern, prefix for `dir/**`, full-path glob otherwise). Paths are
 // returned as an empty, non-nil slice when nothing is reviewable so the
 // field is still reported.
+// deletedCoverageNote matches the checklist's wholly-deleted-file annotation,
+// which follows the path and is not part of it.
+var deletedCoverageNote = regexp.MustCompile(`^(.+) \(deleted(?:, (?:binary|1 line|\d+ lines))?\)$`)
+
 func reviewCoverageForPrompt(wd, prompt string) ([]string, error) {
 	if _, tail, present := strings.Cut(prompt, "\nChanged files this review is held to ("); present {
 		_, tail, _ = strings.Cut(tail, "\n")
@@ -227,6 +232,9 @@ func reviewCoverageForPrompt(wd, prompt string) ([]string, error) {
 			file, ok := strings.CutPrefix(line, "- ")
 			if !ok || file == "" {
 				return nil, errors.New("malformed review coverage checklist")
+			}
+			if m := deletedCoverageNote.FindStringSubmatch(file); m != nil {
+				file = m[1]
 			}
 			paths = append(paths, file)
 		}
