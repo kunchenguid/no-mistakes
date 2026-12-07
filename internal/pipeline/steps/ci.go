@@ -293,28 +293,20 @@ func (s *CIStep) VerifyApprovalOverride(sctx *pipeline.StepContext) (reason stri
 }
 
 // waivedCopilotReason keeps a Copilot waiver from hiding what the missing
-// review never inspected: open Copilot threads from earlier heads, and the
-// review-bot comments the normal approval check reads.
+// review never inspected. The open Copilot threads come from the same
+// verified observation as the waiver; the other review bots go through the
+// normal policy.
 func (s *CIStep) waivedCopilotReason(sctx *pipeline.StepContext, host scm.Host, pr *scm.PR, checks []scm.Check, waiver string) string {
-	comments, err := readReviewBotComments(sctx, host, pr)
-	if err != nil {
-		return fmt.Sprintf("%s; could not verify review bot comments: %v", waiver, err)
-	}
 	reason := waiver
-	open := 0
-	for _, comment := range comments {
-		if comment.AuthorID == scm.CopilotAuthorID {
-			open++
-		}
-	}
-	if open > 0 {
-		reason += fmt.Sprintf("; %d unresolved Copilot review comment(s) remain", open)
-	}
 	reviewed := slices.Clone(checks)
 	for i := range reviewed {
-		if reviewed[i].ExternalReview == "copilot" {
-			reviewed[i].Bucket = scm.CheckBucketPass
+		if reviewed[i].ExternalReview != "copilot" {
+			continue
 		}
+		if open := len(reviewed[i].ReviewFindings); open > 0 {
+			reason += fmt.Sprintf("; %d unresolved Copilot review comment(s) remain", open)
+		}
+		reviewed[i].Bucket = scm.CheckBucketPass
 	}
 	if allChecksPassed(reviewed) {
 		botFindings, err := s.greenReviewBotFindings(sctx, host, pr, reviewed)

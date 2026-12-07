@@ -146,7 +146,7 @@ func maybeRequestCopilotReview(sctx *pipeline.StepContext, host scm.Host, pr *sc
 		return nil, nil
 	}
 	status = db.CopilotRequestSent
-	if err := request(); err != nil {
+	if err := request(); err != nil && !errors.Is(err, scm.ErrReviewAlreadyPending) {
 		status = db.CopilotRequestFailed
 		detail = safeurl.RedactText(err.Error())
 		runes := []rune(detail)

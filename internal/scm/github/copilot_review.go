@@ -200,6 +200,11 @@ func compareCopilotReviews(a, b *copilotReviewNode) int {
 
 func (h *Host) observeCopilotReview(ctx context.Context, pr *scm.PR, owner, name string, number int, head string, snapshot copilotReviewSnapshot) (copilotObservation, error) {
 	result, err := selectCopilotReview(snapshot, head)
+	if err == nil && result.State == reviewCompletionMissing && result.RequestPRID != "" {
+		// A request-eligible head can be waived by the operator, so the same
+		// observation carries the open threads of earlier heads.
+		result.Findings, _, err = h.openCopilotThreads(ctx, pr, owner, name, number)
+	}
 	if err != nil || result.State != reviewCompletionComplete {
 		return result, err
 	}
@@ -217,29 +222,11 @@ func (h *Host) observeCopilotReview(ctx context.Context, pr *scm.PR, owner, name
 	if !strings.HasPrefix(review.URL, reviewURLPrefix) || review.Body == nil {
 		return result, errors.New("Copilot review could not be verified: missing body or review URL")
 	}
-	threads, err := h.readReviewThreads(ctx, pr, scm.CopilotAuthorID, true)
+	findings, resolved, err := h.openCopilotThreads(ctx, pr, owner, name, number)
 	if err != nil {
 		return result, err
 	}
-	resolved := map[int64]bool{}
-	discussionPrefix := "https://github.com/" + owner + "/" + name + "/pull/" + strconv.Itoa(number) + "#discussion_r"
-	for _, comment := range threads {
-		bot, ok := scm.ReviewBotForLogin(scm.ProviderGitHub, comment.Author)
-		if !ok || bot.RequiredReview != "copilot" || comment.AuthorID != scm.CopilotAuthorID {
-			continue
-		}
-		if id, err := strconv.ParseInt(comment.ID, 10, 64); err == nil {
-			resolved[id] = comment.Resolved
-		}
-		if comment.Resolved {
-			continue
-		}
-		if !strings.HasPrefix(comment.URL, discussionPrefix) {
-			comment.URL = ""
-		}
-		comment.Body = copilotClip(strings.TrimSpace(comment.Body), maxCopilotFindingBodyBytes)
-		result.Findings = append(result.Findings, comment.ReviewComment)
-	}
+	result.Findings = findings
 	summary := parseCopilotSummary(*review.Body)
 	if summary.Incomplete {
 		result.State = reviewCompletionIncomplete
@@ -270,6 +257,36 @@ func (h *Host) observeCopilotReview(ctx context.Context, pr *scm.PR, owner, name
 		})
 	}
 	return result, nil
+}
+
+// openCopilotThreads reads the verified Copilot bot's unresolved review
+// threads, and which comment IDs are resolved.
+func (h *Host) openCopilotThreads(ctx context.Context, pr *scm.PR, owner, name string, number int) ([]scm.ReviewComment, map[int64]bool, error) {
+	threads, err := h.readReviewThreads(ctx, pr, scm.CopilotAuthorID, true)
+	if err != nil {
+		return nil, nil, err
+	}
+	resolved := map[int64]bool{}
+	var findings []scm.ReviewComment
+	discussionPrefix := "https://github.com/" + owner + "/" + name + "/pull/" + strconv.Itoa(number) + "#discussion_r"
+	for _, comment := range threads {
+		bot, ok := scm.ReviewBotForLogin(scm.ProviderGitHub, comment.Author)
+		if !ok || bot.RequiredReview != "copilot" || comment.AuthorID != scm.CopilotAuthorID {
+			continue
+		}
+		if id, err := strconv.ParseInt(comment.ID, 10, 64); err == nil {
+			resolved[id] = comment.Resolved
+		}
+		if comment.Resolved {
+			continue
+		}
+		if !strings.HasPrefix(comment.URL, discussionPrefix) {
+			comment.URL = ""
+		}
+		comment.Body = copilotClip(strings.TrimSpace(comment.Body), maxCopilotFindingBodyBytes)
+		findings = append(findings, comment.ReviewComment)
+	}
+	return findings, resolved, nil
 }
 
 // copilotSummaryItemDisposition decides whether a summary item is its own

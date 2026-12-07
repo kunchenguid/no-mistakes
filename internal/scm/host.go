@@ -404,6 +404,10 @@ var (
 	// monitoring. It prevents a late status or already-merged race from proving
 	// the wrong commit.
 	ErrHeadChanged = errors.New("pull request head changed")
+
+	// ErrReviewAlreadyPending reports that the forge refused a review request
+	// because a review of the pull request is already pending.
+	ErrReviewAlreadyPending = errors.New("review already pending")
 )
 
 // ReviewComment represents a code review comment or bot finding on a pull request.

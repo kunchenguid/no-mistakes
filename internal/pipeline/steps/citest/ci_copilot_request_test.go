@@ -3,6 +3,7 @@ package citest
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"github.com/kunchenguid/no-mistakes/internal/git"
 	"github.com/kunchenguid/no-mistakes/internal/pipeline"
 	"github.com/kunchenguid/no-mistakes/internal/pipeline/steps"
+	"github.com/kunchenguid/no-mistakes/internal/scm"
 	"github.com/kunchenguid/no-mistakes/internal/types"
 )
 
@@ -139,6 +141,13 @@ func TestCIStep_CopilotRequestCapSurvivesANewHeadAndRun(t *testing.T) {
 		t.Fatalf("approval override reason=%q err=%v", reason, err)
 	}
 	env := sctx.Env
+	sctx.Env = append(sctx.Env, "FAKE_CLI_REVIEW_COMMENTS="+fmt.Sprintf(
+		`[{"author":"copilot-pull-request-reviewer","author_id":%d,"path":"a.go","line":1,"body":"old head finding","id":7}]`, scm.CopilotAuthorID))
+	reason, err = step.VerifyApprovalOverride(sctx)
+	if err != nil || !strings.Contains(reason, "1 unresolved Copilot review comment") {
+		t.Fatalf("waiver over an open earlier-head thread reason=%q err=%v", reason, err)
+	}
+	sctx.Env = env
 	sctx.Env = append(sctx.Env, "FAKE_CLI_COPILOT_REVIEWS="+copilotReviewsPayload(head, true))
 	if _, err := step.VerifyApprovalOverride(sctx); !errors.Is(err, pipeline.ErrApprovalBlocked) {
 		t.Fatalf("approval over a pending request should be blocked, got %v", err)
@@ -218,6 +227,42 @@ func TestCIStep_CopilotRequestAddedFindingCannotAuthorizeAnExtraRequest(t *testi
 	outcome, err := step.Execute(sctx)
 	assertCopilotRequestDecision(t, outcome, err, "ci-copilot-request-cap-"+head, "used 1 of 1")
 	assertRequests(1)
+}
+
+func TestCIStep_CopilotRequestAlreadyPendingKeepsPollingAndKeepsTheSlot(t *testing.T) {
+	t.Parallel()
+	sctx, base, head := copilotStepContext(t, copilotGreenChecks, copilotReviewsPayload("HEAD_SHA", false), "")
+	sctx.Config.CI.CopilotReviewRequests = 1
+	assertRequests := trackCopilotRequests(t, sctx, "gh: Review already pending (HTTP 409)")
+	step := newCopilotRequestMonitor(base)
+	if outcome, err := step.Execute(sctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("a pending review should keep the monitor polling, got %+v, %v", outcome, err)
+	}
+	assertRequests(1)
+	spent, status, _, err := sctx.DB.CopilotReviewRequests("PR_synthetic", head)
+	if err != nil || spent != 1 || status != db.CopilotRequestSent {
+		t.Fatalf("recorded spend=%d status=%s err=%v", spent, status, err)
+	}
+}
+
+func TestCIStep_CopilotRequestErrorFixMarksTheStepRunning(t *testing.T) {
+	t.Parallel()
+	sctx, base, head := copilotStepContext(t, copilotGreenChecks, copilotReviewsPayload("HEAD_SHA", false), "")
+	sctx.Config.CI.CopilotReviewRequests = 2
+	trackCopilotRequests(t, sctx, "HTTP 422: no Copilot quota remaining")
+	step := newCopilotRequestMonitor(base)
+	outcome, err := step.Execute(sctx)
+	assertCopilotRequestDecision(t, outcome, err, "ci-copilot-request-failed-"+head, "no Copilot quota remaining")
+	marked := 0
+	sctx.MarkRunning = func() error { marked++; return nil }
+	sctx.Fixing = true
+	sctx.PreviousFindings = outcome.Findings
+	if _, err := step.Execute(sctx); err != nil {
+		t.Fatal(err)
+	}
+	if marked != 1 {
+		t.Fatalf("a request-only fix marked the step running %d times, want 1", marked)
+	}
 }
 
 func TestCIStep_CopilotRequestFailureParksWithoutRetry(t *testing.T) {

@@ -40,6 +40,9 @@ func (h *Host) PrepareCopilotReviewRequest(ctx context.Context, pr *scm.PR, prID
 		cmd := h.cmd(ctx, "gh", "api", "--hostname", h.host, "--method", "POST", endpoint,
 			"-H", "X-GitHub-Api-Version: 2026-03-10")
 		if _, detail, err := stdoutOnly(cmd); err != nil {
+			if strings.Contains(detail, "HTTP 409") {
+				return fmt.Errorf("GitHub Copilot review request: %s: %w", detail, scm.ErrReviewAlreadyPending)
+			}
 			return fmt.Errorf("GitHub Copilot review request: %s: %w", detail, err)
 		}
 		return nil
