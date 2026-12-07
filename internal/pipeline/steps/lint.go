@@ -35,6 +35,11 @@ func (s *LintStep) Execute(sctx *pipeline.StepContext) (*pipeline.StepOutcome, e
 	if len(failed) == 0 {
 		return outcome, nil
 	}
+	for _, result := range failed {
+		if result.Signal != "" {
+			return nil, result.killedError("lint")
+		}
+	}
 	findings := Findings{}
 	if outcome.Findings != "" {
 		findings, err = types.ParseFindingsJSON(outcome.Findings)
@@ -209,13 +214,17 @@ Previous lint findings to address:
 	}
 	declareStepCommandOverrides(sctx, "lint")
 	sctx.Log(fmt.Sprintf("running linter: %s", lintCmd))
-	output, exitCode, err := executeRepositoryCommand(sctx, "lint", lintCmd)
+	result, err := executeRepositoryCommandResult(sctx, "lint", lintCmd)
 	if err != nil {
-		logConfiguredCommandOutput(sctx, output, types.StepLint)
+		logConfiguredCommandOutput(sctx, result.Output, types.StepLint)
 		return nil, fmt.Errorf("run lint command: %w", err)
 	}
 
-	projectedOutput := logConfiguredCommandOutput(sctx, output, types.StepLint)
+	projectedOutput := logConfiguredCommandOutput(sctx, result.Output, types.StepLint)
+	if result.Signal != "" {
+		return nil, checkResult{Command: lintCmd, Signal: result.Signal}.killedError("lint")
+	}
+	exitCode := result.ExitCode
 
 	if exitCode != 0 {
 		findings := Findings{

@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/kunchenguid/no-mistakes/internal/git"
 	"github.com/kunchenguid/no-mistakes/internal/pipeline"
@@ -367,6 +368,20 @@ func runStepShellCommandWithInput(sctx *pipeline.StepContext, ctx context.Contex
 }
 
 func runShellCommandWithInput(ctx context.Context, dir string, env []string, cmdStr string, nice int, stdin io.Reader) (string, int, error) {
+	result, err := runShellCommandResult(ctx, dir, env, cmdStr, nice, stdin)
+	return result.Output, result.ExitCode, err
+}
+
+// shellCommandResult is a finished shell command's output and exit status.
+// Signal names the OS signal that ended the command, or is empty when the
+// command exited on its own or the pipeline's own cancellation stopped it.
+type shellCommandResult struct {
+	Output   string
+	ExitCode int
+	Signal   string
+}
+
+func runShellCommandResult(ctx context.Context, dir string, env []string, cmdStr string, nice int, stdin io.Reader) (shellCommandResult, error) {
 	var cmd *exec.Cmd
 	if runtime.GOOS == "windows" {
 		cmd = exec.CommandContext(ctx, "cmd.exe", "/c", cmdStr)
@@ -375,10 +390,10 @@ func runShellCommandWithInput(ctx context.Context, dir string, env []string, cmd
 	}
 	if nice != 0 {
 		if nice < 0 || nice > 19 || runtime.GOOS == "windows" {
-			return "", -1, fmt.Errorf("unsupported command niceness %d on %s", nice, runtime.GOOS)
+			return shellCommandResult{ExitCode: -1}, fmt.Errorf("unsupported command niceness %d on %s", nice, runtime.GOOS)
 		}
 		if cmd.Err != nil {
-			return "", -1, cmd.Err
+			return shellCommandResult{ExitCode: -1}, cmd.Err
 		}
 		// Run the already-resolved shell under nice with the same arguments.
 		cmd = exec.CommandContext(ctx, "nice", append([]string{"-n", strconv.Itoa(nice), cmd.Path}, cmd.Args[1:]...)...)
@@ -394,9 +409,45 @@ func runShellCommandWithInput(ctx context.Context, dir string, env []string, cmd
 	out, err := shellenv.CombinedOutputShellCommand(cmd)
 	if err != nil {
 		if ee, ok := err.(*exec.ExitError); ok {
-			return string(out), ee.ExitCode(), nil
+			return shellCommandResult{Output: string(out), ExitCode: ee.ExitCode(), Signal: terminatingSignal(ctx, ee)}, nil
 		}
-		return string(out), -1, fmt.Errorf("run command %q: %w", cmdStr, err)
+		return shellCommandResult{Output: string(out), ExitCode: -1}, fmt.Errorf("run command %q: %w", cmdStr, err)
 	}
-	return string(out), 0, nil
+	return shellCommandResult{Output: string(out)}, nil
+}
+
+// terminatingSignal names the OS signal that ended a command, or returns ""
+// when the command exited on its own or ctx was cancelled (the pipeline's own
+// cancellation keeps its existing path).
+func terminatingSignal(ctx context.Context, ee *exec.ExitError) string {
+	if ctx.Err() != nil {
+		return ""
+	}
+	if ws, ok := ee.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
+		return signalName(ws.Signal())
+	}
+	// cmd.exe and taskkill report no POSIX signal provenance.
+	if runtime.GOOS == "windows" {
+		return ""
+	}
+	// sh -c reports a child killed by signal N as exit 128+N. Infer only the
+	// termination signals; other codes in that range stay ordinary exits.
+	switch sig := syscall.Signal(ee.ExitCode() - 128); sig {
+	case syscall.SIGHUP, syscall.SIGINT, syscall.SIGKILL, syscall.SIGTERM:
+		return signalName(sig)
+	}
+	return ""
+}
+
+var signalNames = map[syscall.Signal]string{
+	syscall.SIGHUP: "SIGHUP", syscall.SIGINT: "SIGINT", syscall.SIGQUIT: "SIGQUIT",
+	syscall.SIGABRT: "SIGABRT", syscall.SIGKILL: "SIGKILL", syscall.SIGSEGV: "SIGSEGV",
+	syscall.SIGPIPE: "SIGPIPE", syscall.SIGTERM: "SIGTERM",
+}
+
+func signalName(sig syscall.Signal) string {
+	if name, ok := signalNames[sig]; ok {
+		return name
+	}
+	return fmt.Sprintf("signal %d", int(sig))
 }

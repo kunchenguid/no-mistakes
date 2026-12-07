@@ -28,7 +28,12 @@ func declareStepCommandOverrides(sctx *pipeline.StepContext, name string) {
 }
 
 func executeRepositoryCommand(sctx *pipeline.StepContext, name, command string) (string, int, error) {
-	return runShellCommandWithPriority(sctx.Ctx, sctx.WorkDir, configuredCommandEnvironment(sctx), command, sctx.Config.CommandOverrides[name].Nice)
+	result, err := executeRepositoryCommandResult(sctx, name, command)
+	return result.Output, result.ExitCode, err
+}
+
+func executeRepositoryCommandResult(sctx *pipeline.StepContext, name, command string) (shellCommandResult, error) {
+	return runShellCommandResult(sctx.Ctx, sctx.WorkDir, configuredCommandEnvironment(sctx), command, sctx.Config.CommandOverrides[name].Nice, nil)
 }
 
 // commandOverrideDeclaration states every machine-local override applied to a
@@ -58,6 +63,18 @@ type checkResult struct {
 	Local    bool
 	ExitCode int
 	Output   string
+	// Signal names the OS signal that ended the check, or is empty.
+	Signal string
+}
+
+// killedError reports a check an OS signal ended. It produced no diagnostic,
+// so the step fails instead of starting a fix round.
+func (r checkResult) killedError(name string) error {
+	const consequence = "it produced no diagnostic, so no fix round was started; re-run once the command can finish"
+	if r.Local {
+		return fmt.Errorf("machine-local %s check killed by %s (%s): %s", name, r.Signal, consequence, r.Command)
+	}
+	return fmt.Errorf("%s command killed by %s (%s): %s", name, r.Signal, consequence, r.Command)
 }
 
 func (r checkResult) description(name string) string {
@@ -99,15 +116,16 @@ func runConfiguredChecks(sctx *pipeline.StepContext, name, command string) (stri
 		} else if len(override.Additional) > 0 {
 			fmt.Fprintf(&output, "\nconfigured %s command: %s\n", name, checks[i].Command)
 		}
-		out, code, err := executeRepositoryCommand(sctx, name, checks[i].Command)
-		output.WriteString(out)
+		result, err := executeRepositoryCommandResult(sctx, name, checks[i].Command)
+		output.WriteString(result.Output)
 		if err != nil {
 			return output.String(), checks[:i], err
 		}
-		checks[i].ExitCode = code
-		checks[i].Output = out
+		checks[i].ExitCode = result.ExitCode
+		checks[i].Output = result.Output
+		checks[i].Signal = result.Signal
 		if len(override.Additional) > 0 {
-			fmt.Fprintf(&output, "\nexit code: %d\n", code)
+			fmt.Fprintf(&output, "\nexit code: %d\n", result.ExitCode)
 		}
 	}
 	return output.String(), checks, nil
