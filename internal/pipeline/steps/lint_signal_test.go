@@ -150,34 +150,47 @@ func TestShellCommandResult_PipelineCancellationIsNotAttributedToASignal(t *test
 		t.Skip("POSIX signal fixtures")
 	}
 	t.Parallel()
-	dir := t.TempDir()
-	started := filepath.Join(dir, "started")
-	deadline, stop := context.WithTimeout(context.Background(), 10*time.Second)
-	defer stop()
-	ctx, cancel := context.WithCancel(deadline)
-	defer cancel()
-	go func() {
-		// Cancel only once the command is running, so cancellation, not a
-		// failed launch, is what ends it.
-		for {
-			if _, err := os.Stat(started); err == nil {
-				cancel()
-				return
+	for _, tc := range []struct {
+		name, command string
+		exit          int
+	}{
+		// The pre-change contract for a cancelled command: no error, exit -1.
+		{"killed by cancellation", "touch started; sleep 30", -1},
+		// A wrapper that turns the cancellation's SIGTERM into exit 130 must
+		// not be reported as a SIGINT kill.
+		{"trapped cancellation", "trap 'exit 130' TERM; touch started; sleep 30 & wait", 130},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			started := filepath.Join(dir, "started")
+			deadline, stop := context.WithTimeout(context.Background(), 10*time.Second)
+			defer stop()
+			ctx, cancel := context.WithCancel(deadline)
+			defer cancel()
+			go func() {
+				// Cancel only once the command is running (and any trap is
+				// installed), so cancellation, not a failed launch, ends it.
+				for {
+					if _, err := os.Stat(started); err == nil {
+						cancel()
+						return
+					}
+					select {
+					case <-ctx.Done():
+						return
+					case <-time.After(10 * time.Millisecond):
+					}
+				}
+			}()
+			result, err := runShellCommandResult(ctx, dir, nil, tc.command, 0, nil)
+			if deadline.Err() != nil {
+				t.Fatal("the command never signalled it had started")
 			}
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(10 * time.Millisecond):
+			if err != nil || result.ExitCode != tc.exit || result.Signal != "" {
+				t.Fatalf("cancelled command = (%+v, %v), want exit %d, no error and no signal", result, err, tc.exit)
 			}
-		}
-	}()
-	result, err := runShellCommandResult(ctx, dir, nil, "touch started; sleep 30", 0, nil)
-	if deadline.Err() != nil {
-		t.Fatal("the command never signalled it had started")
-	}
-	// The pre-change contract for a cancelled command: no error, exit -1.
-	if err != nil || result.ExitCode != -1 || result.Signal != "" {
-		t.Fatalf("cancelled command = (%+v, %v), want exit -1, no error and no signal", result, err)
+		})
 	}
 }
 

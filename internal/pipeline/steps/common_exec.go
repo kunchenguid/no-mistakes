@@ -420,31 +420,28 @@ func runShellCommandResult(ctx context.Context, dir string, env []string, cmdStr
 // when the command exited on its own or the pipeline's own cancellation may
 // have ended it, so that cancellation keeps its existing path.
 func terminatingSignal(ctx context.Context, ee *exec.ExitError) string {
-	sig, ok := endingSignal(ee)
-	if !ok {
-		return ""
-	}
-	// Cancellation sends only SIGTERM then SIGKILL to the command's group, so
-	// any other signal still belongs to whoever sent it.
-	if ctx.Err() != nil && (sig == syscall.SIGTERM || sig == syscall.SIGKILL) {
-		return ""
-	}
-	return signalName(sig)
-}
-
-func endingSignal(ee *exec.ExitError) (syscall.Signal, bool) {
+	cancelled := ctx.Err() != nil
 	if ws, ok := ee.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
-		return ws.Signal(), true
+		sig := ws.Signal()
+		// Cancellation sends only SIGTERM then SIGKILL to the command's group,
+		// so any other signal still belongs to whoever sent it.
+		if cancelled && (sig == syscall.SIGTERM || sig == syscall.SIGKILL) {
+			return ""
+		}
+		return signalName(sig)
 	}
-	// cmd.exe and taskkill report no POSIX signal provenance.
-	if runtime.GOOS == "windows" {
-		return 0, false
+	// An exit code is only the shell's report. After cancellation a command
+	// may exit with any code while handling SIGTERM (trap 'exit 130' TERM),
+	// so nothing is inferred then. cmd.exe and taskkill report no POSIX
+	// signal provenance at all.
+	if cancelled || runtime.GOOS == "windows" {
+		return ""
 	}
 	// sh -c reports a child killed by signal N as exit 128+N. Infer only the
 	// termination signals; other codes in that range stay ordinary exits.
 	switch sig := syscall.Signal(ee.ExitCode() - 128); sig {
 	case syscall.SIGHUP, syscall.SIGINT, syscall.SIGKILL, syscall.SIGTERM:
-		return sig, true
+		return signalName(sig)
 	}
-	return 0, false
+	return ""
 }
