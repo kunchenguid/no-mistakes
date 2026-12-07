@@ -10,6 +10,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+const shellSignalTrackingSupported = true
+
 func terminatingSignal(ee *exec.ExitError) string {
 	if ws, ok := ee.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
 		return signalName(ws.Signal())

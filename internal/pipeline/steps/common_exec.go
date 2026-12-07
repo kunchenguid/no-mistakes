@@ -408,7 +408,7 @@ func runShellCommandResult(ctx context.Context, dir string, env []string, cmdStr
 	var out []byte
 	var err error
 	var cancellationSent bool
-	if attributeSignals {
+	if attributeSignals && shellSignalTrackingSupported {
 		out, cancellationSent, err = shellenv.CombinedOutputShellCommandTrackingCancellation(cmd)
 	} else {
 		out, err = shellenv.CombinedOutputShellCommand(cmd)

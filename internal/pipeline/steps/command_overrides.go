@@ -12,7 +12,8 @@ import (
 
 func runRepositoryCommand(sctx *pipeline.StepContext, name, command string) (string, int, error) {
 	declareCommandOverrides(sctx, name)
-	return executeRepositoryCommand(sctx, name, command)
+	result, err := executeRepositoryCommand(sctx, name, command, false)
+	return result.Output, result.ExitCode, err
 }
 
 func declareCommandOverrides(sctx *pipeline.StepContext, name string) {
@@ -29,8 +30,8 @@ func declareStepCommandOverrides(sctx *pipeline.StepContext, name string) {
 	}
 }
 
-func executeRepositoryCommand(sctx *pipeline.StepContext, name, command string) (string, int, error) {
-	return runShellCommandWithPriority(sctx.Ctx, sctx.WorkDir, configuredCommandEnvironment(sctx), command, sctx.Config.CommandOverrides[name].Nice)
+func executeRepositoryCommand(sctx *pipeline.StepContext, name, command string, attributeSignals bool) (shellCommandResult, error) {
+	return runShellCommandResult(sctx.Ctx, sctx.WorkDir, configuredCommandEnvironment(sctx), command, sctx.Config.CommandOverrides[name].Nice, nil, attributeSignals)
 }
 
 // commandOverrideDeclaration states every machine-local override applied to a
@@ -64,7 +65,7 @@ type checkResult struct {
 
 func (r checkResult) execute(sctx *pipeline.StepContext, name string) (shellCommandResult, error) {
 	isLint := name == "lint"
-	result, err := runShellCommandResult(sctx.Ctx, sctx.WorkDir, configuredCommandEnvironment(sctx), r.Command, sctx.Config.CommandOverrides[name].Nice, nil, isLint)
+	result, err := executeRepositoryCommand(sctx, name, r.Command, isLint)
 	if result.Signal != "" {
 		return result, r.killedError(name, result.Signal)
 	}
