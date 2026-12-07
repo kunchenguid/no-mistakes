@@ -2,6 +2,8 @@ package steps
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -71,11 +73,34 @@ func TestLintStep_SignalKilledLocalLintCheckFailsWithoutAutoFix(t *testing.T) {
 	}
 }
 
+func TestLintStep_SignalKilledLocalCheckStopsLaterChecks(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX signal fixtures")
+	}
+	t.Parallel()
+	dir, baseSHA, headSHA := setupGitRepo(t)
+	killed, later := "kill -TERM $$", "touch later-check-ran; sleep 30"
+	sctx := newTestContextWithDBRecords(t, noAgentCalls(t), dir, baseSHA, headSHA, config.Commands{Lint: "exit 0"})
+	sctx.Config.CommandOverrides = map[string]config.CommandOverride{"lint": {Additional: []string{killed, later}}}
+	_, err := (&LintStep{}).Execute(sctx)
+	if err == nil || !strings.Contains(err.Error(), "machine-local lint check killed by SIGTERM") || !strings.Contains(err.Error(), killed) {
+		t.Fatalf("error = %v, want the first check's SIGTERM", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(dir, "later-check-ran")); statErr == nil {
+		t.Fatal("a later lint check ran after an earlier one was killed")
+	}
+}
+
 func TestLintStep_OrdinaryLintFailureStaysAutoFixable(t *testing.T) {
 	t.Parallel()
 	// 139 is 128+SIGSEGV: only termination signals are inferred from a shell
 	// exit code, so a crash-looking code stays an ordinary finding.
-	for _, code := range []string{"1", "2", "139"} {
+	codes := []string{"1", "2", "139"}
+	if runtime.GOOS == "windows" {
+		// cmd.exe has no POSIX signal provenance: 143 is an ordinary exit there.
+		codes = append(codes, "143")
+	}
+	for _, code := range codes {
 		t.Run("exit "+code, func(t *testing.T) {
 			t.Parallel()
 			dir, baseSHA, headSHA := setupGitRepo(t)
@@ -106,6 +131,8 @@ func TestShellCommandResult_ReportsTerminatingSignal(t *testing.T) {
 		{"exit 137", "SIGKILL", 137},
 		{"exit 139", "", 139},
 		{"kill -TERM $$", "SIGTERM", -1},
+		// A direct signal is named whatever it is, not only the inferred four.
+		{"kill -USR1 $$", "SIGUSR1", -1},
 	} {
 		result, err := runShellCommandResult(context.Background(), t.TempDir(), nil, tc.command, 0, nil)
 		if err != nil || result.Signal != tc.signal || result.ExitCode != tc.exit {
@@ -119,13 +146,31 @@ func TestShellCommandResult_PipelineCancellationIsNotAttributedToASignal(t *test
 		t.Skip("POSIX signal fixtures")
 	}
 	t.Parallel()
-	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	dir := t.TempDir()
+	started := filepath.Join(dir, "started")
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	result, _ := runShellCommandResult(ctx, t.TempDir(), nil, "sleep 30", 0, nil)
-	if ctx.Err() == nil {
-		t.Fatal("command finished before the pipeline cancelled it")
+	go func() {
+		// Cancel only once the command is running, so cancellation, not a
+		// failed launch, is what ends it.
+		for {
+			if _, err := os.Stat(started); err == nil {
+				cancel()
+				return
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
+	}()
+	result, err := runShellCommandResult(ctx, dir, nil, "touch started; sleep 30", 0, nil)
+	if _, statErr := os.Stat(started); statErr != nil {
+		t.Fatalf("command never started: %v", statErr)
 	}
-	if result.Signal != "" {
-		t.Fatalf("signal = %q, want none: the pipeline's own cancellation keeps its existing path", result.Signal)
+	// The pre-change contract for a cancelled command: no error, exit -1.
+	if err != nil || result.ExitCode != -1 || result.Signal != "" {
+		t.Fatalf("cancelled command = (%+v, %v), want exit -1, no error and no signal", result, err)
 	}
 }

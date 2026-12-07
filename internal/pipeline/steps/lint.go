@@ -26,7 +26,7 @@ func (s *LintStep) Execute(sctx *pipeline.StepContext) (*pipeline.StepOutcome, e
 	if sctx.Config.Commands.Lint == "" {
 		declareStepCommandOverrides(sctx, "lint")
 	}
-	output, results, err := runConfiguredChecks(sctx, "lint", "")
+	output, results, err := runConfiguredChecksUntil(sctx, "lint", "", true)
 	projectedOutput := logConfiguredCommandOutput(sctx, output, types.StepLint)
 	if err != nil {
 		return nil, fmt.Errorf("run local lint checks: %w", err)

@@ -67,10 +67,10 @@ type checkResult struct {
 	Signal string
 }
 
-// killedError reports a check an OS signal ended. It produced no diagnostic,
-// so the step fails instead of starting a fix round.
+// killedError reports a check an OS signal ended. Its validation did not
+// complete, so the step fails instead of starting a fix round.
 func (r checkResult) killedError(name string) error {
-	const consequence = "it produced no diagnostic, so no fix round was started; re-run once the command can finish"
+	const consequence = "validation did not complete, so no fix round was started; re-run once the command can finish"
 	if r.Local {
 		return fmt.Errorf("machine-local %s check killed by %s (%s): %s", name, r.Signal, consequence, r.Command)
 	}
@@ -97,6 +97,13 @@ func failedChecks(results []checkResult) []checkResult {
 // runConfiguredChecks runs the repository command (when nonempty) followed by
 // the operator's machine-local additional checks for name.
 func runConfiguredChecks(sctx *pipeline.StepContext, name, command string) (string, []checkResult, error) {
+	return runConfiguredChecksUntil(sctx, name, command, false)
+}
+
+// runConfiguredChecksUntil is runConfiguredChecks that, with stopOnSignal,
+// returns as soon as a check is ended by an OS signal, so a later check can
+// neither delay nor mask that failure.
+func runConfiguredChecksUntil(sctx *pipeline.StepContext, name, command string, stopOnSignal bool) (string, []checkResult, error) {
 	override := sctx.Config.CommandOverrides[name]
 	checks := []checkResult{}
 	if command != "" {
@@ -126,6 +133,9 @@ func runConfiguredChecks(sctx *pipeline.StepContext, name, command string) (stri
 		checks[i].Signal = result.Signal
 		if len(override.Additional) > 0 {
 			fmt.Fprintf(&output, "\nexit code: %d\n", result.ExitCode)
+		}
+		if stopOnSignal && result.Signal != "" {
+			return output.String(), checks[:i+1], nil
 		}
 	}
 	return output.String(), checks, nil
