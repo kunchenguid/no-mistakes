@@ -42,29 +42,61 @@ func copilotRequestCheck(sctx *pipeline.StepContext, checks []scm.Check) scm.Che
 	return review
 }
 
-// selectedCopilotRequest consumes the operator's selection on re-entry. The
-// head in the finding binds that one extra request to the observed commit.
-func selectedCopilotRequest(sctx *pipeline.StepContext) bool {
+// parkedCopilotRequestIDs reads the request findings the gate actually
+// parked, before any caller-authored finding is merged into the fix round.
+func parkedCopilotRequestIDs(sctx *pipeline.StepContext) (map[string]bool, error) {
+	ids := map[string]bool{}
+	if sctx.StepResultID == "" {
+		return ids, nil
+	}
+	step, err := sctx.DB.GetStepResult(sctx.StepResultID)
+	if err != nil || step == nil || step.FindingsJSON == nil {
+		return ids, err
+	}
+	findings, err := types.ParseFindingsJSON(*step.FindingsJSON)
+	if err != nil {
+		return ids, err
+	}
+	for _, item := range findings.Items {
+		if item.Category == types.FindingCategoryCICopilotRequest {
+			ids[item.ID] = true
+		}
+	}
+	return ids, nil
+}
+
+// selectedCopilotRequest consumes the operator's selection on re-entry. It
+// returns the head whose one extra request the operator selected, and whether
+// any request finding was part of the round. Only the real parked cap finding
+// authorizes an extra request: a finding the caller added carries no
+// authority, whatever ID it asks for.
+func selectedCopilotRequest(sctx *pipeline.StepContext) (extraHead string, requestFixed bool) {
 	findings, err := types.ParseFindingsJSON(sctx.PreviousFindings)
 	if err != nil {
-		return false
+		return "", false
 	}
-	extra := false
+	parked, err := parkedCopilotRequestIDs(sctx)
+	if err != nil {
+		parked = nil
+	}
 	originalCount := len(findings.Items)
 	findings.Items = slices.DeleteFunc(findings.Items, func(item Finding) bool {
 		if item.Category != types.FindingCategoryCICopilotRequest {
 			return false
 		}
-		extra = extra || (!sctx.AutoFixRound && item.ID == copilotRequestCapFinding+sctx.Run.HeadSHA)
+		requestFixed = true
+		if !sctx.AutoFixRound && parked[item.ID] && item.ID == copilotRequestCapFinding+sctx.Run.HeadSHA {
+			extraHead = sctx.Run.HeadSHA
+		}
 		return true
 	})
 	if len(findings.Items) != originalCount {
 		sctx.PreviousFindings, _ = types.MarshalFindingsJSON(findings)
 	}
-	return extra
+	return extraHead, requestFixed
 }
 
-func maybeRequestCopilotReview(sctx *pipeline.StepContext, host scm.Host, pr *scm.PR, checks []scm.Check, allowExtra bool) (*pipeline.StepOutcome, error) {
+func maybeRequestCopilotReview(sctx *pipeline.StepContext, host scm.Host, pr *scm.PR, checks []scm.Check, extraHead string) (*pipeline.StepOutcome, error) {
 	gh, ok := host.(*github.Host)
 	if !ok {
 		return nil, nil
@@ -75,6 +107,7 @@ func maybeRequestCopilotReview(sctx *pipeline.StepContext, host scm.Host, pr *sc
 	}
 
 	id, head := check.CopilotRequestPRID, check.HeadSHA
+	allowExtra := extraHead != "" && extraHead == head
 	spent, status, detail, err := sctx.DB.CopilotReviewRequests(id, head)
 	if err != nil {
 		return nil, fmt.Errorf("read Copilot review request budget: %w", err)
@@ -152,22 +185,12 @@ func copilotApprovalWaiver(sctx *pipeline.StepContext, checks []scm.Check) (stri
 	if check.CopilotRequestPRID == "" {
 		return "", nil
 	}
-	step, err := sctx.DB.GetStepResult(sctx.StepResultID)
+	parked, err := parkedCopilotRequestIDs(sctx)
 	if err != nil {
 		return "", err
 	}
-	if step == nil || step.FindingsJSON == nil {
-		return "", nil
-	}
-	findings, err := types.ParseFindingsJSON(*step.FindingsJSON)
-	if err != nil {
-		return "", err
-	}
-	for _, item := range findings.Items {
-		if item.Category == types.FindingCategoryCICopilotRequest &&
-			(item.ID == copilotRequestCapFinding+check.HeadSHA || item.ID == copilotRequestFailedFinding+check.HeadSHA) {
-			return "proceeding without a fresh Copilot review at " + check.HeadSHA, nil
-		}
+	if parked[copilotRequestCapFinding+check.HeadSHA] || parked[copilotRequestFailedFinding+check.HeadSHA] {
+		return "proceeding without a fresh Copilot review at " + check.HeadSHA, nil
 	}
 	return "", nil
 }

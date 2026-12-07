@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -270,7 +271,7 @@ func (s *CIStep) VerifyApprovalOverride(sctx *pipeline.StepContext) (reason stri
 	}
 	requiredComplete = true
 	if waiver != "" {
-		return waiver, nil
+		return s.waivedCopilotReason(sctx, host, pr, checks, waiver), nil
 	}
 	if allChecksPassed(checks) {
 		// A green head can still carry a green review bot's unresolved
@@ -289,6 +290,42 @@ func (s *CIStep) VerifyApprovalOverride(sctx *pipeline.StepContext) (reason stri
 		return fmt.Sprintf("live checks for %s: no checks reported", prURL), nil
 	}
 	return fmt.Sprintf("live checks for %s not all passed: %s", prURL, strings.Join(unresolvedCheckNames(checks), ", ")), nil
+}
+
+// waivedCopilotReason keeps a Copilot waiver from hiding what the missing
+// review never inspected: open Copilot threads from earlier heads, and the
+// review-bot comments the normal approval check reads.
+func (s *CIStep) waivedCopilotReason(sctx *pipeline.StepContext, host scm.Host, pr *scm.PR, checks []scm.Check, waiver string) string {
+	comments, err := readReviewBotComments(sctx, host, pr)
+	if err != nil {
+		return fmt.Sprintf("%s; could not verify review bot comments: %v", waiver, err)
+	}
+	reason := waiver
+	open := 0
+	for _, comment := range comments {
+		if comment.AuthorID == scm.CopilotAuthorID {
+			open++
+		}
+	}
+	if open > 0 {
+		reason += fmt.Sprintf("; %d unresolved Copilot review comment(s) remain", open)
+	}
+	reviewed := slices.Clone(checks)
+	for i := range reviewed {
+		if reviewed[i].ExternalReview == "copilot" {
+			reviewed[i].Bucket = scm.CheckBucketPass
+		}
+	}
+	if allChecksPassed(reviewed) {
+		botFindings, err := s.greenReviewBotFindings(sctx, host, pr, reviewed)
+		if err != nil {
+			return fmt.Sprintf("%s; could not verify review bot comments: %v", reason, err)
+		}
+		if len(botFindings.Items) > 0 {
+			reason += "; " + botFindings.Summary
+		}
+	}
+	return reason
 }
 
 func verifyMergedProof(ctx context.Context, host scm.Host, pr *scm.PR, expectedHead string) error {
@@ -473,9 +510,10 @@ func (s *CIStep) Execute(sctx *pipeline.StepContext) (outcome *pipeline.StepOutc
 	if strings.TrimSpace(pr.BaseBranch) != "" {
 		baseBranch = strings.TrimSpace(pr.BaseBranch)
 	}
-	allowExtraCopilotRequest := false
+	extraCopilotRequestHead := ""
 	if repairRequested {
-		allowExtraCopilotRequest = selectedCopilotRequest(sctx)
+		var copilotRequestFixed bool
+		extraCopilotRequestHead, copilotRequestFixed = selectedCopilotRequest(sctx)
 		repairOutcome, err := s.repairFromFindings(sctx, host, pr)
 		if err != nil {
 			return nil, err
@@ -483,7 +521,7 @@ func (s *CIStep) Execute(sctx *pipeline.StepContext) (outcome *pipeline.StepOutc
 		if repairOutcome != nil {
 			return repairOutcome, nil
 		}
-		if allowExtraCopilotRequest && sctx.MarkRunning != nil {
+		if copilotRequestFixed && sctx.MarkRunning != nil {
 			if err := sctx.MarkRunning(); err != nil {
 				return nil, err
 			}
@@ -985,7 +1023,7 @@ func (s *CIStep) Execute(sctx *pipeline.StepContext) (outcome *pipeline.StepOutc
 					if err := logStatus(ciWaitingMessage(checks)); err != nil {
 						return nil, err
 					}
-					requestOutcome, err := maybeRequestCopilotReview(sctx, host, pr, checks, allowExtraCopilotRequest)
+					requestOutcome, err := maybeRequestCopilotReview(sctx, host, pr, checks, extraCopilotRequestHead)
 					if requestOutcome != nil || err != nil {
 						return requestOutcome, err
 					}

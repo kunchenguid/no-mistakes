@@ -14,7 +14,7 @@ func TestCopilotReviewRequestsConfiguration(t *testing.T) {
 		}
 		return repo
 	}
-	if got := Merge(DefaultGlobalConfig(), &RepoConfig{}).CI.CopilotReviewRequests; got != 1 {
+	if got := Merge(DefaultGlobalConfig(), &RepoConfig{}).CI.CopilotReviewRequests; got != 0 {
 		t.Fatalf("default budget = %d, want 1", got)
 	}
 	global, err := LoadGlobalFromBytes([]byte("ci:\n  copilot_review_requests: 2\n"))

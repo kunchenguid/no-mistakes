@@ -1110,7 +1110,7 @@ Defaults to `[]`. The trusted repository list overrides it, including an explici
 
 ### ci.copilot_review_requests
 
-The operator-level fallback for the [per-PR Copilot request cap](/no-mistakes/reference/repo-config/#cicopilot_review_requests). The trusted repository setting takes precedence.
+The operator-level fallback for the [per-PR Copilot request cap](/no-mistakes/reference/repo-config/#cicopilot_review_requests). The default is `0`: automatic requests are opt-in. The trusted repository setting takes precedence.
 
 ### ci.revalidate_repairs
 

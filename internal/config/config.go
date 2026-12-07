@@ -1909,7 +1909,7 @@ auto_fix:
 # default branch overrides this value.
 ci:
   rerun_transient: 0
-  copilot_review_requests: 1
+  copilot_review_requests: 0
   # Optional external review completion gate; repository reference owns support.
   required_reviews: []
   # Whether EVERY CI repair must re-pass the whole pipeline before it is
@@ -4169,7 +4169,7 @@ func autoFixDefaults() AutoFix {
 // behavior, so it is opted into rather than paid for by default.
 func ciDefaults() CI {
 	return CI{
-		CopilotReviewRequests: 1,
+		CopilotReviewRequests: 0,
 		RerunTransient:        DefaultCIRerunTransient,
 		RevalidateRepairs:     DefaultCIRevalidateRepairs,
 		ReviewBotComments:     DefaultCIReviewBotComments,

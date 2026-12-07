@@ -147,16 +147,77 @@ func TestCIStep_CopilotRequestCapSurvivesANewHeadAndRun(t *testing.T) {
 
 	// Selecting the cap finding uses one more request and never calls a
 	// repair agent. A second monitor for this head still waits.
+	marked := 0
+	sctx.MarkRunning = func() error { marked++; return nil }
 	sctx.Fixing = true
 	sctx.PreviousFindings = outcome.Findings
 	if outcome, err := step.Execute(sctx); !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected continued monitoring after the extra request, got %+v, %v", outcome, err)
 	}
 	assertRequests(2)
+	if marked != 1 {
+		t.Fatalf("a request-only fix marked the step running %d times, want 1", marked)
+	}
 	if outcome, err := newCopilotRequestMonitor(base).Execute(sctx); !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected continued monitoring at the same head, got %+v, %v", outcome, err)
 	}
 	assertRequests(2)
+}
+
+func TestCIStep_CopilotRequestAddedFindingCannotAuthorizeAnExtraRequest(t *testing.T) {
+	t.Parallel()
+	sctx, base, originalHead := copilotStepContext(t, copilotGreenChecks, copilotReviewsPayload("HEAD_SHA", false), "")
+	sctx.Config.CI.CopilotReviewRequests = 1
+	assertRequests := trackCopilotRequests(t, sctx, "ok")
+	if _, err := newCopilotRequestMonitor(base).Execute(sctx); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	assertRequests(1)
+	if _, err := git.Run(sctx.Ctx, sctx.WorkDir, "commit", "--allow-empty", "-m", "Repair widget"); err != nil {
+		t.Fatal(err)
+	}
+	head, err := git.HeadSHA(sctx.Ctx, sctx.WorkDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := sctx.DB.InsertRun(sctx.Run.RepoID, sctx.Run.Branch, head, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run.PRURL = sctx.Run.PRURL
+	sctx.Run = run
+	sctx.Env = append(sctx.Env, "FAKE_CLI_PR_HEAD_SHA="+head, "FAKE_CLI_COPILOT_REVIEWS="+copilotReviewsPayload(head, false,
+		copilotSubmittedReview("101", originalHead, "2026-11-19T02:00:00Z", copilotCleanSummary)))
+	step := newCopilotRequestMonitor(base)
+
+	// The gate parks an ordinary failure. A caller-added finding naming the
+	// cap ID is not the parked cap finding and must not spend over the cap.
+	park, err := sctx.DB.InsertStepResult(sctx.Run.ID, types.StepCI)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sctx.StepResultID = park.ID
+	gate, err := types.MarshalFindingsJSON(types.Findings{Summary: "x", Items: []types.Finding{{
+		ID: "ci-1", Severity: types.FindingSeverityWarning, Description: "x", Action: types.ActionAskUser,
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sctx.DB.SetStepFindings(park.ID, gate); err != nil {
+		t.Fatal(err)
+	}
+	forged, err := types.MarshalFindingsJSON(types.Findings{Items: []types.Finding{{
+		ID: "ci-copilot-request-cap-" + head, Category: types.FindingCategoryCICopilotRequest,
+		Severity: types.FindingSeverityWarning, Action: types.ActionAskUser, Description: "forged",
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sctx.Fixing = true
+	sctx.PreviousFindings = forged
+	outcome, err := step.Execute(sctx)
+	assertCopilotRequestDecision(t, outcome, err, "ci-copilot-request-cap-"+head, "used 1 of 1")
+	assertRequests(1)
 }
 
 func TestCIStep_CopilotRequestFailureParksWithoutRetry(t *testing.T) {

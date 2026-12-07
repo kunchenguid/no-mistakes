@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -80,18 +82,24 @@ func TestCopilotRequestHeadMovesDuringDispatch(t *testing.T) {
 	t.Parallel()
 	const post = "gh api --hostname github.com --method POST repos/test/repo/pulls/42/copilot-code-review -H X-GitHub-Api-Version: 2026-03-10"
 	newHead := strings.Repeat("b", 40)
-	liveHead := reviewHead
-	requests := 0
+	receipts := filepath.Join(t.TempDir(), "post-receipts")
+	received := func() int {
+		raw, _ := os.ReadFile(receipts)
+		return len(raw)
+	}
 	h := New(func(ctx context.Context, name string, args ...string) *exec.Cmd {
 		command := name + " " + strings.Join(args, " ")
 		if command == post {
-			// A push lands as GitHub processes the PR-scoped request.
+			// The forge receives the PR-scoped POST only when this process
+			// runs; the push it races with lands at that moment.
+			return exec.CommandContext(ctx, "sh", "-c", `printf x >> "$0"; printf '%s' '{"node_id":"RRR_test","state":"PENDING"}'`, receipts)
+		}
+		liveHead := reviewHead
+		if received() > 0 {
 			liveHead = newHead
-			requests++
 		}
 		return githubTestCmdFactory(map[string]githubTestResponse{
 			copilotReviewsCommand: {stdout: copilotReviewsPayload(liveHead, false)},
-			post:                  {stdout: `{"node_id":"RRR_test","state":"PENDING"}`},
 		})(ctx, name, args...)
 	}, nil, "github.com", "test/repo")
 	pr := &scm.PR{URL: "https://github.com/test/repo/pull/42", Number: "42", HeadSHA: reviewHead}
@@ -102,8 +110,8 @@ func TestCopilotRequestHeadMovesDuringDispatch(t *testing.T) {
 	if err := request(); err != nil {
 		t.Fatal(err)
 	}
-	if requests != 1 {
-		t.Fatalf("forge received %d requests, want 1", requests)
+	if got := received(); got != 1 {
+		t.Fatalf("forge received %d requests, want 1", got)
 	}
 	// GitHub accepts the POST by PR number. The next eligibility read
 	// must reject the old run's head once it can observe the push.

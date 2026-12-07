@@ -1012,9 +1012,9 @@ Configure forge protection separately if merges outside no-mistakes must be prev
 
 ### ci.copilot_review_requests
 
-Maximum automatic Copilot review request attempts per GitHub.com pull request. The default is `1`. Use a non-negative integer. The trusted repository value overrides the [global fallback](/no-mistakes/reference/global-config/#cicopilot_review_requests).
+Maximum automatic Copilot review request attempts per GitHub.com pull request. The default is `0`, so automatic requests are off until you set a positive value. Use a non-negative integer. The trusted repository value overrides the [global fallback](/no-mistakes/reference/global-config/#cicopilot_review_requests).
 
-This setting applies when `ci.required_reviews` includes `copilot`. Set it to `0` to rely on a person's request or GitHub's automatic reviews. The Copilot review still gates readiness.
+This setting applies when `ci.required_reviews` includes `copilot`. Requesting a review is a GitHub write made with the monitor's credentials, so it is opt-in: with the default `0`, the monitor only observes, and relies on a person's request or GitHub's automatic reviews. The Copilot review still gates readiness.
 
 For an open pull request marked ready for review, the monitor waits for the other checks to pass or be skipped and for other required reviews to pass. If no regular check has registered, it waits unless the trusted configuration declares `no_ci: true`. With automatic requests enabled, a missing Copilot review does not delay reporting an otherwise settled CI failure.
 Before sending a request, the monitor verifies that the pull request is still open and ready for review, that its head still matches the commit the pipeline delivered, and that there is neither a Copilot review of that commit nor a pending request. The request uses the monitor's GitHub credentials. A fine-grained token needs write access to pull requests.
@@ -1027,7 +1027,7 @@ If GitHub accepts a request, the monitor waits for the review within the existin
 
 A request error also parks the gate, including an error during the final eligibility read before the monitor reserves an attempt. A reserved attempt with no recorded result also parks the gate. The monitor reserves at most one attempt per head. You can check or request a review on GitHub.
 
-At either gate, approve to record an explicit CI override if the parked finding still applies to the live head, the Copilot review is still missing, and the other checks and required reviews still meet the request conditions. A pending review or findings from a submitted review cannot be waived through this gate. Both `axi --yes` and TUI yolo mode leave this decision to the operator.
+At either gate, approve to record an explicit CI override if the parked finding still applies to the live head, the Copilot review is still missing, and the other checks and required reviews still meet the request conditions. A pending review or findings from a submitted review cannot be waived through this gate. The override still records any open Copilot review comments from earlier heads and any unresolved review-bot comments that `ci.review_bot_comments: always` reads. Both `axi --yes` and TUI yolo mode leave this decision to the operator.
 
 ### ci.revalidate_repairs
 
