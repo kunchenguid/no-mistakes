@@ -10,6 +10,7 @@ import (
 
 	"github.com/kunchenguid/no-mistakes/internal/cimonitor"
 	"github.com/kunchenguid/no-mistakes/internal/config"
+	"github.com/kunchenguid/no-mistakes/internal/db"
 	"github.com/kunchenguid/no-mistakes/internal/pipeline"
 	"github.com/kunchenguid/no-mistakes/internal/pipeline/steps"
 	"github.com/kunchenguid/no-mistakes/internal/pipeline/steps/internal/stepstest"
@@ -63,7 +64,17 @@ func copilotStepContext(t *testing.T, checks, reviews, comments string) (*pipeli
 	sctx.Config.CI.RequiredReviews = []string{"copilot"}
 	url := "https://github.com/test/repo/pull/42"
 	sctx.Run.PRURL = &url
+	publishCopilotHead(t, sctx, head)
 	return sctx, base, head
+}
+
+// publishCopilotHead records the durable publication the pipeline's Push step
+// writes after a verified push; Copilot requests and waivers require it.
+func publishCopilotHead(t *testing.T, sctx *pipeline.StepContext, head string) {
+	t.Helper()
+	if err := sctx.DB.UpdateRunPublication(sctx.Run.ID, db.PushBinding{HeadSHA: head}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestCIStep_CopilotRequiredReviewReadiness(t *testing.T) {

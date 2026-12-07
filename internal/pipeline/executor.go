@@ -368,6 +368,15 @@ func (e *Executor) RespondWithOverrides(step types.StepName, action types.Approv
 		e.mu.Unlock()
 		return RespondDispositions{}, fmt.Errorf("coverage binding applies only to complete-coverage")
 	}
+	// A queued automatic response was decided against an earlier gate; it must
+	// never settle a Copilot decision the operator has to make explicitly.
+	if (action == types.ActionApprove || action == types.ActionFix) && option.Origin == types.ResponseOriginAutoYes && HasCopilotRequestDecision(e.waitingFindings) {
+		e.mu.Unlock()
+		return RespondDispositions{}, &RespondRefusal{
+			Message: fmt.Sprintf("cannot answer %s automatically: the Copilot review request needs an explicit operator decision", step),
+			Help:    "The gate is still parked: approve to proceed without a fresh review, or fix to allow one more request, from an interactive session.",
+		}
+	}
 	if action == types.ActionApprove && e.waitingApprovalRefusal != "" {
 		refusal := e.waitingApprovalRefusal
 		e.mu.Unlock()

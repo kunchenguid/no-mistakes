@@ -110,3 +110,46 @@ func TestExecutor_ResponseOrigin(t *testing.T) {
 		}
 	}
 }
+
+// A queued automatic response was decided against an earlier gate. It must be
+// refused at a gate needing an explicit Copilot decision, for approve and fix
+// alike, while the same response from a person still settles it.
+func TestExecutor_AutomaticResponseCannotSettleCopilotDecision(t *testing.T) {
+	findings := `{"findings":[{"id":"ci-copilot-request-cap-h","severity":"warning","action":"ask-user","category":"ci-copilot-request","description":"cap"}]}`
+	database, p, run, repo := setupTest(t)
+	parked := make(chan struct{}, 1)
+	step := &adaptiveCallStep{name: types.StepCI, fn: func(sctx *StepContext) (*StepOutcome, error) {
+		return &StepOutcome{NeedsApproval: true, Findings: findings}, nil
+	}}
+	exec := NewExecutor(database, p, nil, nil, []Step{step}, func(event ipc.Event) {
+		if event.Status != nil && *event.Status == string(types.StepStatusAwaitingApproval) {
+			parked <- struct{}{}
+		}
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- exec.Execute(ctx, run, repo, t.TempDir()) }()
+	select {
+	case <-parked:
+	case <-ctx.Done():
+		t.Fatal("gate did not park")
+	}
+	for _, action := range []types.ApprovalAction{types.ActionApprove, types.ActionFix} {
+		var ids []string
+		if action == types.ActionFix {
+			ids = []string{"ci-copilot-request-cap-h"}
+		}
+		if _, err := exec.RespondWithOverrides(types.StepCI, action, ids, nil, nil, nil, "", ResponseOptions{Origin: types.ResponseOriginAutoYes}); err == nil {
+			t.Fatalf("automatic %s settled a Copilot decision", action)
+		}
+	}
+	if _, err := exec.RespondWithOverrides(types.StepCI, types.ActionApprove, nil, nil, nil, nil, "", ResponseOptions{Origin: types.ResponseOriginInteractive}); err != nil {
+		t.Fatalf("interactive approve refused: %v", err)
+	}
+	select {
+	case <-done:
+	case <-ctx.Done():
+		t.Fatal("run did not finish")
+	}
+}

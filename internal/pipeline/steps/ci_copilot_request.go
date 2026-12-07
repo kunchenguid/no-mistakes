@@ -20,9 +20,18 @@ const (
 
 // copilotRequestCheck returns the missing review when every other check is
 // green. A synthetic review is not evidence that CI checks have registered.
-func copilotRequestCheck(sctx *pipeline.StepContext, checks []scm.Check) scm.Check {
+func copilotRequestCheck(sctx *pipeline.StepContext, checks []scm.Check) (scm.Check, error) {
 	if sctx.Config == nil || sctx.Config.CI.CopilotReviewRequests <= 0 {
-		return scm.Check{}
+		return scm.Check{}, nil
+	}
+	// Only a head this pipeline published may spend the PR's budget or be
+	// waived; a rerun can inherit a PR URL for a commit pushed by hand.
+	published, err := runOwnedPublishedHead(sctx)
+	if err != nil {
+		return scm.Check{}, err
+	}
+	if published == "" || published != sctx.Run.HeadSHA {
+		return scm.Check{}, nil
 	}
 	var review scm.Check
 	registered := false
@@ -32,14 +41,14 @@ func copilotRequestCheck(sctx *pipeline.StepContext, checks []scm.Check) scm.Che
 			continue
 		}
 		if check.Bucket != scm.CheckBucketPass && check.Bucket != scm.CheckBucketSkip {
-			return scm.Check{}
+			return scm.Check{}, nil
 		}
 		registered = registered || check.ExternalReview == ""
 	}
 	if !registered && !sctx.Config.NoCI {
-		return scm.Check{}
+		return scm.Check{}, nil
 	}
-	return review
+	return review, nil
 }
 
 // parkedCopilotRequestIDs reads the request findings the gate actually
@@ -101,7 +110,10 @@ func maybeRequestCopilotReview(sctx *pipeline.StepContext, host scm.Host, pr *sc
 	if !ok {
 		return nil, nil
 	}
-	check := copilotRequestCheck(sctx, checks)
+	check, err := copilotRequestCheck(sctx, checks)
+	if err != nil {
+		return nil, fmt.Errorf("verify Copilot request eligibility: %w", err)
+	}
 	if check.CopilotRequestPRID == "" {
 		return nil, nil
 	}
@@ -124,7 +136,7 @@ func maybeRequestCopilotReview(sctx *pipeline.StepContext, host scm.Host, pr *sc
 	if spent >= limit && !allowExtra {
 		findingID := copilotRequestCapFinding + head
 		return copilotRequestOutcome(findingID, fmt.Sprintf(
-			"No fresh Copilot review for %s. This PR has used %d of %d automatic requests. Approve to proceed without a fresh review, or select %s with the fix action to allow one more request for this head.",
+			"No fresh Copilot review for %s. This PR has made %d Copilot request attempts in total (automatic cap: %d). Approve to proceed without a fresh review, or select %s with the fix action to allow one more request for this head.",
 			shortSHA(head), spent, limit, findingID)), nil
 	}
 
@@ -146,7 +158,10 @@ func maybeRequestCopilotReview(sctx *pipeline.StepContext, host scm.Host, pr *sc
 		return nil, nil
 	}
 	status = db.CopilotRequestSent
-	if err := request(); err != nil && !errors.Is(err, scm.ErrReviewAlreadyPending) {
+	pending := false
+	if err := request(); errors.Is(err, scm.ErrReviewAlreadyPending) {
+		pending = true
+	} else if err != nil {
 		status = db.CopilotRequestFailed
 		detail = safeurl.RedactText(err.Error())
 		runes := []rune(detail)
@@ -159,6 +174,10 @@ func maybeRequestCopilotReview(sctx *pipeline.StepContext, host scm.Host, pr *sc
 	}
 	if status == db.CopilotRequestFailed {
 		return copilotRequestOutcome(copilotRequestFailedFinding+head, detail), nil
+	}
+	if pending {
+		sctx.Log(fmt.Sprintf("a Copilot review was already pending for %s; continuing to poll head %s", pr.URL, shortSHA(head)))
+		return nil, nil
 	}
 	sctx.Log(fmt.Sprintf("requested Copilot review for %s after checking head %s", pr.URL, shortSHA(head)))
 	return nil, nil
@@ -181,7 +200,10 @@ func copilotApprovalWaiver(sctx *pipeline.StepContext, checks []scm.Check) (stri
 	if sctx.StepResultID == "" {
 		return "", nil
 	}
-	check := copilotRequestCheck(sctx, checks)
+	check, err := copilotRequestCheck(sctx, checks)
+	if err != nil {
+		return "", err
+	}
 	if check.CopilotRequestPRID == "" {
 		return "", nil
 	}

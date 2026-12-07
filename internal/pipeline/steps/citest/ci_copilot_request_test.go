@@ -120,12 +120,13 @@ func TestCIStep_CopilotRequestCapSurvivesANewHeadAndRun(t *testing.T) {
 	}
 	run.PRURL = sctx.Run.PRURL
 	sctx.Run = run
+	publishCopilotHead(t, sctx, head)
 	sctx.Env = append(sctx.Env, "FAKE_CLI_PR_HEAD_SHA="+head, "FAKE_CLI_COPILOT_REVIEWS="+copilotReviewsPayload(head, false,
 		copilotSubmittedReview("101", originalHead, "2026-11-19T02:00:00Z", copilotCleanSummary)))
 	step = newCopilotRequestMonitor(base)
 	outcome, err := step.Execute(sctx)
 	id := "ci-copilot-request-cap-" + head
-	assertCopilotRequestDecision(t, outcome, err, id, "used 1 of 1")
+	assertCopilotRequestDecision(t, outcome, err, id, "1 Copilot request attempts in total (automatic cap: 1)")
 	assertRequests(1)
 
 	park, err := sctx.DB.InsertStepResult(run.ID, types.StepCI)
@@ -195,6 +196,7 @@ func TestCIStep_CopilotRequestAddedFindingCannotAuthorizeAnExtraRequest(t *testi
 	}
 	run.PRURL = sctx.Run.PRURL
 	sctx.Run = run
+	publishCopilotHead(t, sctx, head)
 	sctx.Env = append(sctx.Env, "FAKE_CLI_PR_HEAD_SHA="+head, "FAKE_CLI_COPILOT_REVIEWS="+copilotReviewsPayload(head, false,
 		copilotSubmittedReview("101", originalHead, "2026-11-19T02:00:00Z", copilotCleanSummary)))
 	step := newCopilotRequestMonitor(base)
@@ -225,7 +227,7 @@ func TestCIStep_CopilotRequestAddedFindingCannotAuthorizeAnExtraRequest(t *testi
 	sctx.Fixing = true
 	sctx.PreviousFindings = forged
 	outcome, err := step.Execute(sctx)
-	assertCopilotRequestDecision(t, outcome, err, "ci-copilot-request-cap-"+head, "used 1 of 1")
+	assertCopilotRequestDecision(t, outcome, err, "ci-copilot-request-cap-"+head, "1 Copilot request attempts in total (automatic cap: 1)")
 	assertRequests(1)
 }
 
@@ -234,6 +236,8 @@ func TestCIStep_CopilotRequestAlreadyPendingKeepsPollingAndKeepsTheSlot(t *testi
 	sctx, base, head := copilotStepContext(t, copilotGreenChecks, copilotReviewsPayload("HEAD_SHA", false), "")
 	sctx.Config.CI.CopilotReviewRequests = 1
 	assertRequests := trackCopilotRequests(t, sctx, "gh: Review already pending (HTTP 409)")
+	var logs strings.Builder
+	sctx.Log = func(line string) { logs.WriteString(line + "\n") }
 	step := newCopilotRequestMonitor(base)
 	if outcome, err := step.Execute(sctx); !errors.Is(err, context.Canceled) {
 		t.Fatalf("a pending review should keep the monitor polling, got %+v, %v", outcome, err)
@@ -242,6 +246,26 @@ func TestCIStep_CopilotRequestAlreadyPendingKeepsPollingAndKeepsTheSlot(t *testi
 	spent, status, _, err := sctx.DB.CopilotReviewRequests("PR_synthetic", head)
 	if err != nil || spent != 1 || status != db.CopilotRequestSent {
 		t.Fatalf("recorded spend=%d status=%s err=%v", spent, status, err)
+	}
+	if !strings.Contains(logs.String(), "already pending") || strings.Contains(logs.String(), "requested Copilot review") {
+		t.Fatalf("a refused request was logged as a new one: %q", logs.String())
+	}
+}
+
+func TestCIStep_CopilotRequestRequiresPipelinePublishedHead(t *testing.T) {
+	t.Parallel()
+	sctx, base, head := copilotStepContext(t, copilotGreenChecks, copilotReviewsPayload("HEAD_SHA", false), "")
+	sctx.Config.CI.CopilotReviewRequests = 1
+	// A rerun inherited the PR URL for a commit pushed by hand: the durable
+	// publication names an older head.
+	publishCopilotHead(t, sctx, strings.Repeat("a", 40))
+	assertRequests := trackCopilotRequests(t, sctx, "ok")
+	if outcome, err := newCopilotRequestMonitor(base).Execute(sctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected polling without a request, got %+v, %v", outcome, err)
+	}
+	assertRequests(0)
+	if spent, _, _, err := sctx.DB.CopilotReviewRequests("PR_synthetic", head); err != nil || spent != 0 {
+		t.Fatalf("spent=%d err=%v", spent, err)
 	}
 }
 
