@@ -7,6 +7,7 @@ import (
 
 	"github.com/kunchenguid/no-mistakes/internal/agent"
 	"github.com/kunchenguid/no-mistakes/internal/pipeline"
+	"github.com/kunchenguid/no-mistakes/internal/shellenv"
 	"github.com/kunchenguid/no-mistakes/internal/types"
 )
 
@@ -29,7 +30,7 @@ func (s *LintStep) Execute(sctx *pipeline.StepContext) (*pipeline.StepOutcome, e
 	output, results, err := runConfiguredChecksUntil(sctx, "lint", "", true)
 	projectedOutput := logConfiguredCommandOutput(sctx, output, types.StepLint)
 	if err != nil {
-		return nil, fmt.Errorf("run local lint checks: %w", err)
+		return nil, fmt.Errorf("run local lint checks: %w", attributeOOMKill(err))
 	}
 	failed := failedChecks(results)
 	if len(failed) == 0 {
@@ -217,7 +218,7 @@ Previous lint findings to address:
 	result, err := executeRepositoryCommandResult(sctx, "lint", lintCmd)
 	if err != nil {
 		logConfiguredCommandOutput(sctx, result.Output, types.StepLint)
-		return nil, fmt.Errorf("run lint command: %w", err)
+		return nil, fmt.Errorf("run lint command: %w", attributeOOMKill(err))
 	}
 
 	projectedOutput := logConfiguredCommandOutput(sctx, result.Output, types.StepLint)
@@ -246,6 +247,15 @@ Previous lint findings to address:
 
 	sctx.Log("lint passed")
 	return &pipeline.StepOutcome{FixSummary: fixSummary}, nil
+}
+
+// attributeOOMKill names the SIGKILL behind a confirmed out-of-memory kill,
+// keeping errors.Is(err, shellenv.ErrOutOfMemory).
+func attributeOOMKill(err error) error {
+	if errors.Is(err, shellenv.ErrOutOfMemory) {
+		return fmt.Errorf("killed by SIGKILL: %w", err)
+	}
+	return err
 }
 
 // lintOutcomeFromHousekeeping reports the lint findings the combined

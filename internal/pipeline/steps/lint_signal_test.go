@@ -2,7 +2,10 @@ package steps
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -11,6 +14,7 @@ import (
 
 	"github.com/kunchenguid/no-mistakes/internal/agent"
 	"github.com/kunchenguid/no-mistakes/internal/config"
+	"github.com/kunchenguid/no-mistakes/internal/shellenv"
 )
 
 // A linter killed by an OS signal produced no diagnostic, so Lint fails as an
@@ -79,7 +83,7 @@ func TestLintStep_SignalKilledLocalCheckStopsLaterChecks(t *testing.T) {
 	}
 	t.Parallel()
 	dir, baseSHA, headSHA := setupGitRepo(t)
-	killed, later := "kill -TERM $$", "touch later-check-ran; sleep 30"
+	killed, later := "kill -TERM $$", "touch later-check-ran"
 	sctx := newTestContextWithDBRecords(t, noAgentCalls(t), dir, baseSHA, headSHA, config.Commands{Lint: "exit 0"})
 	sctx.Config.CommandOverrides = map[string]config.CommandOverride{"lint": {Additional: []string{killed, later}}}
 	_, err := (&LintStep{}).Execute(sctx)
@@ -148,7 +152,9 @@ func TestShellCommandResult_PipelineCancellationIsNotAttributedToASignal(t *test
 	t.Parallel()
 	dir := t.TempDir()
 	started := filepath.Join(dir, "started")
-	ctx, cancel := context.WithCancel(context.Background())
+	deadline, stop := context.WithTimeout(context.Background(), 10*time.Second)
+	defer stop()
+	ctx, cancel := context.WithCancel(deadline)
 	defer cancel()
 	go func() {
 		// Cancel only once the command is running, so cancellation, not a
@@ -166,11 +172,46 @@ func TestShellCommandResult_PipelineCancellationIsNotAttributedToASignal(t *test
 		}
 	}()
 	result, err := runShellCommandResult(ctx, dir, nil, "touch started; sleep 30", 0, nil)
-	if _, statErr := os.Stat(started); statErr != nil {
-		t.Fatalf("command never started: %v", statErr)
+	if deadline.Err() != nil {
+		t.Fatal("the command never signalled it had started")
 	}
 	// The pre-change contract for a cancelled command: no error, exit -1.
 	if err != nil || result.ExitCode != -1 || result.Signal != "" {
 		t.Fatalf("cancelled command = (%+v, %v), want exit -1, no error and no signal", result, err)
+	}
+}
+
+func TestTerminatingSignal_CancellationOnlyClaimsTheSignalsItSends(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX signal fixtures")
+	}
+	t.Parallel()
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	for _, tc := range []struct{ kill, want string }{
+		// Cancellation sends SIGTERM then SIGKILL, so those are its own.
+		{"TERM", ""},
+		{"KILL", ""},
+		// Cancellation never sends SIGUSR1, so it stays attributed.
+		{"USR1", "SIGUSR1"},
+	} {
+		var ee *exec.ExitError
+		if err := exec.Command("sh", "-c", "kill -"+tc.kill+" $$").Run(); !errors.As(err, &ee) {
+			t.Fatalf("kill -%s: err = %v, want an exit error", tc.kill, err)
+		}
+		if got := terminatingSignal(cancelled, ee); got != tc.want {
+			t.Errorf("cancelled kill -%s = %q, want %q", tc.kill, got, tc.want)
+		}
+	}
+}
+
+func TestLintStep_OOMKillNamesSIGKILL(t *testing.T) {
+	t.Parallel()
+	err := attributeOOMKill(fmt.Errorf("run command %q: %w", "golangci-lint run", shellenv.ErrOutOfMemory))
+	if !errors.Is(err, shellenv.ErrOutOfMemory) || !strings.Contains(err.Error(), "killed by SIGKILL") {
+		t.Fatalf("error = %v, want SIGKILL named and the out-of-memory diagnosis kept", err)
+	}
+	if other := errors.New("boom"); attributeOOMKill(other) != other {
+		t.Fatal("a non-OOM error must pass through unchanged")
 	}
 }

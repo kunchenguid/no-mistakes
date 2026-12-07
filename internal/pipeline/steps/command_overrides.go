@@ -70,7 +70,7 @@ type checkResult struct {
 // killedError reports a check an OS signal ended. Its validation did not
 // complete, so the step fails instead of starting a fix round.
 func (r checkResult) killedError(name string) error {
-	const consequence = "validation did not complete, so no fix round was started; re-run once the command can finish"
+	const consequence = "validation did not complete, so no further fix round will start; re-run once the command can finish"
 	if r.Local {
 		return fmt.Errorf("machine-local %s check killed by %s (%s): %s", name, r.Signal, consequence, r.Command)
 	}
