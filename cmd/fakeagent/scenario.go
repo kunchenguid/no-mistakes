@@ -209,18 +209,14 @@ func withReviewCoverage(wd, prompt string, a Action) Action {
 	return a
 }
 
-// reviewCoverageForPrompt derives the reviewable changed-file set for a
-// review prompt: `git diff --name-only <base commit>` against the worktree
-// (which equals base..HEAD when the tree is clean, in both the initial review
-// and the post-fix rereview), filtered by the prompt's ignore patterns with
-// the same matching rules the pipeline applies (basename glob for a bare
-// pattern, prefix for `dir/**`, full-path glob otherwise). Paths are
-// returned as an empty, non-nil slice when nothing is reviewable so the
-// field is still reported.
 // deletedCoverageNote matches the checklist's wholly-deleted-file annotation,
 // which follows the path and is not part of it.
 var deletedCoverageNote = regexp.MustCompile(`^(.+) \(deleted(?:, (?:binary|1 line|\d+ lines))?\)$`)
 
+// reviewCoverageForPrompt reads the pipeline's coverage checklist, stripping
+// deletion annotations. For older prompts without a checklist it falls back to
+// the base-to-worktree diff filtered by the prompt's ignore patterns. An empty
+// reviewable set is non-nil so the coverage field is still reported.
 func reviewCoverageForPrompt(wd, prompt string) ([]string, error) {
 	if _, tail, present := strings.Cut(prompt, "\nChanged files this review is held to ("); present {
 		_, tail, _ = strings.Cut(tail, "\n")
