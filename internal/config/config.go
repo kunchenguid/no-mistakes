@@ -397,10 +397,13 @@ type RepositoryOverride struct {
 }
 
 // RepositoryTestRaw is the test block a repository_overrides entry may set:
-// only the additive live-validation runbook, never a setting that steers
-// evidence publication or the gate.
+// the additive live-validation runbook and the operator's no-surface policy for
+// that one repository, never a setting that steers evidence publication.
 type RepositoryTestRaw struct {
 	Instructions string `yaml:"instructions"`
+	// NoSurface replaces the global test.no_surface for this repository when
+	// set.
+	NoSurface string `yaml:"no_surface"`
 }
 
 // OperatorReviewRaw is the review block the operator's global config may set,
@@ -1338,6 +1341,12 @@ type TestRaw struct {
 	// (see EffectiveRepoConfig): a contributor's pushed branch must not be able
 	// to waive the configured-test gate that validates it.
 	AllowApproveOverFailure string `yaml:"allow_approve_over_failure"`
+	// NoSurface is the operator's policy for a no-surface Test verdict: park
+	// (the default) or proceed. It is operator-only - Merge reads it from the
+	// global config and a matching repository_overrides entry, never from a
+	// repository's .no-mistakes.yaml, trusted copy included - so it never turns
+	// on for someone running against a repository that sets it.
+	NoSurface string `yaml:"no_surface"`
 }
 
 // EvidenceRaw is the YAML representation of test-evidence settings.
@@ -1399,6 +1408,10 @@ type Test struct {
 	Evidence                Evidence
 	Instructions            string
 	AllowApproveOverFailure string
+	// NoSurface is the operator's no-surface policy (TestNoSurfacePark or
+	// TestNoSurfaceProceed; empty means park), resolved from the global config
+	// and a matching repository_overrides entry only.
+	NoSurface string
 	// RepositoryInstructions come from the repository_overrides entry matching
 	// the repository's remote and are rendered before, never instead of,
 	// Instructions.
@@ -2935,6 +2948,9 @@ func LoadGlobalFromBytes(data []byte) (*GlobalConfig, error) {
 	if err := validateTestRaw(raw.Test); err != nil {
 		return nil, fmt.Errorf("parse global config: %w", err)
 	}
+	if err := validateTestNoSurface(raw.Test.NoSurface); err != nil {
+		return nil, fmt.Errorf("parse global config: %w", err)
+	}
 	if err := validateEvalRaw(raw.Eval); err != nil {
 		return nil, fmt.Errorf("parse global config: %w", err)
 	}
@@ -4377,6 +4393,10 @@ func merge(global *GlobalConfig, repo *RepoConfig, override *RepositoryOverride)
 	test.PathInstructions = resolveTestPathInstructions(repo.Test.PathInstructions)
 	test.UnknownKeys = append([]string(nil), repo.UnknownTestKeys...)
 	test.AllowApproveOverFailure = strings.TrimSpace(repo.Test.AllowApproveOverFailure)
+	// The operator's choice, never the repository's: repo.Test.NoSurface is
+	// deliberately not read, whichever copy it came from. A matching
+	// repository_overrides entry replaces this below.
+	test.NoSurface = strings.TrimSpace(global.Test.NoSurface)
 
 	commit := Commit{FixMessage: DefaultFixMessageTemplate}
 	if global.Commit.FixMessage != nil {
@@ -4533,6 +4553,9 @@ func merge(global *GlobalConfig, repo *RepoConfig, override *RepositoryOverride)
 		cfg.Review.RepositoryPathInstructions = resolvePathInstructions(override.Review.PathInstructions)
 		cfg.Document.RepositoryInstructions = strings.TrimSpace(override.Document.Instructions)
 		cfg.Test.RepositoryInstructions = strings.TrimSpace(override.Test.Instructions)
+		if noSurface := strings.TrimSpace(override.Test.NoSurface); noSurface != "" {
+			cfg.Test.NoSurface = noSurface
+		}
 		if len(override.ReviewAgents) > 0 {
 			// Per role: a named role replaces the global entry, the rest keep it.
 			roles := make(map[string]ReviewAgent, len(global.ReviewAgents)+len(override.ReviewAgents))

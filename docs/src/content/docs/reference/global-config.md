@@ -1467,7 +1467,7 @@ repository_overrides:
 `document.instructions` is added to the document step's prompt in a labeled section before the repository's trusted [`document.instructions`](/no-mistakes/reference/repo-config/#documentinstructions), and like that field it augments the built-in placement policy and cannot weaken it.
 `test.instructions` is added to the Test step's repair and evidence prompts in a labeled section before the repository's trusted [`test.instructions`](/no-mistakes/reference/repo-config/#testinstructions) runbook.
 All three are additive only: the repository's trusted values still apply in full, and a pushed branch can supply none of them.
-Under `review` only `path_instructions` is accepted, under `document` only `instructions`, and under `test` only `instructions`; settings that could weaken a gate, such as `no_ci`, `allow_repo_commands`, or `pr.base_branch`, are not accepted here.
+Under `review` only `path_instructions` is accepted, under `document` only `instructions`, and under `test` only `instructions` and the operator's [`no_surface`](#testno_surface) policy for that repository; settings that could weaken a gate, such as `no_ci`, `allow_repo_commands`, or `pr.base_branch`, are not accepted here.
 Changes apply to the next run, and to a run recovered after a daemon restart, which re-reads this file.
 
 Eval replay cases store no remote URL, so a replay does not apply a matching entry's review, documentation, or test guidance.
@@ -1688,6 +1688,36 @@ Surrounding whitespace and trailing slashes are trimmed; an empty value disables
 The publication fields are global defaults. Repo config can override `store_in_repo`, `attach_media`, `compact`, `dir`, and `commit_message`; it can override `branch` only through the trusted default-branch copy. `local_root`, `retention`, `max_runs`, and `link_base_url` are global-only: a repository does not get to name a filesystem path this machine's daemon writes to, set the retention budget for a directory every repository on the machine shares, or choose where a PR's evidence links point.
 
 `test.evidence.retention` and `test.evidence.max_runs` also bound `<NM_HOME>/logs/<run-id>` (per-run step logs), reaped on the same cadence rather than through a second config surface for the same kind of per-run diagnostic artifact.
+
+### test.no_surface
+
+How the Test step concludes a `no-surface` [live-validation verdict](/no-mistakes/reference/pipeline-steps/#test) on this machine.
+
+| | |
+| ---- | -------- |
+| Type | `string` (`park` or `proceed`) |
+| Default | `park` |
+
+```yaml
+test:
+  no_surface: proceed
+```
+
+`park`, also used when the key is absent or empty, keeps today's behavior: a `no-surface` verdict adds an `ask-user` warning and parks the step for a decision.
+`proceed` concludes that verdict without a park, but only when all of these hold:
+
+- the verdict is `no-surface`, so every scenario is `untested` and not live (a payload that claims a pass, a fail, or a live scenario is still rejected before any verdict is read);
+- the repository's `commands.test` ran in this execution;
+- every baseline result passed, including machine-local [`additional`](#machine-local-commands) checks.
+
+The evidence agent still runs and still decides the verdict; only how that one verdict concludes changes.
+A missing or failing `commands.test` still parks, and so do `inconclusive`, `no-go`, and every other blocking finding.
+The conclusion is recorded, not silent: the step log and an `info` finding say "no live surface; proceeded by operator `test.no_surface` policy" with the untested scenarios' reasons, the PR Testing section's live-validation line says the same next to the scenario table, and the [pipeline attestation](/no-mistakes/reference/pipeline-steps/#pipeline-step-attestation) carries `live_validation.no_surface_policy: "proceed"`, which [`require-no-mistakes`](https://github.com/kunchenguid/no-mistakes/tree/main/.github/actions/require-no-mistakes) reports as `no-surface-conclusion: policy` rather than `approval`.
+The verdict stays `no-surface` everywhere, so the run is never shown as live validated.
+
+This is an operator setting. Set it here for every repository this machine gates, or under a matching [`repository_overrides`](#machine-local-review-documentation-and-test-guidance) entry for one repository; the entry's value replaces this one, so an entry can also set `park` for a repository while the machine-wide value is `proceed`.
+A repository's `.no-mistakes.yaml` cannot set it: a `test.no_surface` value there is ignored, on the pushed branch and on the trusted default branch alike, so it never turns on for someone who did not choose it.
+Any other value fails config loading.
 
 ### eval
 
