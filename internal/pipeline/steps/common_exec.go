@@ -372,8 +372,9 @@ func runShellCommandWithInput(ctx context.Context, dir string, env []string, cmd
 }
 
 // shellCommandResult is a finished shell command's output and exit status.
-// Signal names the OS signal that ended the command, or is empty when the
-// command exited on its own or the pipeline's own cancellation stopped it.
+// Signal is populated only when attribution is enabled and the wait status
+// or a recognized shell exit identifies a signal. It stays empty when context
+// cancellation successfully signals the process group.
 type shellCommandResult struct {
 	Output   string
 	ExitCode int

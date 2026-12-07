@@ -513,7 +513,7 @@ Explicit lint command. Run via the platform shell - `sh -c` on POSIX, `cmd.exe /
 | Type | `string` |
 | Default | Empty (agent auto-detects) |
 
-When set, the lint step runs this exact command and checks the exit code.
+When set, the [Lint step](/no-mistakes/reference/pipeline-steps/#lint) runs this exact command.
 When empty, the agent-driven lint duty is folded into the document step's combined housekeeping pass: one agent invocation covers both documentation and lint, and the lint step consumes that result, reporting lint-category findings with the same gate semantics (blocking findings park for a decision).
 Neither responsibility is skipped: when the document step has nothing to run against (or its structured output cannot be trusted), the lint step runs its own agent pass as before.
 
