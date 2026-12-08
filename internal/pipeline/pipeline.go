@@ -275,9 +275,10 @@ type ApprovalGateResumer interface {
 // the answer dismisses the findings on the gate, and the step goes back to
 // monitoring instead of completing. The CI step uses it for an early
 // review-bot round, so approving the bot's comments never ends the monitoring
-// of checks that are still running. It must be read-only, fail closed (false
-// completes the step as an ordinary approve or skip does), and may record the
-// dismissal on the step before it returns true.
+// of checks that are still running. It must be read-only toward the forge and
+// the repository, and may record the dismissal on the step before it returns
+// true. False completes the step as an ordinary approve or skip does, so a step
+// that cannot read its source of truth must not take false as the safe answer.
 type ApprovalContinuer interface {
 	ContinueAfterApproval(sctx *StepContext, findingsJSON string) bool
 }

@@ -2363,6 +2363,11 @@ func restoreRecordedNotes(recorded, stated, other map[string]string) map[string]
 	return merged
 }
 
+func continuesAfterApproval(step Step, sctx *StepContext, findingsJSON string) bool {
+	continuer, ok := step.(ApprovalContinuer)
+	return ok && continuer.ContinueAfterApproval(sctx, findingsJSON)
+}
+
 // recordDeclinedRound persists an approve, skip, or abort resolution as a real
 // decision instead of leaving no trace.
 //
@@ -2380,11 +2385,6 @@ func restoreRecordedNotes(recorded, stated, other map[string]string) map[string]
 //
 // Best effort by design. This is advisory prompt context for later steps, so a
 // failed write degrades to today's behavior and must never fail the run.
-func continuesAfterApproval(step Step, sctx *StepContext, findingsJSON string) bool {
-	continuer, ok := step.(ApprovalContinuer)
-	return ok && continuer.ContinueAfterApproval(sctx, findingsJSON)
-}
-
 func (e *Executor) recordDeclinedRound(roundID, findingsJSON string, stepName types.StepName, roundNum int) {
 	if e == nil || e.db == nil || roundID == "" {
 		return

@@ -70,8 +70,8 @@ type CIStep struct {
 	observedCompletedAt  map[string]checkFreshness // terminally failed check freshness at the observation whose findings a fix round may repair
 	earlyDismissed       map[string]bool           // early review-bot findings an operator approved or skipped while checks still ran, so the early observation never re-parks on them
 	// continueForMergeability is set when that approval re-enters the monitor
-	// because mergeability still needs a round. The re-entry skips the comments
-	// just dismissed, so the conflict or behind-base round can run. An early
+	// because mergeability still needs a round. The re-entry skips the dismissed
+	// green-bot comments, so the conflict or behind-base round can run. An early
 	// approval while checks are still running leaves it false, and the settled
 	// observation still lists those comments.
 	continueForMergeability bool
