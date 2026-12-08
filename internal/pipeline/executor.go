@@ -371,10 +371,14 @@ func (e *Executor) RespondWithOverrides(step types.StepName, action types.Approv
 	// A queued automatic response was decided against an earlier gate; it must
 	// never settle a Copilot decision the operator has to make explicitly.
 	if (action == types.ActionApprove || action == types.ActionFix) && option.Origin == types.ResponseOriginAutoYes && HasCopilotRequestDecision(e.waitingFindings) {
+		help := "The gate is still parked: choose from its findings' options in an interactive session; approve proceeds without a fresh review."
+		if HasCopilotRequestCapDecision(e.waitingFindings) {
+			help = "The gate is still parked: approve to proceed without a fresh review, or fix to allow one more request, from an interactive session."
+		}
 		e.mu.Unlock()
 		return RespondDispositions{}, &RespondRefusal{
 			Message: fmt.Sprintf("cannot answer %s automatically: the Copilot review request needs an explicit operator decision", step),
-			Help:    "The gate is still parked: approve to proceed without a fresh review, or fix to allow one more request, from an interactive session.",
+			Help:    help,
 		}
 	}
 	if action == types.ActionApprove && e.waitingApprovalRefusal != "" {

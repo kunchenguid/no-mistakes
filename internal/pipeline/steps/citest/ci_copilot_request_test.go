@@ -305,6 +305,30 @@ func TestCIStep_CopilotRequestFailureParksWithoutRetry(t *testing.T) {
 	}
 }
 
+func TestCIStep_CopilotRequestGateKeepsDeferredFindings(t *testing.T) {
+	t.Parallel()
+	sctx, base, head := copilotStepContext(t, copilotGreenChecks, copilotReviewsPayload("HEAD_SHA", false), "")
+	sctx.Config.CI.CopilotReviewRequests = 2
+	trackCopilotRequests(t, sctx, "HTTP 422: no Copilot quota remaining")
+	sctx.DeferredFindings = `{"findings":[{"id":"ci-bot","severity":"warning","description":"review bot needs a decision","action":"ask-user","category":"ci-review-bot","check":"Greptile Review"}]}`
+	outcome, err := newCopilotRequestMonitor(base).Execute(sctx)
+	if err != nil || outcome == nil || !outcome.NeedsApproval {
+		t.Fatalf("expected a gate, got %+v, %v", outcome, err)
+	}
+	findings, err := types.ParseFindingsJSON(outcome.Findings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var gotRequest, gotBot bool
+	for _, item := range findings.Items {
+		gotRequest = gotRequest || item.ID == "ci-copilot-request-failed-"+head
+		gotBot = gotBot || item.ID == "ci-bot"
+	}
+	if !gotRequest || !gotBot {
+		t.Fatalf("gate dropped a finding (request=%v, deferred=%v): %+v", gotRequest, gotBot, findings.Items)
+	}
+}
+
 func assertCopilotRequestDecision(t *testing.T, outcome *pipeline.StepOutcome, err error, id, detail string) {
 	t.Helper()
 	if err != nil || outcome == nil || !outcome.NeedsApproval || outcome.AutoFixable {

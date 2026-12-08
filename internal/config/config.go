@@ -826,7 +826,7 @@ type CIRaw struct {
 	RequiredReviews       []string                   `yaml:"required_reviews"`
 	RequiredReviewAppID   *int64                     `yaml:"required_review_app_id"`
 	RequiredReviewBotID   *string                    `yaml:"required_review_bot_id"`
-	CopilotReviewRequests *copilotReviewRequestLimit `yaml:"copilot_review_requests"`
+	CopilotReviewRequests *copilotReviewRequestLimit `yaml:"copilot_review_requests,omitempty"`
 
 	RerunTransient *int `yaml:"rerun_transient"`
 	// RevalidateRepairs is a pointer so an explicit `false` in a repository's

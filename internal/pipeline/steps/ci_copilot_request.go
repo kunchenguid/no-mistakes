@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	copilotRequestCapFinding    = "ci-copilot-request-cap-"
+	copilotRequestCapFinding    = pipeline.CopilotRequestCapFindingPrefix
 	copilotRequestFailedFinding = "ci-copilot-request-failed-"
 )
 

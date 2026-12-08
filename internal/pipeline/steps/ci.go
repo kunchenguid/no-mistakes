@@ -1016,8 +1016,11 @@ func (s *CIStep) Execute(sctx *pipeline.StepContext) (outcome *pipeline.StepOutc
 						return nil, err
 					}
 					requestOutcome, err := maybeRequestCopilotReview(sctx, host, pr, checks, extraCopilotRequestHead)
-					if requestOutcome != nil || err != nil {
-						return requestOutcome, err
+					if err != nil {
+						return nil, err
+					}
+					if requestOutcome != nil {
+						return ciTerminalRepairOutcome(requestOutcome, Findings{}, sctx.DeferredFindings), nil
 					}
 				case len(checks) == 0 && (sctx.Config == nil || !sctx.Config.NoCI):
 					// Empty forge results are ready ONLY with positive durable

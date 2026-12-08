@@ -2,6 +2,8 @@ package pipeline
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -115,7 +117,14 @@ func TestExecutor_ResponseOrigin(t *testing.T) {
 // refused at a gate needing an explicit Copilot decision, for approve and fix
 // alike, while the same response from a person still settles it.
 func TestExecutor_AutomaticResponseCannotSettleCopilotDecision(t *testing.T) {
-	findings := `{"findings":[{"id":"ci-copilot-request-cap-h","severity":"warning","action":"ask-user","category":"ci-copilot-request","description":"cap"}]}`
+	t.Run("cap", func(t *testing.T) {
+		testAutomaticCopilotRefusal(t, "ci-copilot-request-cap-h", "allow one more request")
+	})
+	t.Run("failed", func(t *testing.T) { testAutomaticCopilotRefusal(t, "ci-copilot-request-failed-h", "") })
+}
+
+func testAutomaticCopilotRefusal(t *testing.T, id, wantHelp string) {
+	findings := `{"findings":[{"id":"` + id + `","severity":"warning","action":"ask-user","category":"ci-copilot-request","description":"cap"}]}`
 	database, p, run, repo := setupTest(t)
 	parked := make(chan struct{}, 1)
 	step := &adaptiveCallStep{name: types.StepCI, fn: func(sctx *StepContext) (*StepOutcome, error) {
@@ -138,10 +147,16 @@ func TestExecutor_AutomaticResponseCannotSettleCopilotDecision(t *testing.T) {
 	for _, action := range []types.ApprovalAction{types.ActionApprove, types.ActionFix} {
 		var ids []string
 		if action == types.ActionFix {
-			ids = []string{"ci-copilot-request-cap-h"}
+			ids = []string{id}
 		}
-		if _, err := exec.RespondWithOverrides(types.StepCI, action, ids, nil, nil, nil, "", ResponseOptions{Origin: types.ResponseOriginAutoYes}); err == nil {
-			t.Fatalf("automatic %s settled a Copilot decision", action)
+		_, err := exec.RespondWithOverrides(types.StepCI, action, ids, nil, nil, nil, "", ResponseOptions{Origin: types.ResponseOriginAutoYes})
+		var refusal *RespondRefusal
+		if !errors.As(err, &refusal) {
+			t.Fatalf("automatic %s settled a Copilot decision: %v", action, err)
+		}
+		// Only the cap finding lets Fix authorize one more request.
+		if got := strings.Contains(refusal.Help, "allow one more request"); got != (wantHelp != "") {
+			t.Fatalf("help for %s = %q, offers extra request = %v", id, refusal.Help, got)
 		}
 	}
 	if _, err := exec.RespondWithOverrides(types.StepCI, types.ActionApprove, nil, nil, nil, nil, "", ResponseOptions{Origin: types.ResponseOriginInteractive}); err != nil {
