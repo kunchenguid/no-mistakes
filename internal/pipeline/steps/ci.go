@@ -69,14 +69,20 @@ type CIStep struct {
 	lastFixedCompletedAt map[string]checkFreshness // terminally failed check freshness at the observation the last repair targeted
 	observedCompletedAt  map[string]checkFreshness // terminally failed check freshness at the observation whose findings a fix round may repair
 	earlyDismissed       map[string]bool           // early review-bot findings an operator approved or skipped while checks still ran, so the early observation never re-parks on them
-	pendingFixSummary    string                    // one-line summary of the repair this execution published, attached to the outcome it ends with
-	pendingRepairPublish bool
-	fixAgentCrashes      int
-	lastFixAgentCrash    string
-	transientReruns      checkRerunBudget // per-check rerun budget spent on provider-reported transient failures
-	pollIntervalOverride time.Duration    // if set, overrides computed poll interval (for testing)
-	waitForNextPoll      func(context.Context, time.Duration) error
-	now                  func() time.Time
+	// continueForMergeability is set when that approval re-enters the monitor
+	// because mergeability still needs a round. The re-entry skips the comments
+	// just dismissed, so the conflict or behind-base round can run. An early
+	// approval while checks are still running leaves it false, and the settled
+	// observation still lists those comments.
+	continueForMergeability bool
+	pendingFixSummary       string // one-line summary of the repair this execution published, attached to the outcome it ends with
+	pendingRepairPublish    bool
+	fixAgentCrashes         int
+	lastFixAgentCrash       string
+	transientReruns         checkRerunBudget // per-check rerun budget spent on provider-reported transient failures
+	pollIntervalOverride    time.Duration    // if set, overrides computed poll interval (for testing)
+	waitForNextPoll         func(context.Context, time.Duration) error
+	now                     func() time.Time
 	// baseBranchTip resolves the current tip SHA of the upstream default
 	// branch. The bool is false when the SHA is a fallback/unknown value and
 	// must not re-arm the timeout. Overridable for testing; defaults to
@@ -308,6 +314,7 @@ func verifyMergedProof(ctx context.Context, host scm.Host, pr *scm.PR, expectedH
 }
 
 func (s *CIStep) Execute(sctx *pipeline.StepContext) (outcome *pipeline.StepOutcome, err error) {
+	defer func() { s.continueForMergeability = false }()
 	refusalFindings := ""
 	if sctx.StepResultID != "" {
 		stepResult, err := sctx.DB.GetStepResult(sctx.StepResultID)
@@ -678,28 +685,23 @@ func (s *CIStep) Execute(sctx *pipeline.StepContext) (outcome *pipeline.StepOutc
 			}
 		}
 
-		// Check mergeable state if the provider supports it
-		mergeConflict := false
-		mergeBehind := false
-		mergeabilityKnown := true
-		if host.Capabilities().MergeableState {
-			mergeState, mergeErr := host.GetMergeableState(ctx, pr)
-			if mergeErr != nil && pluginPollFailsStep(mergeErr) {
-				if err := clearCIMonitorReady(sctx); err != nil {
-					return nil, err
-				}
-				return nil, mergeErr
+		// Check mergeable state if the provider supports it.
+		mergeState, mergeConflict, behindReport, mergeabilityKnown, mergeErr := observeMergeability(ctx, host, pr)
+		if mergeErr != nil && pluginPollFailsStep(mergeErr) {
+			if err := clearCIMonitorReady(sctx); err != nil {
+				return nil, err
 			}
+			return nil, mergeErr
+		}
+		mergeBehind := false
+		if host.Capabilities().MergeableState {
 			if mergeErr != nil {
 				sctx.Log(fmt.Sprintf("warning: could not check mergeable state: %v", mergeErr))
 				mergeabilityBlockedReason = ""
-				mergeabilityKnown = false
 			} else {
-				mergeConflict = mergeState.Conflict()
 				// Unless ci.rebase_behind opts in, BEHIND reads as MERGEABLE:
 				// the green PR reports checks-passed and waits for a human.
-				mergeBehind = mergeState.Behind() && sctx.Config != nil && sctx.Config.CI.RebaseBehind
-				mergeabilityKnown = mergeState.Resolved()
+				mergeBehind = behindReport && sctx.Config != nil && sctx.Config.CI.RebaseBehind
 				if !mergeabilityKnown {
 					sctx.Log(fmt.Sprintf("mergeable state still pending: %s", mergeState))
 					mergeabilityBlockedReason = fmt.Sprintf("PR mergeability remained unresolved before timeout: %s", mergeState)
@@ -1115,6 +1117,23 @@ func (s *CIStep) Execute(sctx *pipeline.StepContext) (outcome *pipeline.StepOutc
 			lastMonitorLog = ciMonitorStatus{}
 		}
 	}
+}
+
+// observeMergeability is the monitor's mergeability read. A host that cannot
+// report it is known and clear. conflict and behind are set only for a
+// resolved state. behind is the forge's own BEHIND report, before ci.rebase_behind.
+func observeMergeability(ctx context.Context, host scm.Host, pr *scm.PR) (state scm.MergeableState, conflict, behind, known bool, err error) {
+	if host == nil || !host.Capabilities().MergeableState {
+		return "", false, false, true, nil
+	}
+	state, err = host.GetMergeableState(ctx, pr)
+	if err != nil {
+		return "", false, false, false, err
+	}
+	if !state.Resolved() {
+		return state, false, false, false, nil
+	}
+	return state, state.Conflict(), state.Behind(), true, nil
 }
 
 // humanHoldMessage names the hold a check set is under, or "" when every

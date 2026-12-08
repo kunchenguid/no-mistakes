@@ -312,6 +312,21 @@ func TestCIStep_ReviewBotEarlyApprovalCompletesOnlyWhenEveryOtherCheckIsGreen(t 
 		{"live read fails", func(t *testing.T) []string {
 			return append(fakeCIGH(t, "OPEN", checksJSON(earlyBuildPassed, greptilePassed)), "FAKE_CLI_CHECKS_ERR=read failed")
 		}, true},
+		{"green checks on a conflicting PR", func(t *testing.T) []string {
+			return append(fakeCIGHMergeable(t, "OPEN", checksJSON(earlyBuildPassed, greptilePassed), "CONFLICTING"), greenGreptileCommentJSON)
+		}, true},
+		{"green checks on a mergeable PR", func(t *testing.T) []string {
+			return append(fakeCIGHMergeable(t, "OPEN", checksJSON(earlyBuildPassed, greptilePassed), "MERGEABLE"), greenGreptileCommentJSON)
+		}, false},
+		{"green checks behind a base that is not repaired", func(t *testing.T) []string {
+			return append(fakeCIGHMergeable(t, "OPEN", checksJSON(earlyBuildPassed, greptilePassed), "MERGEABLE BEHIND"), greenGreptileCommentJSON)
+		}, false},
+		{"mergeability still pending", func(t *testing.T) []string {
+			return append(fakeCIGHMergeable(t, "OPEN", checksJSON(earlyBuildPassed, greptilePassed), "UNKNOWN"), greenGreptileCommentJSON)
+		}, true},
+		{"mergeability read fails", func(t *testing.T) []string {
+			return append(fakeCIGHMergeableError(t, "OPEN", checksJSON(earlyBuildPassed, greptilePassed), "mergeable unavailable"), greenGreptileCommentJSON)
+		}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -344,5 +359,111 @@ func TestCIStep_ReviewBotEarlyApprovalParksWhenProviderUnavailableOnReentry(t *t
 	}
 	if outcome == nil || outcome.Skipped || !outcome.NeedsApproval {
 		t.Fatalf("outcome = %#v, want a park rather than a skip or completion", outcome)
+	}
+}
+
+func TestCIStep_ReviewBotEarlyApprovalRaisesTheMergeConflictFinding(t *testing.T) {
+	t.Parallel()
+	step, sctx, parked, _ := earlyParkedStep(t, checksJSON(earlyBuildPassed, slowCheckPending, greptilePassed))
+	sctx.Env = append(fakeCIGHMergeable(t, "OPEN", checksJSON(earlyBuildPassed, greptilePassed), "CONFLICTING"), greenGreptileCommentJSON)
+	if !step.ContinueAfterApproval(sctx, parked.Findings) {
+		t.Fatal("ContinueAfterApproval = false, want monitoring so the conflict round can run")
+	}
+	step.waitForNextPoll = func(context.Context, time.Duration) error { return nil }
+	outcome, err := step.Execute(sctx)
+	if err != nil || outcome == nil {
+		t.Fatalf("outcome = %#v, err = %v, want the merge-conflict finding", outcome, err)
+	}
+	parsed, perr := types.ParseFindingsJSON(outcome.Findings)
+	if perr != nil {
+		t.Fatal(perr)
+	}
+	var conflict Finding
+	for _, item := range parsed.Items {
+		if item.Category == types.FindingCategoryCIMergeConflict {
+			conflict = item
+		}
+	}
+	if conflict.Action != types.ActionAutoFix || conflict.Description != "PR has merge conflicts with the base branch" {
+		t.Fatalf("findings = %+v, want the auto-fix merge-conflict finding", parsed.Items)
+	}
+}
+
+func TestCIStep_ReviewBotEarlyApprovalKeepsMonitoringWhenBehindBaseNeedsARound(t *testing.T) {
+	t.Parallel()
+	step, sctx, parked, _ := earlyParkedStep(t, checksJSON(earlyBuildPassed, slowCheckPending, greptilePassed))
+	sctx.Config.CI.RebaseBehind = true
+	sctx.Env = append(fakeCIGHMergeable(t, "OPEN", checksJSON(earlyBuildPassed, greptilePassed), "MERGEABLE BEHIND"), greenGreptileCommentJSON)
+	if !step.ContinueAfterApproval(sctx, parked.Findings) {
+		t.Fatal("ContinueAfterApproval = false, want monitoring so the behind-base round can run")
+	}
+	step.SetBaseBranchTip(func(context.Context) (string, bool) { return "base-tip", true })
+	step.waitForNextPoll = func(context.Context, time.Duration) error { return nil }
+	outcome, err := step.Execute(sctx)
+	if err != nil || outcome == nil {
+		t.Fatalf("outcome = %#v, err = %v, want the behind-base finding", outcome, err)
+	}
+	parsed, perr := types.ParseFindingsJSON(outcome.Findings)
+	if perr != nil {
+		t.Fatal(perr)
+	}
+	var behind Finding
+	for _, item := range parsed.Items {
+		if item.Category == types.FindingCategoryCIBehindBase {
+			behind = item
+		}
+	}
+	if behind.Action != types.ActionAutoFix || behind.Description != ciBehindBaseDescription {
+		t.Fatalf("findings = %+v, want the auto-fix behind-base finding", parsed.Items)
+	}
+}
+
+func TestCIStep_ReviewBotEarlyOffApprovalIgnoresMergeability(t *testing.T) {
+	t.Parallel()
+	step, sctx, parked, _ := earlyParkedStep(t, checksJSON(earlyBuildPassed, slowCheckPending, greptilePassed))
+	sctx.Config.CI.ReviewBotCommentsEarly = false
+	sctx.Env = append(fakeCIGHMergeable(t, "OPEN", checksJSON(earlyBuildPassed, greptilePassed), "CONFLICTING"), greenGreptileCommentJSON)
+	if step.ContinueAfterApproval(sctx, parked.Findings) {
+		t.Fatal("ContinueAfterApproval = true with ci.review_bot_comments_early off")
+	}
+}
+
+func TestCIStep_RecoveredEarlyApprovalKeepsMonitoring(t *testing.T) {
+	t.Parallel()
+	_, sctx, parked, _ := earlyParkedStep(t, checksJSON(earlyBuildPassed, slowCheckPending, greptilePassed))
+	recovered := &CIStep{waitForNextPoll: func(context.Context, time.Duration) error {
+		return errors.New(errStopPollingEnd)
+	}}
+	if !recovered.ContinueAfterApproval(sctx, parked.Findings) {
+		t.Fatal("ContinueAfterApproval = false, want the recovered step to keep monitoring")
+	}
+	outcome, err := recovered.Execute(sctx)
+	if outcome != nil || err == nil || !strings.Contains(err.Error(), errStopPollingEnd) {
+		t.Fatalf("outcome = %#v, err = %v, want the recovered step to keep monitoring without re-parking", outcome, err)
+	}
+}
+
+func TestCIStep_RecoveredEarlyApprovalRaisesTheMergeConflictFinding(t *testing.T) {
+	t.Parallel()
+	_, sctx, parked, _ := earlyParkedStep(t, checksJSON(earlyBuildPassed, slowCheckPending, greptilePassed))
+	sctx.Env = append(fakeCIGHMergeable(t, "OPEN", checksJSON(earlyBuildPassed, greptilePassed), "CONFLICTING"), greenGreptileCommentJSON)
+	recovered := &CIStep{waitForNextPoll: func(context.Context, time.Duration) error { return nil }}
+	if !recovered.ContinueAfterApproval(sctx, parked.Findings) {
+		t.Fatal("ContinueAfterApproval = false, want the recovered step to keep monitoring")
+	}
+	outcome, err := recovered.Execute(sctx)
+	if err != nil || outcome == nil {
+		t.Fatalf("outcome = %#v, err = %v, want the merge-conflict finding", outcome, err)
+	}
+	parsed, perr := types.ParseFindingsJSON(outcome.Findings)
+	if perr != nil {
+		t.Fatal(perr)
+	}
+	var saw bool
+	for _, item := range parsed.Items {
+		saw = saw || item.Category == types.FindingCategoryCIMergeConflict
+	}
+	if !saw {
+		t.Fatalf("findings = %+v, want the merge-conflict finding", parsed.Items)
 	}
 }

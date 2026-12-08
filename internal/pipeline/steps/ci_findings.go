@@ -493,14 +493,18 @@ func (s *CIStep) greenReviewBotFindings(sctx *pipeline.StepContext, host scm.Hos
 	if err != nil {
 		return Findings{}, err
 	}
-	return ciObservationFindings(ciIssues{
+	findings := ciObservationFindings(ciIssues{
 		provider:        host.Provider(),
 		requiredReviews: requiredReviews(sctx),
 		checks:          checks,
 		reruns:          s.transientReruns.used,
 		botComments:     comments,
 		greenBots:       true,
-	}), nil
+	})
+	if s.continueForMergeability {
+		findings = s.withoutDismissed(findings)
+	}
+	return findings, nil
 }
 
 // reviewBotCommentsEarly reports whether ci.review_bot_comments_early asks the
@@ -565,14 +569,27 @@ func (s *CIStep) earlyReviewBotFindings(sctx *pipeline.StepContext, host scm.Hos
 		greenBots:          reviewBotCommentsAlways(sctx),
 		registeredBotsOnly: true,
 	})
-	open := findings.Items[:0:0]
+	return s.withoutDismissed(findings), nil
+}
+
+func (s *CIStep) withoutDismissed(findings Findings) Findings {
+	if len(s.earlyDismissed) == 0 || len(findings.Items) == 0 {
+		return findings
+	}
+	open := make([]Finding, 0, len(findings.Items))
 	for _, item := range findings.Items {
 		if !s.earlyDismissed[earlyFindingKey(item)] {
 			open = append(open, item)
 		}
 	}
+	if len(open) == len(findings.Items) {
+		return findings
+	}
 	findings.Items = open
-	return findings, nil
+	if len(open) == 0 {
+		return Findings{}
+	}
+	return findings
 }
 
 func earlyFindingKey(item Finding) string {
@@ -585,7 +602,9 @@ func earlyFindingKey(item Finding) string {
 // failed, or cannot be read gets its own round from the settled observation.
 // The step completes as an ordinary approve or skip only for a gate that is
 // not made of review-bot findings alone, or when the live checks were read for
-// this head and every check other than a review bot's has completed green.
+// this head, every check other than a review bot's has completed green, and
+// mergeability does not still need a round. A conflict, or a behind base that
+// ci.rebase_behind repairs, keeps the monitor running so that round runs.
 func (s *CIStep) ContinueAfterApproval(sctx *pipeline.StepContext, findingsJSON string) bool {
 	if !reviewBotCommentsEarly(sctx) {
 		return false
@@ -599,7 +618,8 @@ func (s *CIStep) ContinueAfterApproval(sctx *pipeline.StepContext, findingsJSON 
 			return false
 		}
 	}
-	if s.otherChecksSettledGreen(sctx) {
+	settled, mergeabilityHeld := s.otherChecksSettledGreen(sctx)
+	if settled {
 		return false
 	}
 	if s.earlyDismissed == nil {
@@ -608,6 +628,7 @@ func (s *CIStep) ContinueAfterApproval(sctx *pipeline.StepContext, findingsJSON 
 	for _, item := range parsed.Items {
 		s.earlyDismissed[earlyFindingKey(item)] = true
 	}
+	s.continueForMergeability = mergeabilityHeld
 	return true
 }
 
@@ -615,34 +636,40 @@ func (s *CIStep) monitoringAfterEarlyApproval() bool {
 	return len(s.earlyDismissed) > 0
 }
 
-func (s *CIStep) otherChecksSettledGreen(sctx *pipeline.StepContext) bool {
+// otherChecksSettledGreen reports whether every check other than a review
+// bot's has completed green. mergeabilityHeld is true only in that case, when
+// observeMergeability still requires a conflict round, a behind-base round, or
+// another read.
+func (s *CIStep) otherChecksSettledGreen(sctx *pipeline.StepContext) (settled bool, mergeabilityHeld bool) {
 	if sctx.Run == nil || sctx.Run.PRURL == nil {
-		return false
+		return false, false
 	}
 	host, _ := buildHost(sctx, resolvedProvider(sctx))
 	if host == nil || host.Available(sctx.Ctx) != nil {
-		return false
+		return false, false
 	}
 	prURL := strings.TrimSpace(*sctx.Run.PRURL)
 	prNumber, err := scm.ExtractPRNumber(prURL)
 	if err != nil {
-		return false
+		return false, false
 	}
 	pr := &scm.PR{Number: prNumber, URL: prURL, HeadSHA: sctx.Run.HeadSHA}
 	checks, _, moved, err := getCIChecks(sctx.Ctx, host, pr)
 	if err != nil || moved {
-		return false
+		return false, false
 	}
 	if hasExecutingPendingChecks(checks) {
-		return false
+		return false, false
 	}
 	bots := scm.ReviewBotsFor(requiredReviews(sctx))
 	for _, check := range checks {
 		if _, isBot := scm.ReviewBotForCheck(bots, check); !isBot && check.Failing() {
-			return false
+			return false, false
 		}
 	}
-	return true
+	_, conflict, behind, known, mergeErr := observeMergeability(sctx.Ctx, host, pr)
+	held := mergeErr != nil || !known || conflict || behind && sctx.Config != nil && sctx.Config.CI.RebaseBehind
+	return !held, held
 }
 
 // reviewBotCommentsReadFailureOutcome parks the step when, under
