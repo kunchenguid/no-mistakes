@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
+	"strings"
 
 	"github.com/kunchenguid/no-mistakes/internal/agent"
 	"github.com/kunchenguid/no-mistakes/internal/git"
@@ -15,6 +17,31 @@ import (
 type LintStep struct{}
 
 func (s *LintStep) Name() types.StepName { return types.StepLint }
+
+const agentLintRules = `- Fix lint, format, and static-analysis issues only in files the change itself modified (the changed-files list above). Do not lint, format, or "tidy" any file outside it, even when a tool reports an issue there.
+- Use only the linters and formatters the repository configures (config files, pre-commit, CI, Makefile targets). When the repository configures none, do not pick a tool from PATH or apply a style of your own: make no lint edits, and say so in the summary.
+- Apply safe, mechanical, behavior-preserving fixes, then re-run the relevant checks.
+- Never change executable behavior or tests. Never change file modes or permissions: a mode change is not a lint fix.
+- Do not run tests or broader behavioral validation.
+- Report only unresolved lint, format, or static-analysis issues in changed files as structured findings. Do not report lint issues you already fixed.`
+
+func lintChangedFilesSection(sctx *pipeline.StepContext, baseSHA string) (string, error) {
+	out, err := git.RunRaw(sctx.Ctx, sctx.WorkDir, "diff", "--name-only", "-z", "--no-renames", baseSHA+".."+sctx.Run.HeadSHA)
+	if err != nil {
+		return "", fmt.Errorf("get changed paths for the lint prompt: %w", err)
+	}
+	paths := changedPathList(string(out))
+	if len(paths) == 0 {
+		return "Changed files: none (there is nothing for the lint duty to touch).", nil
+	}
+	var b strings.Builder
+	b.WriteString("Changed files (the only files the lint duty may touch):")
+	for _, path := range paths {
+		b.WriteString("\n- ")
+		b.WriteString(strconv.Quote(path))
+	}
+	return b.String(), nil
+}
 
 func (s *LintStep) Execute(sctx *pipeline.StepContext) (*pipeline.StepOutcome, error) {
 	outcome, err := s.executeRepositoryLint(sctx)
@@ -87,9 +114,9 @@ func (s *LintStep) executeRepositoryLint(sctx *pipeline.StepContext) (*pipeline.
 			}
 		}
 		sctx.Log("no lint command configured, asking agent to lint and fix...")
-		changedPaths, err := git.Run(ctx, sctx.WorkDir, "diff", "--name-only", "-z", "--no-renames", baseSHA+".."+sctx.Run.HeadSHA)
+		lintInventory, err := lintChangedFilesSection(sctx, baseSHA)
 		if err != nil {
-			return nil, fmt.Errorf("get changed paths for the lint prompt: %w", err)
+			return nil, err
 		}
 		reassessHistory := executionContextPromptSection(sctx.WorkDir) + roundHistoryPromptSection(sctx) + userIntentPromptSection(sctx)
 		prompt := fmt.Sprintf(
@@ -103,22 +130,14 @@ Context:
 %s
 
 Task:
-- Fix lint, format, and static-analysis issues only in files the change itself modified (the list above). Do not lint, format, or "tidy" any file outside it, even when a tool reports an issue there.
-- Use only the linters and formatters the repository configures (config files, pre-commit, CI, Makefile targets). When the repository configures none, do not pick a tool from PATH or apply a style of your own: make no lint edits, and say so.
-- Apply safe, mechanical, behavior-preserving fixes, then re-run the relevant checks.
-- Never change file modes or permissions: a mode change is not a lint fix.
-- Report only unresolved lint, format, or static-analysis issues in changed files as structured findings.
+%s
 - If everything is clean or fixed, return an empty findings array.
-
-Rules:
-- Do not run tests or broader behavioral validation.
-- Focus on lint, format, and static-analysis issues only.
-- Do not report issues you already fixed.
 %s%s`,
 			sctx.Run.Branch,
 			baseSHA,
 			sctx.Run.HeadSHA,
-			changedFilesPromptSection(changedPathList(changedPaths)),
+			lintInventory,
+			agentLintRules,
 			fixSummaryRules(sctx, s.Name()),
 			reassessHistory,
 		)

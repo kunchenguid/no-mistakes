@@ -49,21 +49,6 @@ const documentScopeDiscipline = `Scope discipline:
 - Preserve load-bearing user guidance, security rationale, compatibility constraints, and onboarding material. A long document is not a defect by itself; duplication and wrong placement are.
 - Prefer consolidation, deletion, and pointers to the owner over addition and synchronization.`
 
-// housekeepingLintSection adds the agent-driven lint duty to the combined
-// document+lint pass. Its scope rules are a hard bound, not advice: a lint fix
-// outside the diff is a change the author never wrote and review never read.
-const housekeepingLintSection = `
-
-Combined lint duty (same pass - no separate lint agent will run):
-- Fix lint, format, and static-analysis issues only in files the change itself modified (the changed-files list above). Do not lint, format, or "tidy" any file outside it, even when a tool reports an issue there.
-- Use only the linters and formatters the repository configures (config files, pre-commit, CI, Makefile targets). When the repository configures none, do not pick a tool from PATH or apply a style of your own: make no lint edits, and say so in the summary.
-- Apply safe, mechanical, behavior-preserving fixes, then re-run the relevant checks.
-- Never change executable behavior or tests. Never change file modes or permissions: a mode change is not a lint fix.
-- Do not run tests or broader behavioral validation.
-- Report only unresolved lint, format, or static-analysis issues in changed files as findings with "category" set to "lint". Do not report lint issues you already fixed.
-
-Set "category" on every finding: "documentation" for documentation findings, "lint" for lint findings.`
-
 // housekeepingFindingsSchema extends findingsSchema with the per-finding
 // category that routes combined-pass findings to their owning gates.
 var housekeepingFindingsSchema = json.RawMessage(`{
@@ -126,18 +111,18 @@ func (s *DocumentStep) Execute(sctx *pipeline.StepContext) (*pipeline.StepOutcom
 		return &pipeline.StepOutcome{}, nil
 	}
 
+	var lintInventory string
 	if combinedLint {
 		sctx.Log("housekeeping: updating documentation and linting in one pass...")
+		lintInventory, err = lintChangedFilesSection(sctx, baseSHA)
+		if err != nil {
+			return nil, err
+		}
 	} else {
 		sctx.Log("updating documentation...")
 	}
 
-	changedPaths, err := git.Run(ctx, sctx.WorkDir, "diff", "--name-only", "-z", "--no-renames", baseSHA+".."+sctx.Run.HeadSHA)
-	if err != nil {
-		return nil, fmt.Errorf("get changed paths for the housekeeping prompt: %w", err)
-	}
-
-	prompt := s.buildPrompt(sctx, baseSHA, ignorePatterns, changedPathList(changedPaths), combinedLint)
+	prompt := s.buildPrompt(sctx, baseSHA, ignorePatterns, lintInventory, combinedLint)
 	schema := findingsSchema
 	purpose := "document"
 	if combinedLint {
@@ -233,17 +218,18 @@ func validateDocumentAnalyzerFindings(raw []byte, findings *Findings, changesCom
 // buildPrompt assembles the document (or combined document+lint) prompt: the
 // placement policy, scope discipline, trusted repository-specific policy,
 // the task, and - in combined mode - the lint duty.
-func (s *DocumentStep) buildPrompt(sctx *pipeline.StepContext, baseSHA, ignorePatterns string, changedPaths []string, combinedLint bool) string {
+func (s *DocumentStep) buildPrompt(sctx *pipeline.StepContext, baseSHA, ignorePatterns, lintInventory string, combinedLint bool) string {
 	historySection := executionContextPromptSection(sctx.WorkDir) + roundHistoryPromptSection(sctx) + userIntentPromptSection(sctx)
 
 	intro := "Keep the project documentation accurate for this change."
+	editRule := "- Only edit documentation files or doc comments. Do not change executable behavior or tests."
+	var lintDuty string
 	if combinedLint {
 		intro = "Perform the combined documentation and lint housekeeping pass for this change."
-	}
+		editRule = "- Documentation edits must only touch documentation files or doc comments. Never change functional behavior or tests."
+		lintDuty = "\n\nCombined lint duty (same pass - no separate lint agent will run):\n\n" + lintInventory + "\n\n" + agentLintRules + `
 
-	editRule := "- Only edit documentation files or doc comments. Do not change executable behavior or tests."
-	if combinedLint {
-		editRule = "- Documentation edits must only touch documentation files or doc comments. Lint fixes must be safe, mechanical, and behavior-preserving. Never change functional behavior or tests."
+Set "category" on every finding: "documentation" for documentation findings, "lint" for lint findings.`
 	}
 
 	prompt := fmt.Sprintf(
@@ -256,7 +242,7 @@ Context:
 - base branch: %s
 - ignore patterns: %s
 
-%s%s
+%s
 
 %s%s%s
 
@@ -288,12 +274,11 @@ Rules:
 		sctx.Run.HeadSHA,
 		effectivePRBaseBranch(sctx),
 		ignorePatterns,
-		changedFilesPromptSection(changedPaths),
 		documentPlacementPolicy,
 		documentScopeDiscipline,
 		repositoryDocumentPolicySection(sctx),
 		trustedDocumentPolicySection(sctx),
-		lintDutySection(combinedLint),
+		lintDuty,
 		editRule,
 		fixSummaryRules(sctx, s.Name()),
 		historySection,
@@ -305,23 +290,6 @@ Previous findings to address:
 ` + sanitizedPreviousFindingsForPrompt(sctx.PreviousFindings)
 	}
 	return prompt
-}
-
-// changedFilesPromptSection lists the files the change itself modified, so the
-// lint duty has a concrete bound to stay inside instead of an advisory
-// instruction to "prefer" the changed files. An empty list is stated
-// explicitly: with nothing to lint, the duty has nothing to do.
-func changedFilesPromptSection(changedPaths []string) string {
-	if len(changedPaths) == 0 {
-		return "Changed files: none (there is nothing for the lint duty to touch)."
-	}
-	var b strings.Builder
-	b.WriteString("Changed files (the only files the lint duty may touch):")
-	for _, path := range changedPaths {
-		b.WriteString("\n- ")
-		b.WriteString(path)
-	}
-	return b.String()
 }
 
 // trustedDocumentPolicySection renders the repository-specific documentation
@@ -354,13 +322,6 @@ func repositoryDocumentPolicySection(sctx *pipeline.StepContext) string {
 	}
 	return "\n\nMachine-local documentation ownership policy for this repository (from the operator's global no-mistakes config, not from this repository; augments the defaults above and cannot weaken them):\n" +
 		sanitizePromptMultilineText(instructions)
-}
-
-func lintDutySection(combinedLint bool) string {
-	if !combinedLint {
-		return ""
-	}
-	return housekeepingLintSection
 }
 
 // splitHousekeepingFindings routes combined-pass findings to their owning

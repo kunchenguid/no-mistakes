@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"path/filepath"
+	"runtime"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -119,8 +122,9 @@ func TestDocumentStep_ConfiguredLintCommandKeepsDocOnlyPrompt(t *testing.T) {
 	if _, err := step.Execute(sctx); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(ag.calls[0].Prompt, "Combined lint duty") {
-		t.Fatal("configured lint command must keep the document prompt doc-only")
+	prompt := ag.calls[0].Prompt
+	if strings.Contains(prompt, "Combined lint duty") || strings.Contains(prompt, "Changed files") {
+		t.Fatal("configured lint command must keep the lint duty and inventory out of the document prompt")
 	}
 	if _, ok := sctx.Shared.TakeHousekeepingLint(); ok {
 		t.Fatal("nothing must be stashed when the lint command path is configured")
@@ -407,15 +411,54 @@ func TestPipeline_ConfiguredLintCommandStaysFirstClassGate(t *testing.T) {
 	}
 }
 
-// TestDocumentStep_CombinedLintDutyNamesTheChangedFiles proves the lint duty is
-// bounded by a concrete list of the files the change modified, not by an
-// advisory instruction to prefer them. Without the list, an agent that discovers
-// a formatter on PATH can reformat the whole tree - which is exactly how a
-// one-paragraph docs change once shipped unrelated reformatting of three Python
-// files in a repo that configured no linter at all.
+func setupLintInventoryRepo(t *testing.T) (dir, baseSHA, headSHA string, wantPaths []string) {
+	t.Helper()
+	dir, baseSHA, _ = setupGitRepo(t)
+	added := []string{" script.py"}
+	if runtime.GOOS != "windows" {
+		added = append(added, "notes\n- base.txt")
+	}
+	for _, name := range added {
+		writeFile(t, dir, name, "lint inventory fixture\n")
+	}
+	gitCmd(t, dir, "add", "--", ".")
+	gitCmd(t, dir, "commit", "-m", "add oddly named files")
+	headSHA = gitCmd(t, dir, "rev-parse", "HEAD")
+	return dir, baseSHA, headSHA, append(added, "feature.txt")
+}
+
+func assertLintInventory(t *testing.T, prompt string, want []string) {
+	t.Helper()
+	_, rest, ok := strings.Cut(prompt, "\n\nChanged files (the only files the lint duty may touch):\n")
+	if !ok {
+		t.Fatalf("prompt missing the changed-files bound:\n%s", prompt)
+	}
+	inventory, _, ok := strings.Cut(rest, "\n\n")
+	if !ok {
+		t.Fatal("lint inventory is not separated from the rest of the prompt")
+	}
+	var got []string
+	for _, line := range strings.Split(inventory, "\n") {
+		entry, ok := strings.CutPrefix(line, "- ")
+		if !ok {
+			t.Fatalf("expected one path per bullet, got %q", line)
+		}
+		path, err := strconv.Unquote(entry)
+		if err != nil {
+			t.Fatalf("lint inventory entry %q is not a quoted path: %v", entry, err)
+		}
+		got = append(got, path)
+	}
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("lint inventory = %q, want exactly %q", got, want)
+	}
+}
+
 func TestDocumentStep_CombinedLintDutyNamesTheChangedFiles(t *testing.T) {
 	t.Parallel()
-	dir, baseSHA, headSHA := setupGitRepo(t)
+	dir, baseSHA, headSHA, wantPaths := setupLintInventoryRepo(t)
 
 	ag := &mockAgent{
 		name: "test",
@@ -431,14 +474,7 @@ func TestDocumentStep_CombinedLintDutyNamesTheChangedFiles(t *testing.T) {
 	if len(ag.calls) != 1 {
 		t.Fatalf("combined pass must be one agent invocation, got %d", len(ag.calls))
 	}
-	prompt := ag.calls[0].Prompt
-	// The template repo's only change on this branch is feature.txt.
-	if !strings.Contains(prompt, "Changed files (the only files the lint duty may touch):") {
-		t.Fatalf("combined prompt missing the changed-files bound:\n%s", prompt)
-	}
-	if !strings.Contains(prompt, "- feature.txt") {
-		t.Fatalf("combined prompt does not name the changed file:\n%s", prompt)
-	}
+	assertLintInventory(t, ag.calls[0].Prompt, wantPaths)
 }
 
 // TestLintStep_FallbackPromptNamesTheChangedFiles proves the standalone agent
@@ -447,7 +483,7 @@ func TestDocumentStep_CombinedLintDutyNamesTheChangedFiles(t *testing.T) {
 // combined pass, so the two prompts cannot drift apart.
 func TestLintStep_FallbackPromptNamesTheChangedFiles(t *testing.T) {
 	t.Parallel()
-	dir, baseSHA, headSHA := setupGitRepo(t)
+	dir, baseSHA, headSHA, wantPaths := setupLintInventoryRepo(t)
 
 	ag := &mockAgent{
 		name: "test",
@@ -466,12 +502,7 @@ func TestLintStep_FallbackPromptNamesTheChangedFiles(t *testing.T) {
 		t.Fatalf("fallback lint pass must be one agent invocation, got %d", len(ag.calls))
 	}
 	prompt := ag.calls[0].Prompt
-	if !strings.Contains(prompt, "Changed files (the only files the lint duty may touch):") {
-		t.Fatalf("lint prompt missing the changed-files bound:\n%s", prompt)
-	}
-	if !strings.Contains(prompt, "- feature.txt") {
-		t.Fatalf("lint prompt does not name the changed file:\n%s", prompt)
-	}
+	assertLintInventory(t, prompt, wantPaths)
 	if strings.Contains(prompt, "when possible") {
 		t.Fatal("lint prompt still carries the advisory 'when possible' wording")
 	}
