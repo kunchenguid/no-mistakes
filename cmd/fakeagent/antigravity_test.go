@@ -32,6 +32,53 @@ func TestExtractAgyPromptRejectsMissingStreamInputFlags(t *testing.T) {
 	}
 }
 
+func TestExtractAgyPromptAcceptsEmptyPrintAliases(t *testing.T) {
+	stdin := `{"event":"user","message":{"role":"user","content":[{"type":"text","text":"alias work"}]}}` + "\n"
+	cases := []struct {
+		name string
+		args []string
+	}{
+		{name: "short equals", args: []string{"-p=", "--input-format", "stream-json"}},
+		{name: "prompt equals", args: []string{"--prompt=", "--input-format", "stream-json"}},
+		{name: "long empty arg", args: []string{"--print", "", "--input-format", "stream-json"}},
+		{name: "short empty arg", args: []string{"-p", "", "--input-format", "stream-json"}},
+		{name: "prompt empty arg", args: []string{"--prompt", "", "--input-format", "stream-json"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := extractAgyPrompt(tc.args, strings.NewReader(stdin))
+			if err != nil {
+				t.Fatalf("extractAgyPrompt() error = %v", err)
+			}
+			if got != "alias work" {
+				t.Fatalf("prompt = %q, want %q", got, "alias work")
+			}
+		})
+	}
+}
+
+func TestExtractAgyPromptRejectsMalformedOrWrongShapeStdin(t *testing.T) {
+	args := []string{"--print=", "--input-format", "stream-json"}
+	cases := []struct {
+		name  string
+		stdin string
+	}{
+		{name: "empty stdin", stdin: ""},
+		{name: "invalid json", stdin: "{not-json}\n"},
+		{name: "wrong event", stdin: `{"event":"assistant","message":{"role":"user","content":[{"type":"text","text":"work"}]}}` + "\n"},
+		{name: "wrong role", stdin: `{"event":"user","message":{"role":"assistant","content":[{"type":"text","text":"work"}]}}` + "\n"},
+		{name: "empty content", stdin: `{"event":"user","message":{"role":"user","content":[]}}` + "\n"},
+		{name: "non-text content", stdin: `{"event":"user","message":{"role":"user","content":[{"type":"image","text":"work"}]}}` + "\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := extractAgyPrompt(args, strings.NewReader(tc.stdin)); err == nil {
+				t.Fatalf("expected error for %s", tc.name)
+			}
+		})
+	}
+}
+
 func TestRunAgyEmitsStreamJSONResult(t *testing.T) {
 	oldStdout := os.Stdout
 	r, w, err := os.Pipe()

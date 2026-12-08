@@ -2529,6 +2529,7 @@ var reservedAgentArgs = map[string]map[string]bool{
 	string(types.AgentAntigravity): {
 		"--dangerously-skip-permissions": true,
 		"--print":                        true,
+		"--input-format":                 true,
 		"--json-schema":                  true,
 		"--output-format":                true,
 		"--conversation":                 true,

@@ -48,8 +48,8 @@ func (a *antigravityAgent) Run(ctx context.Context, opts RunOpts) (*Result, erro
 func (a *antigravityAgent) Close() error { return nil }
 
 func (a *antigravityAgent) buildArgs(schemaPath, sessionID string) []string {
-	// Antigravity has strict flag parsing: only --print, --json-schema, --output-format
-	// We append user extraArgs before the strict ones.
+	// Antigravity has strict flag parsing: only --print=, --input-format,
+	// --json-schema, --output-format. We append user extraArgs before the strict ones.
 	//
 	// The prompt never rides argv: one argv element is capped by the OS
 	// (Linux MAX_ARG_STRLEN, 128 KiB), so a large review or fix prompt failed
@@ -58,7 +58,7 @@ func (a *antigravityAgent) buildArgs(schemaPath, sessionID string) []string {
 	// one stream-json user message on stdin (antigravityStdinPrompt), which
 	// --input-format stream-json requires pairing with --output-format
 	// stream-json.
-	args := make([]string, 0, len(a.extraArgs)+11)
+	args := make([]string, 0, len(a.extraArgs)+12)
 	args = append(args, a.extraArgs...)
 	if sessionID != "" {
 		args = append(args, "--conversation", sessionID)
