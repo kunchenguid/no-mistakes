@@ -603,8 +603,10 @@ func earlyFindingKey(item Finding) string {
 // The step completes as an ordinary approve or skip only for a gate that is
 // not made of review-bot findings alone, or when the live checks were read for
 // this head, every check other than a review bot's has completed green, and
-// mergeability does not still need a round. A conflict, or a behind base that
-// ci.rebase_behind repairs, keeps the monitor running so that round runs.
+// mergeability does not still need a round. A conflict keeps the monitor
+// running so that round runs. A behind base that ci.rebase_behind repairs, or
+// an unresolved or failed mergeability read, does so only when no review bot's
+// check is red.
 func (s *CIStep) ContinueAfterApproval(sctx *pipeline.StepContext, findingsJSON string) bool {
 	if !reviewBotCommentsEarly(sctx) {
 		return false
@@ -638,8 +640,8 @@ func (s *CIStep) monitoringAfterEarlyApproval() bool {
 
 // otherChecksSettledGreen reports whether every check other than a review
 // bot's has completed green. mergeabilityHeld is true only in that case, when
-// observeMergeability still requires a conflict round, a behind-base round, or
-// another read.
+// observeMergeability still requires a conflict round or, with no red review
+// bot check, a behind-base round or another read.
 func (s *CIStep) otherChecksSettledGreen(sctx *pipeline.StepContext) (settled bool, mergeabilityHeld bool) {
 	if sctx.Run == nil || sctx.Run.PRURL == nil {
 		return false, false
@@ -662,13 +664,18 @@ func (s *CIStep) otherChecksSettledGreen(sctx *pipeline.StepContext) (settled bo
 		return false, false
 	}
 	bots := scm.ReviewBotsFor(requiredReviews(sctx))
+	redBot := false
 	for _, check := range checks {
-		if _, isBot := scm.ReviewBotForCheck(bots, check); !isBot && check.Failing() {
+		if !check.Failing() {
+			continue
+		}
+		if _, isBot := scm.ReviewBotForCheck(bots, check); !isBot {
 			return false, false
 		}
+		redBot = true
 	}
 	_, conflict, behind, known, mergeErr := observeMergeability(sctx.Ctx, host, pr)
-	held := mergeErr != nil || !known || conflict || behind && sctx.Config != nil && sctx.Config.CI.RebaseBehind
+	held := conflict || !redBot && (mergeErr != nil || !known || behind && sctx.Config != nil && sctx.Config.CI.RebaseBehind)
 	return !held, held
 }
 

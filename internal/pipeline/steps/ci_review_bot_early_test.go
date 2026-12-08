@@ -287,51 +287,68 @@ func TestCIStep_ReviewBotEarlyApprovalKeepsMonitoringForALaterRedCheck(t *testin
 // round. Only a read of every non-bot check completed green does.
 func TestCIStep_ReviewBotEarlyApprovalCompletesOnlyWhenEveryOtherCheckIsGreen(t *testing.T) {
 	t.Parallel()
+	redBotOnFailure := func(sctx *pipeline.StepContext) {
+		sctx.Config.CI.ReviewBotComments = config.CIReviewBotCommentsOnFailure
+		sctx.Config.CI.RebaseBehind = true
+	}
 	for _, tc := range []struct {
-		name string
-		env  func(t *testing.T) []string
-		want bool
+		name      string
+		env       func(t *testing.T) []string
+		want      bool
+		configure func(*pipeline.StepContext)
 	}{
+		{name: "red bot on a behind base", env: func(t *testing.T) []string {
+			return append(fakeCIGHMergeable(t, "OPEN", checksJSON(earlyBuildPassed, greptileFailed), "MERGEABLE BEHIND"), greenGreptileCommentJSON)
+		}, want: false, configure: redBotOnFailure},
+		{name: "red bot with mergeability pending", env: func(t *testing.T) []string {
+			return append(fakeCIGHMergeable(t, "OPEN", checksJSON(earlyBuildPassed, greptileFailed), "UNKNOWN"), greenGreptileCommentJSON)
+		}, want: false, configure: redBotOnFailure},
+		{name: "red bot on a conflicting PR", env: func(t *testing.T) []string {
+			return append(fakeCIGHMergeable(t, "OPEN", checksJSON(earlyBuildPassed, greptileFailed), "CONFLICTING"), greenGreptileCommentJSON)
+		}, want: true, configure: redBotOnFailure},
 		{"every check green", func(t *testing.T) []string {
 			return append(fakeCIGH(t, "OPEN", checksJSON(earlyBuildPassed, greptilePassed)), greenGreptileCommentJSON)
-		}, false},
+		}, false, nil},
 		{"slow check turned red while parked", func(t *testing.T) []string {
 			return append(fakeCIGH(t, "OPEN", checksJSON(slowCheckFailed, earlyBuildPassed, greptilePassed)), greenGreptileCommentJSON)
-		}, true},
+		}, true, nil},
 		{"slow check still running", func(t *testing.T) []string {
 			return append(fakeCIGH(t, "OPEN", checksJSON(earlyBuildPassed, slowCheckPending, greptilePassed)), greenGreptileCommentJSON)
-		}, true},
+		}, true, nil},
 		{"cancelled check awaiting nothing", func(t *testing.T) []string {
 			odd := `{"name":"odd","state":"CANCELLED","bucket":"cancel","app":"github-actions"}`
 			return append(fakeCIGH(t, "OPEN", checksJSON(earlyBuildPassed, odd, greptilePassed)), greenGreptileCommentJSON)
-		}, false},
+		}, false, nil},
 		{"check held for a person", func(t *testing.T) []string {
 			env := append(fakeCIGH(t, "OPEN", checksJSON(earlyBuildPassed, greptilePassed)), greenGreptileCommentJSON)
 			return append(env, `FAKE_CLI_WORKFLOW_RUNS=[{"id":101,"name":"deploy","status":"completed","conclusion":"action_required","updated_at":"2026-09-24T12:34:56Z"}]`)
-		}, false},
+		}, false, nil},
 		{"live read fails", func(t *testing.T) []string {
 			return append(fakeCIGH(t, "OPEN", checksJSON(earlyBuildPassed, greptilePassed)), "FAKE_CLI_CHECKS_ERR=read failed")
-		}, true},
+		}, true, nil},
 		{"green checks on a conflicting PR", func(t *testing.T) []string {
 			return append(fakeCIGHMergeable(t, "OPEN", checksJSON(earlyBuildPassed, greptilePassed), "CONFLICTING"), greenGreptileCommentJSON)
-		}, true},
+		}, true, nil},
 		{"green checks on a mergeable PR", func(t *testing.T) []string {
 			return append(fakeCIGHMergeable(t, "OPEN", checksJSON(earlyBuildPassed, greptilePassed), "MERGEABLE"), greenGreptileCommentJSON)
-		}, false},
+		}, false, nil},
 		{"green checks behind a base that is not repaired", func(t *testing.T) []string {
 			return append(fakeCIGHMergeable(t, "OPEN", checksJSON(earlyBuildPassed, greptilePassed), "MERGEABLE BEHIND"), greenGreptileCommentJSON)
-		}, false},
+		}, false, nil},
 		{"mergeability still pending", func(t *testing.T) []string {
 			return append(fakeCIGHMergeable(t, "OPEN", checksJSON(earlyBuildPassed, greptilePassed), "UNKNOWN"), greenGreptileCommentJSON)
-		}, true},
+		}, true, nil},
 		{"mergeability read fails", func(t *testing.T) []string {
 			return append(fakeCIGHMergeableError(t, "OPEN", checksJSON(earlyBuildPassed, greptilePassed), "mergeable unavailable"), greenGreptileCommentJSON)
-		}, true},
+		}, true, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			step, sctx, parked, _ := earlyParkedStep(t, checksJSON(earlyBuildPassed, slowCheckPending, greptilePassed))
 			sctx.Env = tc.env(t)
+			if tc.configure != nil {
+				tc.configure(sctx)
+			}
 			if got := step.ContinueAfterApproval(sctx, parked.Findings); got != tc.want {
 				t.Fatalf("ContinueAfterApproval = %v, want %v", got, tc.want)
 			}
