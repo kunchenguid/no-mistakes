@@ -8,8 +8,12 @@ import (
 	"testing"
 )
 
-func TestExtractAgyPromptReadsPrintArgument(t *testing.T) {
-	got, err := extractAgyPrompt([]string{"--dangerously-skip-permissions", "--print", "review this branch", "--output-format", "stream-json"})
+func TestExtractAgyPromptReadsStreamJSONStdin(t *testing.T) {
+	stdin := `{"event":"user","message":{"role":"user","content":[{"type":"text","text":"review this branch"}]}}` + "\n"
+	got, err := extractAgyPrompt(
+		[]string{"--dangerously-skip-permissions", "--print=", "--input-format", "stream-json", "--output-format", "stream-json"},
+		strings.NewReader(stdin),
+	)
 	if err != nil {
 		t.Fatalf("extractAgyPrompt() error = %v", err)
 	}
@@ -18,13 +22,13 @@ func TestExtractAgyPromptReadsPrintArgument(t *testing.T) {
 	}
 }
 
-func TestExtractAgyPromptAcceptsShortAlias(t *testing.T) {
-	got, err := extractAgyPrompt([]string{"-p", "short alias"})
-	if err != nil {
-		t.Fatalf("extractAgyPrompt() error = %v", err)
+func TestExtractAgyPromptRejectsMissingStreamInputFlags(t *testing.T) {
+	stdin := `{"event":"user","message":{"role":"user","content":[{"type":"text","text":"work"}]}}` + "\n"
+	if _, err := extractAgyPrompt([]string{"--print", "work"}, strings.NewReader(stdin)); err == nil {
+		t.Fatal("expected error when --print= is not used")
 	}
-	if got != "short alias" {
-		t.Fatalf("prompt = %q", got)
+	if _, err := extractAgyPrompt([]string{"--print="}, strings.NewReader(stdin)); err == nil {
+		t.Fatal("expected error when --input-format stream-json is missing")
 	}
 }
 
@@ -37,7 +41,8 @@ func TestRunAgyEmitsStreamJSONResult(t *testing.T) {
 	os.Stdout = w
 	t.Cleanup(func() { os.Stdout = oldStdout })
 
-	status := runAgy([]string{"--print", "do work", "--output-format", "stream-json"}, defaultScenario())
+	stdin := `{"event":"user","message":{"role":"user","content":[{"type":"text","text":"do work"}]}}` + "\n"
+	status := runAgy([]string{"--print=", "--input-format", "stream-json", "--output-format", "stream-json"}, strings.NewReader(stdin), defaultScenario())
 	_ = w.Close()
 	var out bytes.Buffer
 	_, _ = out.ReadFrom(r)
@@ -54,7 +59,8 @@ func TestRunAgyEmitsStreamJSONResult(t *testing.T) {
 func TestRunAgyReturnsErrorWhenConfiguredFixtureIsMissing(t *testing.T) {
 	t.Setenv("FAKEAGENT_FIXTURE", t.TempDir())
 
-	if status := runAgy([]string{"--print", "do work", "--output-format", "stream-json"}, defaultScenario()); status == 0 {
+	stdin := `{"event":"user","message":{"role":"user","content":[{"type":"text","text":"do work"}]}}` + "\n"
+	if status := runAgy([]string{"--print=", "--input-format", "stream-json", "--output-format", "stream-json"}, strings.NewReader(stdin), defaultScenario()); status == 0 {
 		t.Fatal("runAgy() status = 0, want configured fixture error")
 	}
 }
@@ -129,7 +135,8 @@ func TestRunAgyReplaysRecordedFixture(t *testing.T) {
 			t.Fatal(err)
 		}
 		os.Stdout = w
-		status := runAgy([]string{"--print", "work", "--json-schema", "{}", "--output-format", "stream-json"}, defaultScenario())
+		stdin := `{"event":"user","message":{"role":"user","content":[{"type":"text","text":"work"}]}}` + "\n"
+		status := runAgy([]string{"--print=", "--input-format", "stream-json", "--json-schema", "{}", "--output-format", "stream-json"}, strings.NewReader(stdin), defaultScenario())
 		_ = w.Close()
 		os.Stdout = oldStdout
 		var out bytes.Buffer
@@ -152,7 +159,8 @@ func TestRunAgyReplaysRecordedFixture(t *testing.T) {
 			t.Fatal(err)
 		}
 		os.Stdout = w
-		status := runAgy([]string{"--print", "work", "--output-format", "stream-json"}, defaultScenario())
+		stdin := `{"event":"user","message":{"role":"user","content":[{"type":"text","text":"work"}]}}` + "\n"
+		status := runAgy([]string{"--print=", "--input-format", "stream-json", "--output-format", "stream-json"}, strings.NewReader(stdin), defaultScenario())
 		_ = w.Close()
 		os.Stdout = oldStdout
 		var out bytes.Buffer

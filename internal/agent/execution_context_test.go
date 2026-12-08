@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -58,7 +59,7 @@ for arg do
 done`, `{"type":"result","subtype":"success","is_error":false,"result":"done"}`},
 		{"pi", func(bin string) Agent { return &piAgent{bin: bin} }, "cat > captured", `{"type":"agent_end","messages":[{"role":"assistant","content":[{"type":"text","text":"done"}]}]}`},
 		{"copilot", func(bin string) Agent { return &copilotAgent{bin: bin} }, "cat > captured", `{"type":"assistant.message","data":{"content":"done"}}`},
-		{"antigravity", func(bin string) Agent { return &antigravityAgent{bin: bin} }, `printf '%s\n' "$@" > captured`, `{"event":"result","result":{"status":"SUCCESS","response":"done"}}`},
+		{"antigravity", func(bin string) Agent { return &antigravityAgent{bin: bin} }, "cat > captured", `{"event":"result","result":{"status":"SUCCESS","response":"done"}}`},
 		{"acp", func(bin string) Agent { return &acpxAgent{bin: bin, target: "gemini"} }, "cat > captured", `{"method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","text":"done"}}}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -78,10 +79,21 @@ done`, `{"type":"result","subtype":"success","is_error":false,"result":"done"}`}
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !strings.Contains(string(got), prompt) {
+			delivered := string(got)
+			if tc.name == "antigravity" {
+				var msg agyStreamInput
+				if err := json.Unmarshal(got, &msg); err != nil {
+					t.Fatalf("decode antigravity stream-json stdin: %v", err)
+				}
+				if len(msg.Message.Content) == 0 {
+					t.Fatal("antigravity stream-json stdin missing content")
+				}
+				delivered = msg.Message.Content[0].Text
+			}
+			if !strings.Contains(delivered, prompt) {
 				t.Fatal("adapter did not deliver the complete generated execution context")
 			}
-			assertBackingGitPrompt(t, string(got))
+			assertBackingGitPrompt(t, delivered)
 		})
 	}
 }

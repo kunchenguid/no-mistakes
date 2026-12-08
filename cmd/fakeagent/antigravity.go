@@ -4,12 +4,13 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 )
 
-func runAgy(args []string, scenario *Scenario) int {
-	prompt, err := extractAgyPrompt(args)
+func runAgy(args []string, promptReader io.Reader, scenario *Scenario) int {
+	prompt, err := extractAgyPrompt(args, promptReader)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "fakeagent: agy prompt: %v\n", err)
 		return 1
@@ -164,13 +165,47 @@ func hasAgySchema(args []string) bool {
 	return false
 }
 
-// extractAgyPrompt mirrors agy's print-mode contract: --print (or -p /
-// --prompt) is followed by the prompt text as the next argv element.
-func extractAgyPrompt(args []string) (string, error) {
-	for _, flag := range []string{"--print", "-p", "--prompt"} {
-		if prompt := argAfter(args, flag); prompt != "" {
-			return prompt, nil
+// extractAgyPrompt mirrors agy's stream-json stdin contract: `--print=` (or
+// `--print ""`) paired with `--input-format stream-json`, reading one NDJSON
+// `user` event from stdin. Keeping the e2e fake on this shape ensures prompts
+// cannot regress into process argv unnoticed.
+func extractAgyPrompt(args []string, promptReader io.Reader) (string, error) {
+	hasEmptyPrint := false
+	for i, arg := range args {
+		if arg == "--print=" || arg == "-p=" || arg == "--prompt=" {
+			hasEmptyPrint = true
+			break
+		}
+		if (arg == "--print" || arg == "-p" || arg == "--prompt") && i+1 < len(args) && args[i+1] == "" {
+			hasEmptyPrint = true
+			break
 		}
 	}
-	return "", fmt.Errorf("missing --print")
+	if !hasEmptyPrint {
+		return "", fmt.Errorf("missing --print=")
+	}
+	if argAfter(args, "--input-format") != "stream-json" {
+		return "", fmt.Errorf("missing --input-format stream-json")
+	}
+	raw, err := io.ReadAll(promptReader)
+	if err != nil {
+		return "", fmt.Errorf("read stdin: %w", err)
+	}
+	var msg struct {
+		Event   string `json:"event"`
+		Message struct {
+			Role    string `json:"role"`
+			Content []struct {
+				Type string `json:"type"`
+				Text string `json:"text"`
+			} `json:"content"`
+		} `json:"message"`
+	}
+	if err := json.Unmarshal(bytes.TrimSpace(raw), &msg); err != nil {
+		return "", fmt.Errorf("decode stdin user event: %w", err)
+	}
+	if msg.Event != "user" || msg.Message.Role != "user" || len(msg.Message.Content) != 1 || msg.Message.Content[0].Type != "text" {
+		return "", fmt.Errorf("unexpected stdin event shape")
+	}
+	return msg.Message.Content[0].Text, nil
 }

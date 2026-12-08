@@ -13,9 +13,9 @@ import (
 
 func TestAntigravityAgent_BuildArgs(t *testing.T) {
 	a := &antigravityAgent{bin: "agy"}
-	args := a.buildArgs("test prompt", "", "")
+	args := a.buildArgs("", "")
 
-	expected := []string{"--dangerously-skip-permissions", "--print-timeout", "24h", "--print", "test prompt", "--output-format", "stream-json"}
+	expected := []string{"--dangerously-skip-permissions", "--print-timeout", "24h", "--print=", "--input-format", "stream-json", "--output-format", "stream-json"}
 	if len(args) != len(expected) {
 		t.Fatalf("expected %d args, got %d: %v", len(expected), len(args), args)
 	}
@@ -28,9 +28,9 @@ func TestAntigravityAgent_BuildArgs(t *testing.T) {
 
 func TestAntigravityAgent_BuildArgs_WithSchema(t *testing.T) {
 	a := &antigravityAgent{bin: "agy"}
-	args := a.buildArgs("test prompt", "/tmp/schema.json", "")
+	args := a.buildArgs("/tmp/schema.json", "")
 
-	expected := []string{"--dangerously-skip-permissions", "--print-timeout", "24h", "--print", "test prompt", "--json-schema", "/tmp/schema.json", "--output-format", "stream-json"}
+	expected := []string{"--dangerously-skip-permissions", "--print-timeout", "24h", "--print=", "--input-format", "stream-json", "--json-schema", "/tmp/schema.json", "--output-format", "stream-json"}
 	if len(args) != len(expected) {
 		t.Fatalf("expected %d args, got %d: %v", len(expected), len(args), args)
 	}
@@ -43,9 +43,9 @@ func TestAntigravityAgent_BuildArgs_WithSchema(t *testing.T) {
 
 func TestAntigravityAgent_BuildArgs_WithExtraArgs(t *testing.T) {
 	a := &antigravityAgent{bin: "agy", extraArgs: []string{"--debug"}}
-	args := a.buildArgs("test prompt", "", "")
+	args := a.buildArgs("", "")
 
-	expected := []string{"--debug", "--dangerously-skip-permissions", "--print-timeout", "24h", "--print", "test prompt", "--output-format", "stream-json"}
+	expected := []string{"--debug", "--dangerously-skip-permissions", "--print-timeout", "24h", "--print=", "--input-format", "stream-json", "--output-format", "stream-json"}
 	if len(args) != len(expected) {
 		t.Fatalf("expected %d args, got %d: %v", len(expected), len(args), args)
 	}
@@ -64,7 +64,7 @@ func TestAntigravityAgent_BuildArgs_WithUserPrintTimeoutOverride(t *testing.T) {
 		{"-t=15m"},
 	} {
 		a := &antigravityAgent{bin: "agy", extraArgs: extra}
-		args := a.buildArgs("test prompt", "", "")
+		args := a.buildArgs("", "")
 		joined := strings.Join(args, " ")
 		if strings.Contains(joined, "--print-timeout 24h") {
 			t.Errorf("args = %v, should not contain default --print-timeout 24h when extraArgs has %v", args, extra)
@@ -74,7 +74,7 @@ func TestAntigravityAgent_BuildArgs_WithUserPrintTimeoutOverride(t *testing.T) {
 
 func TestAntigravityAgent_BuildArgs_ResumesConversation(t *testing.T) {
 	a := &antigravityAgent{bin: "agy"}
-	args := a.buildArgs("test prompt", "", "conv-123")
+	args := a.buildArgs("", "conv-123")
 
 	joined := strings.Join(args, " ")
 	if !strings.Contains(joined, "--conversation conv-123") {
@@ -764,5 +764,111 @@ func TestAntigravityAgent_FailedTurnReportsTheConversationAgyServed(t *testing.T
 	}
 	if result.UsageReported {
 		t.Error("agy reported no usage; the result must not claim it did")
+	}
+}
+
+// writeFakeAgyRecordingStdin writes a Unix fake agy that records each argv
+// element on its own line and its complete stdin, then answers from the
+// conversation it was asked to resume (or a fresh one).
+func writeFakeAgyRecordingStdin(t *testing.T, dir string) string {
+	t.Helper()
+	bin := filepath.Join(dir, "agy")
+	script := `#!/bin/sh
+printf '%s\n' "$@" > "$AGY_TEST_DIR/argv.txt"
+cat > "$AGY_TEST_DIR/stdin.txt"
+conv=conv-fresh
+while [ $# -gt 0 ]; do
+  if [ "$1" = "--conversation" ]; then conv="$2"; fi
+  shift
+done
+printf '{"event":"result","result":{"conversation_id":"%s","status":"SUCCESS","response":"done"}}\n' "$conv"
+`
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatalf("write fake agy: %v", err)
+	}
+	return bin
+}
+
+func TestAntigravityAgent_RunSendsLargePromptOnlyOnStdin(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture is Unix-only")
+	}
+	// Larger than Linux's per-argument limit (MAX_ARG_STRLEN, 128 KiB), and
+	// carrying newlines and quotes that must survive the NDJSON framing.
+	prompt := strings.Repeat("review this \"diff\"\nline\t", 160*1024/20)
+	if len(prompt) <= 128*1024 {
+		t.Fatalf("prompt is %d bytes, want more than 128 KiB", len(prompt))
+	}
+
+	for _, tc := range []struct {
+		name    string
+		session *SessionRef
+	}{
+		{name: "cold"},
+		{name: "resumed", session: &SessionRef{ID: "conv-123", Agent: "antigravity"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Setenv("AGY_TEST_DIR", dir)
+			a := &antigravityAgent{bin: writeFakeAgyRecordingStdin(t, dir)}
+			result, err := a.Run(context.Background(), RunOpts{Prompt: prompt, CWD: dir, Session: tc.session})
+			if err != nil {
+				t.Fatalf("Run() error = %v", err)
+			}
+
+			argvData, err := os.ReadFile(filepath.Join(dir, "argv.txt"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			argv := strings.Split(strings.TrimSuffix(string(argvData), "\n"), "\n")
+			for _, arg := range argv {
+				if len(arg) > 1024 || strings.Contains(arg, "review this") {
+					t.Fatalf("prompt bytes leaked into argv: arg length %d", len(arg))
+				}
+			}
+			joined := strings.Join(argv, " ")
+			for _, want := range []string{"--print=", "--input-format stream-json", "--output-format stream-json"} {
+				if !strings.Contains(joined, want) {
+					t.Errorf("argv %q missing %q", joined, want)
+				}
+			}
+			if tc.session != nil {
+				if !strings.Contains(joined, "--conversation conv-123") {
+					t.Errorf("argv %q missing --conversation conv-123", joined)
+				}
+				if !result.Resumed {
+					t.Error("Resumed = false, want true for the conversation agy served")
+				}
+			} else if strings.Contains(joined, "--conversation") {
+				t.Errorf("cold argv unexpectedly resumes a conversation: %q", joined)
+			}
+
+			stdin, err := os.ReadFile(filepath.Join(dir, "stdin.txt"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.HasSuffix(stdin, []byte("\n")) || bytes.Count(stdin, []byte("\n")) != 1 {
+				t.Fatalf("stdin must be exactly one NDJSON line (one agy turn), got %d newlines", bytes.Count(stdin, []byte("\n")))
+			}
+			var msg struct {
+				Event   string `json:"event"`
+				Message struct {
+					Role    string `json:"role"`
+					Content []struct {
+						Type string `json:"type"`
+						Text string `json:"text"`
+					} `json:"content"`
+				} `json:"message"`
+			}
+			if err := json.Unmarshal(stdin, &msg); err != nil {
+				t.Fatalf("decode stdin message: %v", err)
+			}
+			if msg.Event != "user" || msg.Message.Role != "user" || len(msg.Message.Content) != 1 || msg.Message.Content[0].Type != "text" {
+				t.Fatalf("stdin message shape = %+v, want one user text message", msg)
+			}
+			if msg.Message.Content[0].Text != prompt {
+				t.Fatalf("stdin prompt mismatch: got %d bytes, want %d", len(msg.Message.Content[0].Text), len(prompt))
+			}
+		})
 	}
 }

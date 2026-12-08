@@ -47,9 +47,17 @@ func (a *antigravityAgent) Run(ctx context.Context, opts RunOpts) (*Result, erro
 
 func (a *antigravityAgent) Close() error { return nil }
 
-func (a *antigravityAgent) buildArgs(prompt, schemaPath, sessionID string) []string {
+func (a *antigravityAgent) buildArgs(schemaPath, sessionID string) []string {
 	// Antigravity has strict flag parsing: only --print, --json-schema, --output-format
 	// We append user extraArgs before the strict ones.
+	//
+	// The prompt never rides argv: one argv element is capped by the OS
+	// (Linux MAX_ARG_STRLEN, 128 KiB), so a large review or fix prompt failed
+	// with "argument list too long" before agy started. agy rejects plain-text
+	// stdin under an empty --print ("empty prompt"), so the prompt is sent as
+	// one stream-json user message on stdin (antigravityStdinPrompt), which
+	// --input-format stream-json requires pairing with --output-format
+	// stream-json.
 	args := make([]string, 0, len(a.extraArgs)+11)
 	args = append(args, a.extraArgs...)
 	if sessionID != "" {
@@ -59,12 +67,46 @@ func (a *antigravityAgent) buildArgs(prompt, schemaPath, sessionID string) []str
 	if !antigravityUserSetPrintTimeout(a.extraArgs) {
 		args = append(args, "--print-timeout", "24h")
 	}
-	args = append(args, "--print", prompt)
+	args = append(args, "--print=", "--input-format", "stream-json")
 	if schemaPath != "" {
 		args = append(args, "--json-schema", schemaPath)
 	}
 	args = append(args, "--output-format", "stream-json")
 	return args
+}
+
+// agyStreamInput is the stream-json user message agy reads from stdin. agy
+// runs one turn per NDJSON line; json.Marshal escapes every newline in the
+// prompt, so the whole prompt is always exactly one line and one turn.
+type agyStreamInput struct {
+	Event   string                `json:"event"`
+	Message agyStreamInputMessage `json:"message"`
+}
+
+type agyStreamInputMessage struct {
+	Role    string                  `json:"role"`
+	Content []agyStreamInputContent `json:"content"`
+}
+
+type agyStreamInputContent struct {
+	Type string `json:"type"`
+	Text string `json:"text"`
+}
+
+// antigravityStdinPrompt encodes prompt as the single NDJSON user message
+// written to agy's stdin.
+func antigravityStdinPrompt(prompt string) ([]byte, error) {
+	line, err := json.Marshal(agyStreamInput{
+		Event: "user",
+		Message: agyStreamInputMessage{
+			Role:    "user",
+			Content: []agyStreamInputContent{{Type: "text", Text: prompt}},
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+	return append(line, '\n'), nil
 }
 
 // antigravityUserSetPrintTimeout reports whether extraArgs already specifies
@@ -109,9 +151,17 @@ func (a *antigravityAgent) runOnce(ctx context.Context, opts RunOpts) (*Result, 
 	if opts.Session != nil {
 		requestedSession = opts.Session.ID
 	}
-	args := a.buildArgs(opts.Prompt, schemaPath, requestedSession)
+	stdinPrompt, err := antigravityStdinPrompt(opts.Prompt)
+	if err != nil {
+		return nil, fmt.Errorf("antigravity encode prompt: %w", err)
+	}
+	args := a.buildArgs(schemaPath, requestedSession)
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Dir = opts.CWD
+	// Like claude, codex, and copilot, an in-memory reader keeps prompt bytes
+	// out of argv and lets Cmd own the concurrent copy, including EOF,
+	// early-child-exit, cancellation, and WaitDelay cleanup paths.
+	cmd.Stdin = bytes.NewReader(stdinPrompt)
 	cmd.Env = a.gitSafeEnv(opts.CWD)
 	shellenv.ConfigureShellCommand(cmd)
 
