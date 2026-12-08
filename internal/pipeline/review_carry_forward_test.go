@@ -1361,20 +1361,7 @@ func TestExecutor_ReviewCarryForward_AnAnswerRoundCannotWithdrawTheOperatorsOwnF
 	}
 	// The gate is already fix_review, so the status cannot say the answer round
 	// landed; its own finding is what does.
-	deadline := time.Now().Add(20 * time.Second)
-	for {
-		steps, err = database.GetStepsByRun(run.ID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(steps) > 0 && steps[0].FindingsJSON != nil && strings.Contains(*steps[0].FindingsJSON, "finalize turn ran") {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the answer round never landed")
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	steps = waitForFindings(t, database, run.ID, "finalize turn ran", types.StepStatusFixReview)
 	// Parsed, not substring-matched: an applied retraction records the id it
 	// removed on the round, so the id is present in the payload either way.
 	after, err := types.ParseFindingsJSON(*steps[0].FindingsJSON)
@@ -1493,7 +1480,7 @@ func TestExecutor_ReviewCarryForward_ARetractionIsRecordedOnlyOnTheRoundThatMade
 	if err := exec.Respond(types.StepReview, types.ActionAnswer, nil); err != nil {
 		t.Fatal(err)
 	}
-	steps := waitForFindings(t, database, run.ID, "answer round finding")
+	steps := waitForFindings(t, database, run.ID, "answer round finding", types.StepStatusAwaitingApproval)
 	if got := withdrawnIDs(t, *steps[0].FindingsJSON); len(got) != 1 || got[0] != "review-1" {
 		t.Fatalf("the answer round did not record the retraction it made: %v (%s)", got, *steps[0].FindingsJSON)
 	}
@@ -1567,7 +1554,7 @@ func TestExecutor_ReviewCarryForward_AnEmptyOutstandingSetRecordsNoRetraction(t 
 	if err := exec.Respond(types.StepReview, types.ActionAnswer, nil); err != nil {
 		t.Fatal(err)
 	}
-	steps := waitForFindings(t, database, run.ID, "finalize turn finding")
+	steps := waitForFindings(t, database, run.ID, "finalize turn finding", types.StepStatusAwaitingApproval)
 	if got := withdrawnIDs(t, *steps[0].FindingsJSON); len(got) != 0 {
 		t.Fatalf("a retraction the executor never applied was recorded as if it had been: %v (%s)", got, *steps[0].FindingsJSON)
 	}
@@ -1581,7 +1568,7 @@ func TestExecutor_ReviewCarryForward_AnEmptyOutstandingSetRecordsNoRetraction(t 
 // waitForFindings blocks until the step is parked with findings carrying marker.
 // Status alone can match the previous round, while findings alone are persisted
 // before the executor registers the next gate's response handler.
-func waitForFindings(t *testing.T, database *db.DB, runID, marker string) []*db.StepResult {
+func waitForFindings(t *testing.T, database *db.DB, runID, marker string, status types.StepStatus) []*db.StepResult {
 	t.Helper()
 	deadline := time.Now().Add(20 * time.Second)
 	for {
@@ -1589,7 +1576,7 @@ func waitForFindings(t *testing.T, database *db.DB, runID, marker string) []*db.
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(steps) > 0 && steps[0].Status == types.StepStatusAwaitingApproval && steps[0].FindingsJSON != nil && strings.Contains(*steps[0].FindingsJSON, marker) {
+		if len(steps) > 0 && steps[0].Status == status && steps[0].FindingsJSON != nil && strings.Contains(*steps[0].FindingsJSON, marker) {
 			return steps
 		}
 		if time.Now().After(deadline) {
