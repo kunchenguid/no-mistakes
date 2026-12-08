@@ -100,6 +100,7 @@ Context:
 - branch: %s
 - base commit: %s
 - target commit: %s
+- complete Test step log (read it when the command output in the findings is truncated): `+"`%s`"+`
 %s
 Rules:
 - Make the smallest correct root-cause fix.
@@ -118,6 +119,7 @@ Rules:
 			sctx.Run.Branch,
 			baseSHA,
 			sctx.Run.HeadSHA,
+			stepLogFullCommand(types.StepTest, stepContextRunID(sctx)),
 			runbookSections,
 			fixSummaryRules(sctx, s.Name()),
 			historySection,

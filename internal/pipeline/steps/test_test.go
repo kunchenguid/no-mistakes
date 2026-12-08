@@ -1639,3 +1639,34 @@ func TestTestStep_AgentTurnsRaiseTheForegroundCommandLimitToTheirBudget(t *testi
 		}
 	}
 }
+
+// TestTestStep_RepairPromptNamesTheRunScopedFullLog pins the read command the
+// repair prompt hands the fix agent: it must select the run explicitly,
+// because the agent runs in the run's own worktree where the implicit
+// current-branch form of `axi logs` cannot resolve a run.
+func TestTestStep_RepairPromptNamesTheRunScopedFullLog(t *testing.T) {
+	t.Parallel()
+	dir, baseSHA, headSHA := setupGitRepo(t)
+	var prompts []string
+	ag := &mockAgent{name: "test", runFn: func(_ context.Context, opts agent.RunOpts) (*agent.Result, error) {
+		prompts = append(prompts, opts.Prompt)
+		if len(prompts) == 1 {
+			return &agent.Result{Output: json.RawMessage(`{"summary":"fix checkout"}`)}, nil
+		}
+		return &agent.Result{Output: json.RawMessage(passingScenarioFindingsJSON)}, nil
+	}}
+	sctx := newTestContextWithDBRecords(t, ag, dir, baseSHA, headSHA, config.Commands{})
+	sctx.Fixing = true
+	sctx.PreviousFindings = `{"findings":[{"id":"test-1","severity":"error","category":"test-command","description":"configured test command failed with exit code 1"}]}`
+
+	if _, err := (&TestStep{}).Execute(sctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(prompts) == 0 || !strings.Contains(prompts[0], "Fix the failing tests") {
+		t.Fatalf("prompts = %q, want a repair turn first", prompts)
+	}
+	want := "`no-mistakes axi logs --run " + sctx.Run.ID + " --step test --full`"
+	if sctx.Run.ID == "" || !strings.Contains(prompts[0], want) {
+		t.Fatalf("repair prompt lacks the run-scoped full-log command %q:\n%s", want, prompts[0])
+	}
+}
