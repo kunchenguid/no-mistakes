@@ -19,14 +19,14 @@ type LintStep struct{}
 func (s *LintStep) Name() types.StepName { return types.StepLint }
 
 const agentLintRules = `- Fix lint, format, and static-analysis issues only in files the change itself modified (the changed-files list above). Do not lint, format, or "tidy" any file outside it, even when a tool reports an issue there.
-- Use only the linters and formatters the repository configures (config files, pre-commit, CI, Makefile targets). When the repository configures none, do not pick a tool from PATH or apply a style of your own: make no lint edits, and say so in the summary.
+- Use only the linters and formatters the repository configures (config files, pre-commit, CI, Makefile targets). When the repository configures none, do not pick a tool from PATH or apply a style of your own: make no lint edits.
 - Apply safe, mechanical, behavior-preserving fixes, then re-run the relevant checks.
 - Never change executable behavior or tests. Never change file modes or permissions: a mode change is not a lint fix.
 - Do not run tests or broader behavioral validation.
 - Report only unresolved lint, format, or static-analysis issues in changed files as structured findings. Do not report lint issues you already fixed.`
 
 func lintChangedFilesSection(sctx *pipeline.StepContext, baseSHA string) (string, error) {
-	out, err := git.RunRaw(sctx.Ctx, sctx.WorkDir, "diff", "--name-only", "-z", "--no-renames", baseSHA+".."+sctx.Run.HeadSHA)
+	out, err := git.RunRaw(sctx.Ctx, sctx.WorkDir, "diff", "--name-only", "-z", "--no-renames", "--ignore-submodules=none", baseSHA+".."+sctx.Run.HeadSHA)
 	if err != nil {
 		return "", fmt.Errorf("get changed paths for the lint prompt: %w", err)
 	}

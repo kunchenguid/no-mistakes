@@ -270,7 +270,7 @@ Runs linters and static analysis.
 
 **Agent-driven lint scope:** Both the combined housekeeping and standalone lint prompts list quoted paths from the resolved base to the run's current head, without applying `ignore_patterns`. They instruct the agent to check and fix only listed files and to report only unresolved lint, formatting, or static-analysis issues in those files. If the list is empty, there is nothing for the lint duty to touch.
 
-The prompts tell the agent to use only tools configured by the repository, for example through tool config, pre-commit, CI, or Makefile targets. If none are configured, the agent is told not to guess a tool from `PATH` or make lint edits, and to say so in its summary. Fixes must be mechanical and behavior-preserving, and must not edit tests or change file modes or permissions. The agent reruns the relevant checks without running tests or broader behavioral validation. These limits are prompt instructions, not a filesystem guard, and do not apply to the configured `commands.lint` path.
+The prompts tell the agent to use only tools configured by the repository, for example through tool config, pre-commit, CI, or Makefile targets. If none are configured, the agent is told not to guess a tool from `PATH` or make lint edits. Fixes must be mechanical and behavior-preserving, and must not edit tests or change file modes or permissions. The agent reruns the relevant checks without running tests or broader behavioral validation. These limits are prompt instructions, not a filesystem guard, and do not apply to the configured `commands.lint` path.
 
 **Approval:** lint findings with `action: ask-user` pause for approval.
 `action: auto-fix` findings stay eligible for the fix loop when `commands.lint` is configured.

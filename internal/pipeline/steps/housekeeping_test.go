@@ -66,8 +66,8 @@ func TestDocumentStep_CombinedPassCoversBothDutiesAndSplitsFindings(t *testing.T
 	if !strings.Contains(prompt, "Fix lint, format, and static-analysis issues only in files the change itself modified") {
 		t.Fatal("combined prompt lost the changed-files bound on the lint duty")
 	}
-	if !strings.Contains(prompt, "When the repository configures none, do not pick a tool from PATH") {
-		t.Fatal("combined prompt lost the configured-linter-only rule")
+	if !strings.Contains(prompt, "When the repository configures none, do not pick a tool from PATH or apply a style of your own: make no lint edits.\n") {
+		t.Fatal("combined prompt must prohibit unconfigured lint edits without prescribing a summary")
 	}
 	if !strings.Contains(prompt, "Never change file modes or permissions") {
 		t.Fatal("combined prompt lost the file-mode prohibition")
@@ -422,9 +422,11 @@ func setupLintInventoryRepo(t *testing.T) (dir, baseSHA, headSHA string, wantPat
 		writeFile(t, dir, name, "lint inventory fixture\n")
 	}
 	gitCmd(t, dir, "add", "--", ".")
-	gitCmd(t, dir, "commit", "-m", "add oddly named files")
+	gitCmd(t, dir, "update-index", "--add", "--cacheinfo", "160000,"+baseSHA+",module")
+	gitCmd(t, dir, "commit", "-m", "add lint inventory fixtures")
+	gitCmd(t, dir, "config", "--local", "diff.ignoreSubmodules", "all")
 	headSHA = gitCmd(t, dir, "rev-parse", "HEAD")
-	return dir, baseSHA, headSHA, append(added, "feature.txt")
+	return dir, baseSHA, headSHA, append(added, "feature.txt", "module")
 }
 
 func assertLintInventory(t *testing.T, prompt string, want []string) {
