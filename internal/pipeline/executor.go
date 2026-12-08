@@ -951,6 +951,9 @@ func (e *Executor) Resume(ctx context.Context, run *db.Run, repo *db.Repo, workD
 	telemetry.Track("approval", approvalFields)
 	if (response.action == types.ActionApprove || response.action == types.ActionSkip) && continuesAfterApproval(gate.step, reconcileCtx, gate.findings) {
 		e.recordDeclinedRound(gate.lastRoundID, gate.findings, gate.step.Name(), gate.round)
+		if err := e.applyApprovalOverride(gate.step, gate.stepResult.ID, response); err != nil {
+			return e.failRun(run, repo, err, ctx)
+		}
 		if dbErr := e.db.UpdateStepStatus(gate.stepResult.ID, types.StepStatusRunning); dbErr != nil {
 			return e.failRun(run, repo, fmt.Errorf("return recovered step %s to running: %w", gate.step.Name(), dbErr), ctx)
 		}
@@ -1982,6 +1985,9 @@ rounds:
 
 			if (response.action == types.ActionApprove || response.action == types.ActionSkip) && continuesAfterApproval(step, sctx, effectiveFindings) {
 				e.recordDeclinedRound(currentRoundID, effectiveFindings, stepName, roundNum)
+				if err := e.applyApprovalOverride(step, sr.ID, response); err != nil {
+					return false, "", err
+				}
 				phaseStart = time.Now()
 				writeLog(fmt.Sprintf("%s answered; the step keeps monitoring after round %d", response.action, roundNum))
 				if dbErr := markRunning(); dbErr != nil {
@@ -2171,9 +2177,9 @@ done:
 	return skipRemaining, restartFrom, nil
 }
 
-// applyApprovalOverride is the single place both ActionApprove sites (the
-// live wait in executeStep and the daemon-restart recovery path in Resume)
-// route through before completing a step on approval. It records the
+// applyApprovalOverride is the single place every approval site (the live wait
+// in executeStep and the daemon-restart recovery path in Resume) routes through
+// before completing or continuing a step on approval. It records the
 // unresolved condition RespondWithOverrides verified while the gate was parked
 // (db.SetStepOverrideReason), so the completion is an explicit override instead
 // of a silent plain pass. ApprovalOverrideVerifier owns the error and refusal
