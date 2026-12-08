@@ -410,11 +410,12 @@ func TestRetryRejectsTrustedRepoIntentBeforeAdmission(t *testing.T) {
 
 func TestRetryRefusesUnlessEveryProofHolds(t *testing.T) {
 	for _, tc := range []struct {
-		name       string
-		opts       retryFixtureOptions
-		breakProof func(t *testing.T, f *retryFixture) string
-		proof      string
-		reason     string
+		name        string
+		opts        retryFixtureOptions
+		breakProof  func(t *testing.T, f *retryFixture) string
+		proof       string
+		reason      string
+		wantDetails []string
 	}{
 		{name: "unknown run", proof: "run identity", breakProof: func(t *testing.T, f *retryFixture) string { return "missing-run" }},
 		{name: "a run of another branch", proof: "run identity", breakProof: func(t *testing.T, f *retryFixture) string {
@@ -496,7 +497,12 @@ func TestRetryRefusesUnlessEveryProofHolds(t *testing.T) {
 			f.callerHead = ""
 			return f.source.ID
 		}},
-		{name: "a different local head", proof: "matching head", breakProof: func(t *testing.T, f *retryFixture) string {
+		{name: "a different local head", proof: "matching head", wantDetails: []string{
+			"branch_sync.recovery_choices",
+			"no-mistakes axi sync --recover --keep-local",
+			"no-mistakes axi sync --recover --take-preserved",
+			"retry will still refuse until the local HEAD matches the preserved head",
+		}, breakProof: func(t *testing.T, f *retryFixture) string {
 			gitCmd(t, f.repo.WorkingPath, "commit", "--allow-empty", "-m", "local follow-up")
 			f.callerHead = gitOutput(t, f.repo.WorkingPath, "rev-parse", "HEAD")
 			return f.source.ID
@@ -542,6 +548,11 @@ func TestRetryRefusesUnlessEveryProofHolds(t *testing.T) {
 			for _, want := range []string{"refusing retry of run " + runID, tc.proof + " proof failed", tc.reason, "no-mistakes rerun"} {
 				if !strings.Contains(err.Error(), want) {
 					t.Errorf("refusal %q does not contain %q", err, want)
+				}
+			}
+			for _, want := range tc.wantDetails {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("refusal %q does not contain recovery guidance %q", err, want)
 				}
 			}
 			after, err := f.d.GetRunsByRepo(f.repo.ID)

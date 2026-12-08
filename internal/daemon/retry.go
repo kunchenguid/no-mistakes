@@ -216,7 +216,7 @@ func (m *RunManager) proveRetry(ctx context.Context, repo *db.Repo, branch, runI
 		return nil, refuseRetry(runID, "clean branch", "the working tree has uncommitted changes, so its head is not a proof")
 	case source.HeadSHA:
 	default:
-		return nil, refuseRetry(runID, "matching head", "the clean local head %s is not the run's preserved head %s; inspect `no-mistakes axi status` and follow `branch_sync.next_action.command` (`no-mistakes axi sync --recover` adopts the preserved head) before retrying", callerHeadSHA, source.HeadSHA)
+		return nil, refuseRetry(runID, "matching head", "the clean local head %s is not the run's preserved head %s; inspect `no-mistakes axi status` and inspect `branch_sync.recovery_choices` when present and explicitly choose `no-mistakes axi sync --recover --keep-local` to retain the local head or `no-mistakes axi sync --recover --take-preserved` to adopt the verified preserved head; retry will still refuse until the local HEAD matches the preserved head; otherwise follow `branch_sync.next_action.command` before retrying", callerHeadSHA, source.HeadSHA)
 	}
 	intentCheck, err := m.proveRetryConfiguration(ctx, repo, source, gates, checkpoint)
 	if err != nil {

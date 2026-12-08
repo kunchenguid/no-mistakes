@@ -819,11 +819,8 @@ func emitBranchOwnershipError(cmd *cobra.Command, ownershipErr *branchOwnershipE
 		{Key: "error", Value: ownershipErr.Error()},
 		branchSyncField(state),
 	}
-	if state.NextAction != nil {
-		fields = append(fields, toon.Field{Key: "help", Value: []string{
-			"Run `" + state.NextAction.Command + "`",
-			branchSyncAgentGuidance,
-		}})
+	if actionHelp := branchSyncActionHelp(state); len(actionHelp) > 0 {
+		fields = append(fields, toon.Field{Key: "help", Value: append(actionHelp, branchSyncAgentGuidance)})
 	}
 	emitDoc(cmd, fields...)
 	return &exitError{code: 1}
@@ -2211,13 +2208,9 @@ func runAxiAbort(cmd *cobra.Command, runID string) error {
 		"Run `no-mistakes axi sync --check` before any local follow-up commit - a cancelled run can leave unpublished pipeline commits preserved in the local gate, and the check offers the guarded custody recovery",
 	}
 	if state.Pipeline.RunID == active.Run.ID {
-		switch {
-		case state.NextAction != nil:
-			help = []string{
-				"Run `" + state.NextAction.Command + "`",
-				branchSyncAgentGuidance,
-			}
-		case state.State == branchsync.StateUserOwned:
+		if actionHelp := branchSyncActionHelp(state); len(actionHelp) > 0 {
+			help = append(actionHelp, branchSyncAgentGuidance)
+		} else if state.State == branchsync.StateUserOwned {
 			help = []string{
 				"Cancellation released this branch: the exact branch and head are yours and immediately usable - no sync action is needed",
 			}
