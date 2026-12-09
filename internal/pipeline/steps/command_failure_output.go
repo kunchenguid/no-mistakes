@@ -25,7 +25,7 @@ func logConfiguredCommandOutput(sctx *pipeline.StepContext, output string, step 
 }
 
 func logCommandOutput(sctx *pipeline.StepContext, output, commandLabel string, logStep types.StepName) string {
-	projection := commandFailureSummary(output, commandLabel, logStep)
+	projection := commandFailureSummary(output, commandLabel, logStep, stepContextRunID(sctx))
 	if projection == output {
 		sctx.Log(output)
 		return projection
@@ -35,11 +35,31 @@ func logCommandOutput(sctx *pipeline.StepContext, output, commandLabel string, l
 	return projection
 }
 
-func configuredCommandFailureSummary(output string, step types.StepName) string {
-	return commandFailureSummary(output, configuredCommandStepLabel(step), step)
+func configuredCommandFailureSummary(output string, step types.StepName, runID string) string {
+	return commandFailureSummary(output, configuredCommandStepLabel(step), step, runID)
 }
 
-func commandFailureSummary(output, commandLabel string, logStep types.StepName) string {
+// stepContextRunID returns the ID of the run a step belongs to, or "" when
+// the context carries no run.
+func stepContextRunID(sctx *pipeline.StepContext) string {
+	if sctx == nil || sctx.Run == nil {
+		return ""
+	}
+	return sctx.Run.ID
+}
+
+// stepLogFullCommand renders the command that reads a step's complete log.
+// With a run ID it selects the run explicitly, which is what makes it work
+// from the run's own worktree: that worktree is not a registered repository
+// path, so the implicit current-branch selection fails there.
+func stepLogFullCommand(step types.StepName, runID string) string {
+	if runID == "" {
+		return fmt.Sprintf("no-mistakes axi logs --step %s --full", step)
+	}
+	return fmt.Sprintf("no-mistakes axi logs --run %s --step %s --full", runID, step)
+}
+
+func commandFailureSummary(output, commandLabel string, logStep types.StepName, runID string) string {
 	if len(output) <= configuredCommandFailureSummaryMaxBytes {
 		return strings.ToValidUTF8(output, "?")
 	}
@@ -55,12 +75,12 @@ func commandFailureSummary(output, commandLabel string, logStep types.StepName) 
 	tail := strings.ToValidUTF8(output[tailStart:], "?")
 	omitted := tailStart - headEnd
 	marker := fmt.Sprintf(
-		"\n\n[configured %s output truncated: original byte count: %d; omitted byte count: %d; complete output: %s step log (`no-mistakes axi logs --step %s --full`)]\n\n",
+		"\n\n[configured %s output truncated: original byte count: %d; omitted byte count: %d; complete output: %s step log (`%s`)]\n\n",
 		commandLabel,
 		len(output),
 		omitted,
 		commandLabel,
-		logStep,
+		stepLogFullCommand(logStep, runID),
 	)
 	return head + marker + tail
 }
