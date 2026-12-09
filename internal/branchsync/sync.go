@@ -765,6 +765,12 @@ func (s *Service) Recover(ctx context.Context, keepLocal bool) State {
 				return blocked
 			}
 			verifiedHead = run.HeadSHA
+		case s.runHoldsNoPipelineWork(run) && state.Local.Clean && objectExists(ctx, s.GateDir, run.HeadSHA) &&
+			(run.HeadSHA == state.Local.Head || isAncestor(ctx, s.workDir(), run.HeadSHA, state.Local.Head)):
+			if blocked, ok := s.verifyUnmovedSubmittedHead(ctx, state, run, gateHead); !ok {
+				return blocked
+			}
+			verifiedHead = run.HeadSHA
 		default:
 			if blocked, ok := s.verifyEqualTreeRewriteOfRecordedHead(ctx, state, run, gateHead); !ok {
 				return blocked
@@ -983,6 +989,34 @@ func recordedHeadExtendsLiveGateBranch(ctx context.Context, gateDir string, stat
 	return isAncestor(ctx, gateDir, gateHead, recorded) &&
 		isAncestor(ctx, gateDir, submitted, reviewed) &&
 		isAncestor(ctx, gateDir, reviewed, recorded)
+}
+
+// runHoldsNoPipelineWork reports whether a run never moved off the head the
+// operator submitted, recorded no step, never pushed and never recorded review
+// authority (for example it failed before any step ran), so no pipeline commit
+// exists that recovery could lose. An unreadable step list is not evidence.
+func (s *Service) runHoldsNoPipelineWork(run *db.Run) bool {
+	if run.ReviewApprovedHeadSHA != nil || run.SubmittedHeadSHA == nil || strings.TrimSpace(run.HeadSHA) == "" ||
+		*run.SubmittedHeadSHA != run.HeadSHA || run.LastPushedSHA != nil || run.LastPushedAt != nil ||
+		(run.PushGeneration != nil && *run.PushGeneration != 0) {
+		return false
+	}
+	steps, err := s.DB.GetStepsByRun(run.ID)
+	return err == nil && len(steps) == 0
+}
+
+// verifyUnmovedSubmittedHead anchors and verifies the recorded head of a run
+// that holds no pipeline work, whatever the live gate branch has since become.
+// The caller has already proven the operator's branch carries that head.
+func (s *Service) verifyUnmovedSubmittedHead(ctx context.Context, state State, run *db.Run, gateHead string) (State, bool) {
+	if blocked, ok := s.anchorUnverifiedTerminalHead(ctx, state, run, gateHead, run.HeadSHA, state.Local.Head); !ok {
+		return blocked, false
+	}
+	updated, err := s.DB.VerifyTerminalRunUnmovedSubmittedHead(run.ID, run.Status, run.HeadSHA)
+	if err != nil || !updated {
+		return blockedPlan(state, StatePipelineOwned, "blocked_recover_assumptions_changed", "the terminal run changed while its submitted head was being verified; the preserved recovery ref remains available and custody was not returned"), false
+	}
+	return State{}, true
 }
 
 // verifyEqualTreeRewriteOfRecordedHead verifies the first accepted shape of an
