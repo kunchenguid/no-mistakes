@@ -32,7 +32,7 @@ func TestExtractAgyPromptRejectsMissingStreamInputFlags(t *testing.T) {
 	}
 }
 
-func TestExtractAgyPromptAcceptsEmptyPrintAliases(t *testing.T) {
+func TestExtractAgyPromptRejectsPrintSpellingsTheAdapterNeverEmits(t *testing.T) {
 	stdin := `{"event":"user","message":{"role":"user","content":[{"type":"text","text":"alias work"}]}}` + "\n"
 	cases := []struct {
 		name string
@@ -46,12 +46,8 @@ func TestExtractAgyPromptAcceptsEmptyPrintAliases(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := extractAgyPrompt(tc.args, strings.NewReader(stdin))
-			if err != nil {
-				t.Fatalf("extractAgyPrompt() error = %v", err)
-			}
-			if got != "alias work" {
-				t.Fatalf("prompt = %q, want %q", got, "alias work")
+			if _, err := extractAgyPrompt(tc.args, strings.NewReader(stdin)); err == nil {
+				t.Fatalf("expected error for %v; only --print= is the adapter's contract", tc.args)
 			}
 		})
 	}

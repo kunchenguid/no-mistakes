@@ -165,18 +165,14 @@ func hasAgySchema(args []string) bool {
 	return false
 }
 
-// extractAgyPrompt mirrors agy's stream-json stdin contract: `--print=` (or
-// `--print ""`) paired with `--input-format stream-json`, reading one NDJSON
-// `user` event from stdin. Keeping the e2e fake on this shape ensures prompts
-// cannot regress into process argv unnoticed.
+// extractAgyPrompt mirrors agy's stream-json stdin contract: `--print=` paired
+// with `--input-format stream-json`, reading one NDJSON `user` event from
+// stdin. Keeping the e2e fake on this shape ensures prompts cannot regress into
+// process argv unnoticed.
 func extractAgyPrompt(args []string, promptReader io.Reader) (string, error) {
 	hasEmptyPrint := false
-	for i, arg := range args {
-		if arg == "--print=" || arg == "-p=" || arg == "--prompt=" {
-			hasEmptyPrint = true
-			break
-		}
-		if (arg == "--print" || arg == "-p" || arg == "--prompt") && i+1 < len(args) && args[i+1] == "" {
+	for _, arg := range args {
+		if arg == "--print=" {
 			hasEmptyPrint = true
 			break
 		}
