@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -46,15 +47,10 @@ func (a *antigravityAgent) SupportsSessionProvider(provider string) bool {
 func (a *antigravityAgent) Run(ctx context.Context, opts RunOpts) (*Result, error) {
 	useStdin, version := a.supportsStdinPrompt(ctx, opts.CWD)
 	if !useStdin {
-		msg := fmt.Sprintf(
-			"agy %s (< 1.1.15) lacks stdin prompt delivery; falling back to --print argv delivery (large prompts may fail with \"argument list too long\"); upgrade agy to >= 1.1.15 to enable stdin delivery",
-			version,
-		)
-		slog.Warn(msg, "agent", "antigravity", "version", version)
 		emitLifecycle(opts, LifecycleEvent{
 			Agent:   "antigravity",
 			Phase:   LifecyclePhaseFallback,
-			Message: msg,
+			Message: agyArgvFallbackMessage(version),
 		})
 	}
 	return runWithRetry(ctx, "antigravity", opts, claudeMaxRetries, classifyTransient, nil, func() (*Result, error) {
@@ -64,7 +60,13 @@ func (a *antigravityAgent) Run(ctx context.Context, opts RunOpts) (*Result, erro
 
 func (a *antigravityAgent) Close() error { return nil }
 
-var agyVersionCache sync.Map // map[string]agyVersionEntry, keyed by resolved binary path
+var agyVersionCache sync.Map // map[agyVersionKey]agyVersionEntry
+
+type agyVersionKey struct {
+	path    string
+	modTime time.Time
+	size    int64
+}
 
 type agyVersionEntry struct {
 	supportsStdin bool
@@ -73,16 +75,30 @@ type agyVersionEntry struct {
 
 var agyStdinMinVersion = [3]int{1, 1, 15}
 
-// supportsStdinPrompt probes `agy --version` once per resolved binary path and
-// reports whether stdin stream-json prompt delivery is supported (>= 1.1.15).
-// If the version cannot be determined, it defaults to stdin delivery.
+var agySemverPattern = regexp.MustCompile(`\d+\.\d+\.\d+`)
+
+func agyArgvFallbackMessage(version string) string {
+	return fmt.Sprintf(
+		"agy version %s (< 1.1.15 or undeterminable) lacks stdin prompt delivery; falling back to --print argv delivery (large prompts may fail with \"argument list too long\"); upgrade agy to >= 1.1.15 to enable stdin delivery",
+		version,
+	)
+}
+
+// supportsStdinPrompt probes `agy --version` once per binary (resolved path,
+// mtime, and size, so an in-place upgrade is probed again) and reports whether
+// stdin stream-json prompt delivery is supported. Only a parsed version
+// >= 1.1.15 selects stdin; a failed probe or unparseable output selects argv.
 func (a *antigravityAgent) supportsStdinPrompt(ctx context.Context, cwd string) (bool, string) {
 	bin := a.bin
 	if bin == "" {
 		bin = "agy"
 	}
-	resolved := resolveAgyBinaryPath(bin)
-	if cached, ok := agyVersionCache.Load(resolved); ok {
+	key := agyVersionKey{path: resolveAgyBinaryPath(bin)}
+	if info, err := os.Stat(key.path); err == nil {
+		key.modTime = info.ModTime()
+		key.size = info.Size()
+	}
+	if cached, ok := agyVersionCache.Load(key); ok {
 		entry := cached.(agyVersionEntry)
 		return entry.supportsStdin, entry.version
 	}
@@ -94,25 +110,21 @@ func (a *antigravityAgent) supportsStdinPrompt(ctx context.Context, cwd string) 
 	cmd.Env = a.gitSafeEnv(cwd)
 	shellenv.ConfigureShellCommand(cmd)
 	out, err := shellenv.OutputShellCommand(cmd)
-	if err != nil {
-		// Probe failed (e.g. missing binary or cancelled context): keep stdin
-		// delivery without poisoning the cache.
-		return true, ""
+	if err != nil && ctx.Err() != nil {
+		return false, "unknown"
 	}
 
-	major, minor, patch, prerelease, ok := parseAgyVersion(string(out))
-	if !ok {
-		entry := agyVersionEntry{supportsStdin: true}
-		agyVersionCache.Store(resolved, entry)
-		return true, ""
+	entry := agyVersionEntry{version: "unknown"}
+	if err == nil {
+		if v, ok := parseAgyVersion(string(out)); ok {
+			entry.version = fmt.Sprintf("%d.%d.%d", v[0], v[1], v[2])
+			entry.supportsStdin = agyVersionAtLeast(v, agyStdinMinVersion)
+		}
 	}
-	supports := agyVersionAtLeast(major, minor, patch, prerelease, agyStdinMinVersion[0], agyStdinMinVersion[1], agyStdinMinVersion[2])
-	ver := fmt.Sprintf("%d.%d.%d", major, minor, patch)
-	if prerelease != "" {
-		ver += "-" + prerelease
+	if _, loaded := agyVersionCache.LoadOrStore(key, entry); !loaded && !entry.supportsStdin {
+		slog.Warn(agyArgvFallbackMessage(entry.version), "agent", "antigravity", "version", entry.version)
 	}
-	agyVersionCache.Store(resolved, agyVersionEntry{supportsStdin: supports, version: ver})
-	return supports, ver
+	return entry.supportsStdin, entry.version
 }
 
 func resolveAgyBinaryPath(bin string) string {
@@ -131,69 +143,33 @@ func resolveAgyBinaryPath(bin string) string {
 	return path
 }
 
-func parseAgyVersion(output string) (major, minor, patch int, prerelease string, ok bool) {
-	for _, field := range strings.Fields(output) {
-		trimmed := strings.Trim(field, "(),;:")
-		if major, minor, patch, prerelease, ok = parseAgySemverToken(trimmed); ok {
-			return major, minor, patch, prerelease, true
-		}
-		if _, after, hasSlash := strings.Cut(trimmed, "/"); hasSlash {
-			if major, minor, patch, prerelease, ok = parseAgySemverToken(after); ok {
-				return major, minor, patch, prerelease, true
-			}
-		}
+// parseAgyVersion returns the first N.N.N token in agy's --version output.
+func parseAgyVersion(output string) ([3]int, bool) {
+	var v [3]int
+	match := agySemverPattern.FindString(output)
+	if match == "" {
+		return v, false
 	}
-	return 0, 0, 0, "", false
-}
-
-func parseAgySemverToken(token string) (major, minor, patch int, prerelease string, ok bool) {
-	s := strings.TrimPrefix(strings.TrimPrefix(token, "v"), "V")
-	s, _, _ = strings.Cut(s, "+")
-	core, prerelease, hasPre := strings.Cut(s, "-")
-	if hasPre && prerelease == "" {
-		return 0, 0, 0, "", false
-	}
-	parts := strings.Split(core, ".")
-	if len(parts) != 3 {
-		return 0, 0, 0, "", false
-	}
-	nums := [3]int{}
-	for i, part := range parts {
-		if part == "" {
-			return 0, 0, 0, "", false
-		}
-		for j := 0; j < len(part); j++ {
-			if part[j] < '0' || part[j] > '9' {
-				return 0, 0, 0, "", false
-			}
-		}
+	for i, part := range strings.Split(match, ".") {
 		n, err := strconv.Atoi(part)
-		if err != nil || n < 0 {
-			return 0, 0, 0, "", false
+		if err != nil {
+			return v, false
 		}
-		nums[i] = n
+		v[i] = n
 	}
-	return nums[0], nums[1], nums[2], prerelease, true
+	return v, true
 }
 
-func agyVersionAtLeast(major, minor, patch int, prerelease string, minMajor, minMinor, minPatch int) bool {
-	if major != minMajor {
-		return major > minMajor
+func agyVersionAtLeast(v, min [3]int) bool {
+	for i := range v {
+		if v[i] != min[i] {
+			return v[i] > min[i]
+		}
 	}
-	if minor != minMinor {
-		return minor > minMinor
-	}
-	if patch != minPatch {
-		return patch > minPatch
-	}
-	return prerelease == ""
+	return true
 }
 
-func (a *antigravityAgent) buildArgs(schemaPath, sessionID string) []string {
-	return a.buildArgsWithPrompt("", schemaPath, sessionID, true)
-}
-
-func (a *antigravityAgent) buildArgsWithPrompt(prompt, schemaPath, sessionID string, useStdin bool) []string {
+func (a *antigravityAgent) buildArgs(prompt, schemaPath, sessionID string, useStdin bool) []string {
 	// Antigravity has strict flag parsing: only --print=/--print, --input-format,
 	// --json-schema, --output-format. We append user extraArgs before the strict ones.
 	//
@@ -302,7 +278,6 @@ func (a *antigravityAgent) runOnce(ctx context.Context, opts RunOpts, useStdin b
 	if opts.Session != nil {
 		requestedSession = opts.Session.ID
 	}
-	var args []string
 	var stdinPrompt []byte
 	if useStdin {
 		var err error
@@ -310,10 +285,8 @@ func (a *antigravityAgent) runOnce(ctx context.Context, opts RunOpts, useStdin b
 		if err != nil {
 			return nil, fmt.Errorf("antigravity encode prompt: %w", err)
 		}
-		args = a.buildArgs(schemaPath, requestedSession)
-	} else {
-		args = a.buildArgsWithPrompt(opts.Prompt, schemaPath, requestedSession, false)
 	}
+	args := a.buildArgs(opts.Prompt, schemaPath, requestedSession, useStdin)
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Dir = opts.CWD
 	if useStdin {

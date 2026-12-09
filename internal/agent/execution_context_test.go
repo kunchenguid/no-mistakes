@@ -59,7 +59,7 @@ for arg do
 done`, `{"type":"result","subtype":"success","is_error":false,"result":"done"}`},
 		{"pi", func(bin string) Agent { return &piAgent{bin: bin} }, "cat > captured", `{"type":"agent_end","messages":[{"role":"assistant","content":[{"type":"text","text":"done"}]}]}`},
 		{"copilot", func(bin string) Agent { return &copilotAgent{bin: bin} }, "cat > captured", `{"type":"assistant.message","data":{"content":"done"}}`},
-		{"antigravity", func(bin string) Agent { return &antigravityAgent{bin: bin} }, "cat > captured", `{"event":"result","result":{"status":"SUCCESS","response":"done"}}`},
+		{"antigravity", func(bin string) Agent { return &antigravityAgent{bin: bin} }, "if [ \"${1:-}\" = --version ]; then echo 1.1.15; exit 0; fi\ncat > captured", `{"event":"result","result":{"status":"SUCCESS","response":"done"}}`},
 		{"acp", func(bin string) Agent { return &acpxAgent{bin: bin, target: "gemini"} }, "cat > captured", `{"method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","text":"done"}}}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
