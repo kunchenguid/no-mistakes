@@ -3185,4 +3185,66 @@ func TestRecoverPreStepFailureWithLocalDescendingFromSubmittedHead(t *testing.T)
 	if got := mustRun(t, f.local, "rev-parse", "HEAD"); got != local {
 		t.Fatalf("recovery moved local HEAD to %s, want %s", got, local)
 	}
+	if got := mustRun(t, f.gate, "rev-parse", custody.RecoveryRef(f.run.ID)); got != f.submitted {
+		t.Fatalf("recovery anchor = %s, want submitted head %s", got, f.submitted)
+	}
+	if got := mustRun(t, f.gate, "rev-parse", "refs/heads/feature/recover"); got != other {
+		t.Fatalf("recovery moved the gate branch to %s, want %s", got, other)
+	}
+	after, err := f.db.GetRun(f.run.ID)
+	if err != nil || after.TerminalHeadVerifiedAt == nil || after.HeadSHA != f.submitted {
+		t.Fatalf("run after recovery = %#v, %v", after, err)
+	}
+}
+
+func TestRecoverPreStepFailureNegativeControls(t *testing.T) {
+	t.Parallel()
+
+	for name, mutate := range map[string]func(t *testing.T, f *recoverFixture){
+		"review authority recorded": func(t *testing.T, f *recoverFixture) {
+			if err := f.db.UpdateRunReviewApprovedHeadSHA(f.run.ID, f.submitted); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"a step was recorded": func(t *testing.T, f *recoverFixture) {
+			if _, err := f.db.InsertStepResult(f.run.ID, types.StepReview); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"head moved off the submitted head": func(t *testing.T, f *recoverFixture) {
+			if err := f.db.UpdateRunHeadSHA(f.run.ID, f.preserved); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"dirty worktree": func(t *testing.T, f *recoverFixture) {
+			mustWrite(t, filepath.Join(f.local, "dirty.txt"), "dirty\n")
+		},
+		"local does not carry the head": func(t *testing.T, f *recoverFixture) {
+			mustRun(t, f.local, "reset", "--hard", f.base)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newRecoverFixture(t, types.RunRunning)
+			if err := f.db.UpdateRunHeadSHA(f.run.ID, f.submitted); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.db.UpdateRunErrorStatus(f.run.ID, "no runnable agent found", types.RunFailed); err != nil {
+				t.Fatal(err)
+			}
+			other := mustRun(t, f.gate, "commit-tree", "-p", f.base, "-m", "unrelated gate head", f.base+"^{tree}")
+			mustRun(t, f.gate, "update-ref", "refs/heads/feature/recover", other)
+			mutate(t, f)
+			if state := f.service.Recover(f.ctx, false); state.Recovered {
+				t.Fatalf("recovery accepted an ineligible run: %#v", state)
+			}
+			if got := mustRun(t, f.gate, "rev-parse", "refs/heads/feature/recover"); got != other {
+				t.Fatalf("refused recovery moved the gate branch to %s", got)
+			}
+			run, err := f.db.GetRun(f.run.ID)
+			if err != nil || run.TerminalHeadVerifiedAt != nil || run.CustodyReturnedAt != nil {
+				t.Fatalf("refused recovery changed the run: %#v, %v", run, err)
+			}
+		})
+	}
 }

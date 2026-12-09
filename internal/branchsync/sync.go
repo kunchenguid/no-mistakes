@@ -765,7 +765,7 @@ func (s *Service) Recover(ctx context.Context, keepLocal bool) State {
 				return blocked
 			}
 			verifiedHead = run.HeadSHA
-		case runHoldsNoPipelineWork(run) && state.Local.Clean && objectExists(ctx, s.GateDir, run.HeadSHA) &&
+		case s.runHoldsNoPipelineWork(run) && state.Local.Clean && objectExists(ctx, s.GateDir, run.HeadSHA) &&
 			(run.HeadSHA == state.Local.Head || isAncestor(ctx, s.workDir(), run.HeadSHA, state.Local.Head)):
 			if blocked, ok := s.verifyUnmovedSubmittedHead(ctx, state, run, gateHead); !ok {
 				return blocked
@@ -992,11 +992,17 @@ func recordedHeadExtendsLiveGateBranch(ctx context.Context, gateDir string, stat
 }
 
 // runHoldsNoPipelineWork reports whether a run never moved off the head the
-// operator submitted and never recorded review authority (for example it failed
-// before any step ran), so no pipeline commit exists that recovery could lose.
-func runHoldsNoPipelineWork(run *db.Run) bool {
-	return run.ReviewApprovedHeadSHA == nil && run.SubmittedHeadSHA != nil && strings.TrimSpace(run.HeadSHA) != "" &&
-		*run.SubmittedHeadSHA == run.HeadSHA
+// operator submitted, recorded no step, never pushed and never recorded review
+// authority (for example it failed before any step ran), so no pipeline commit
+// exists that recovery could lose. An unreadable step list is not evidence.
+func (s *Service) runHoldsNoPipelineWork(run *db.Run) bool {
+	if run.ReviewApprovedHeadSHA != nil || run.SubmittedHeadSHA == nil || strings.TrimSpace(run.HeadSHA) == "" ||
+		*run.SubmittedHeadSHA != run.HeadSHA || run.LastPushedSHA != nil || run.LastPushedAt != nil ||
+		(run.PushGeneration != nil && *run.PushGeneration != 0) {
+		return false
+	}
+	steps, err := s.DB.GetStepsByRun(run.ID)
+	return err == nil && len(steps) == 0
 }
 
 // verifyUnmovedSubmittedHead anchors and verifies the recorded head of a run
