@@ -8,10 +8,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/kunchenguid/no-mistakes/internal/shellenv"
 )
@@ -40,24 +44,167 @@ func (a *antigravityAgent) SupportsSessionProvider(provider string) bool {
 }
 
 func (a *antigravityAgent) Run(ctx context.Context, opts RunOpts) (*Result, error) {
+	useStdin, version := a.supportsStdinPrompt(ctx, opts.CWD)
+	if !useStdin {
+		msg := fmt.Sprintf(
+			"agy %s (< 1.1.15) lacks stdin prompt delivery; falling back to --print argv delivery (large prompts may fail with \"argument list too long\"); upgrade agy to >= 1.1.15 to enable stdin delivery",
+			version,
+		)
+		slog.Warn(msg, "agent", "antigravity", "version", version)
+		emitLifecycle(opts, LifecycleEvent{
+			Agent:   "antigravity",
+			Phase:   LifecyclePhaseFallback,
+			Message: msg,
+		})
+	}
 	return runWithRetry(ctx, "antigravity", opts, claudeMaxRetries, classifyTransient, nil, func() (*Result, error) {
-		return a.runOnce(ctx, opts)
+		return a.runOnce(ctx, opts, useStdin)
 	})
 }
 
 func (a *antigravityAgent) Close() error { return nil }
 
+var agyVersionCache sync.Map // map[string]agyVersionEntry, keyed by resolved binary path
+
+type agyVersionEntry struct {
+	supportsStdin bool
+	version       string
+}
+
+var agyStdinMinVersion = [3]int{1, 1, 15}
+
+// supportsStdinPrompt probes `agy --version` once per resolved binary path and
+// reports whether stdin stream-json prompt delivery is supported (>= 1.1.15).
+// If the version cannot be determined, it defaults to stdin delivery.
+func (a *antigravityAgent) supportsStdinPrompt(ctx context.Context, cwd string) (bool, string) {
+	bin := a.bin
+	if bin == "" {
+		bin = "agy"
+	}
+	resolved := resolveAgyBinaryPath(bin)
+	if cached, ok := agyVersionCache.Load(resolved); ok {
+		entry := cached.(agyVersionEntry)
+		return entry.supportsStdin, entry.version
+	}
+
+	probeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(probeCtx, bin, "--version")
+	cmd.Dir = cwd
+	cmd.Env = a.gitSafeEnv(cwd)
+	shellenv.ConfigureShellCommand(cmd)
+	out, err := shellenv.OutputShellCommand(cmd)
+	if err != nil {
+		// Probe failed (e.g. missing binary or cancelled context): keep stdin
+		// delivery without poisoning the cache.
+		return true, ""
+	}
+
+	major, minor, patch, prerelease, ok := parseAgyVersion(string(out))
+	if !ok {
+		entry := agyVersionEntry{supportsStdin: true}
+		agyVersionCache.Store(resolved, entry)
+		return true, ""
+	}
+	supports := agyVersionAtLeast(major, minor, patch, prerelease, agyStdinMinVersion[0], agyStdinMinVersion[1], agyStdinMinVersion[2])
+	ver := fmt.Sprintf("%d.%d.%d", major, minor, patch)
+	if prerelease != "" {
+		ver += "-" + prerelease
+	}
+	agyVersionCache.Store(resolved, agyVersionEntry{supportsStdin: supports, version: ver})
+	return supports, ver
+}
+
+func resolveAgyBinaryPath(bin string) string {
+	path := bin
+	if !strings.ContainsRune(bin, filepath.Separator) && !filepath.IsAbs(bin) {
+		if lookedUp, err := exec.LookPath(bin); err == nil {
+			path = lookedUp
+		}
+	}
+	if abs, err := filepath.Abs(path); err == nil {
+		path = abs
+	}
+	if realPath, err := filepath.EvalSymlinks(path); err == nil {
+		return realPath
+	}
+	return path
+}
+
+func parseAgyVersion(output string) (major, minor, patch int, prerelease string, ok bool) {
+	for _, field := range strings.Fields(output) {
+		trimmed := strings.Trim(field, "(),;:")
+		if major, minor, patch, prerelease, ok = parseAgySemverToken(trimmed); ok {
+			return major, minor, patch, prerelease, true
+		}
+		if _, after, hasSlash := strings.Cut(trimmed, "/"); hasSlash {
+			if major, minor, patch, prerelease, ok = parseAgySemverToken(after); ok {
+				return major, minor, patch, prerelease, true
+			}
+		}
+	}
+	return 0, 0, 0, "", false
+}
+
+func parseAgySemverToken(token string) (major, minor, patch int, prerelease string, ok bool) {
+	s := strings.TrimPrefix(strings.TrimPrefix(token, "v"), "V")
+	s, _, _ = strings.Cut(s, "+")
+	core, prerelease, hasPre := strings.Cut(s, "-")
+	if hasPre && prerelease == "" {
+		return 0, 0, 0, "", false
+	}
+	parts := strings.Split(core, ".")
+	if len(parts) != 3 {
+		return 0, 0, 0, "", false
+	}
+	nums := [3]int{}
+	for i, part := range parts {
+		if part == "" {
+			return 0, 0, 0, "", false
+		}
+		for j := 0; j < len(part); j++ {
+			if part[j] < '0' || part[j] > '9' {
+				return 0, 0, 0, "", false
+			}
+		}
+		n, err := strconv.Atoi(part)
+		if err != nil || n < 0 {
+			return 0, 0, 0, "", false
+		}
+		nums[i] = n
+	}
+	return nums[0], nums[1], nums[2], prerelease, true
+}
+
+func agyVersionAtLeast(major, minor, patch int, prerelease string, minMajor, minMinor, minPatch int) bool {
+	if major != minMajor {
+		return major > minMajor
+	}
+	if minor != minMinor {
+		return minor > minMinor
+	}
+	if patch != minPatch {
+		return patch > minPatch
+	}
+	return prerelease == ""
+}
+
 func (a *antigravityAgent) buildArgs(schemaPath, sessionID string) []string {
-	// Antigravity has strict flag parsing: only --print=, --input-format,
+	return a.buildArgsWithPrompt("", schemaPath, sessionID, true)
+}
+
+func (a *antigravityAgent) buildArgsWithPrompt(prompt, schemaPath, sessionID string, useStdin bool) []string {
+	// Antigravity has strict flag parsing: only --print=/--print, --input-format,
 	// --json-schema, --output-format. We append user extraArgs before the strict ones.
 	//
-	// The prompt never rides argv: one argv element is capped by the OS
-	// (Linux MAX_ARG_STRLEN, 128 KiB), so a large review or fix prompt failed
-	// with "argument list too long" before agy started. agy rejects plain-text
-	// stdin under an empty --print ("empty prompt"), so the prompt is sent as
-	// one stream-json user message on stdin (antigravityStdinPrompt), which
-	// --input-format stream-json requires pairing with --output-format
-	// stream-json.
+	// On agy >= 1.1.15, the prompt never rides argv: one argv element is capped
+	// by the OS (Linux MAX_ARG_STRLEN, 128 KiB), so a large review or fix prompt
+	// failed with "argument list too long" before agy started. agy rejects
+	// plain-text stdin under an empty --print ("empty prompt"), so the prompt is
+	// sent as one stream-json user message on stdin (antigravityStdinPrompt),
+	// which --input-format stream-json requires pairing with --output-format
+	// stream-json. Older agy (< 1.1.15) lacks --input-format stream-json and
+	// falls back to --print <prompt> in argv.
 	args := make([]string, 0, len(a.extraArgs)+12)
 	args = append(args, a.extraArgs...)
 	if sessionID != "" {
@@ -67,7 +214,11 @@ func (a *antigravityAgent) buildArgs(schemaPath, sessionID string) []string {
 	if !antigravityUserSetPrintTimeout(a.extraArgs) {
 		args = append(args, "--print-timeout", "24h")
 	}
-	args = append(args, "--print=", "--input-format", "stream-json")
+	if useStdin {
+		args = append(args, "--print=", "--input-format", "stream-json")
+	} else {
+		args = append(args, "--print", prompt)
+	}
 	if schemaPath != "" {
 		args = append(args, "--json-schema", schemaPath)
 	}
@@ -123,7 +274,7 @@ func antigravityUserSetPrintTimeout(extraArgs []string) bool {
 	return false
 }
 
-func (a *antigravityAgent) runOnce(ctx context.Context, opts RunOpts) (*Result, error) {
+func (a *antigravityAgent) runOnce(ctx context.Context, opts RunOpts, useStdin bool) (*Result, error) {
 	schemaPath := ""
 	if len(opts.JSONSchema) > 0 {
 		f, err := os.CreateTemp("", "no-mistakes-antigravity-schema-*.json")
@@ -151,17 +302,26 @@ func (a *antigravityAgent) runOnce(ctx context.Context, opts RunOpts) (*Result, 
 	if opts.Session != nil {
 		requestedSession = opts.Session.ID
 	}
-	stdinPrompt, err := antigravityStdinPrompt(opts.Prompt)
-	if err != nil {
-		return nil, fmt.Errorf("antigravity encode prompt: %w", err)
+	var args []string
+	var stdinPrompt []byte
+	if useStdin {
+		var err error
+		stdinPrompt, err = antigravityStdinPrompt(opts.Prompt)
+		if err != nil {
+			return nil, fmt.Errorf("antigravity encode prompt: %w", err)
+		}
+		args = a.buildArgs(schemaPath, requestedSession)
+	} else {
+		args = a.buildArgsWithPrompt(opts.Prompt, schemaPath, requestedSession, false)
 	}
-	args := a.buildArgs(schemaPath, requestedSession)
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Dir = opts.CWD
-	// Like claude, codex, and copilot, an in-memory reader keeps prompt bytes
-	// out of argv and lets Cmd own the concurrent copy, including EOF,
-	// early-child-exit, cancellation, and WaitDelay cleanup paths.
-	cmd.Stdin = bytes.NewReader(stdinPrompt)
+	if useStdin {
+		// Like claude, codex, and copilot, an in-memory reader keeps prompt bytes
+		// out of argv and lets Cmd own the concurrent copy, including EOF,
+		// early-child-exit, cancellation, and WaitDelay cleanup paths.
+		cmd.Stdin = bytes.NewReader(stdinPrompt)
+	}
 	cmd.Env = a.gitSafeEnv(opts.CWD)
 	shellenv.ConfigureShellCommand(cmd)
 

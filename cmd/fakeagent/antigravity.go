@@ -10,6 +10,10 @@ import (
 )
 
 func runAgy(args []string, promptReader io.Reader, scenario *Scenario) int {
+	if len(args) == 1 && args[0] == "--version" {
+		fmt.Println("1.1.15")
+		return 0
+	}
 	prompt, err := extractAgyPrompt(args, promptReader)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "fakeagent: agy prompt: %v\n", err)

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -871,4 +872,207 @@ func TestAntigravityAgent_RunSendsLargePromptOnlyOnStdin(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestParseAgyVersion(t *testing.T) {
+	cases := []struct {
+		name        string
+		output      string
+		wantOK      bool
+		wantSupport bool
+	}{
+		{name: "exact minimum", output: "1.1.15\n", wantOK: true, wantSupport: true},
+		{name: "newer patch", output: "1.1.16", wantOK: true, wantSupport: true},
+		{name: "newer minor", output: "1.2.0", wantOK: true, wantSupport: true},
+		{name: "newer major", output: "2.0.0", wantOK: true, wantSupport: true},
+		{name: "older patch", output: "1.1.14", wantOK: true, wantSupport: false},
+		{name: "older minor", output: "1.0.99", wantOK: true, wantSupport: false},
+		{name: "prefixed plain", output: "agy 1.1.15", wantOK: true, wantSupport: true},
+		{name: "prefixed older", output: "agy version 1.1.14 (commit abc123)", wantOK: true, wantSupport: false},
+		{name: "v-prefixed", output: "v1.1.15", wantOK: true, wantSupport: true},
+		{name: "slash-prefixed", output: "agy/1.1.14", wantOK: true, wantSupport: false},
+		{name: "prerelease of 1.1.15", output: "1.1.15-rc.1", wantOK: true, wantSupport: false},
+		{name: "build metadata", output: "1.1.15+20261201", wantOK: true, wantSupport: true},
+		{name: "unparseable", output: "agy dev build", wantOK: false},
+		{name: "empty", output: "", wantOK: false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			major, minor, patch, pre, ok := parseAgyVersion(tc.output)
+			if ok != tc.wantOK {
+				t.Fatalf("parseAgyVersion(%q) ok = %v, want %v", tc.output, ok, tc.wantOK)
+			}
+			if !ok {
+				return
+			}
+			got := agyVersionAtLeast(major, minor, patch, pre, agyStdinMinVersion[0], agyStdinMinVersion[1], agyStdinMinVersion[2])
+			if got != tc.wantSupport {
+				t.Fatalf("agyVersionAtLeast(%d.%d.%d-%s) = %v, want %v", major, minor, patch, pre, got, tc.wantSupport)
+			}
+		})
+	}
+}
+
+func writeFakeAgyWithVersion(t *testing.T, dir, versionOut string) string {
+	t.Helper()
+	bin := filepath.Join(dir, "agy")
+	script := `#!/bin/sh
+if [ "$1" = "--version" ]; then
+  printf '%s\n' "$AGY_TEST_VERSION" >> "$AGY_TEST_DIR/version_calls.txt"
+  printf '%s\n' "$AGY_TEST_VERSION"
+  exit 0
+fi
+printf '%s\n' "$@" > "$AGY_TEST_DIR/argv.txt"
+cat > "$AGY_TEST_DIR/stdin.txt"
+conv=conv-fresh
+while [ $# -gt 0 ]; do
+  if [ "$1" = "--conversation" ]; then conv="$2"; fi
+  shift
+done
+printf '{"event":"result","result":{"conversation_id":"%s","status":"SUCCESS","response":"done"}}\n' "$conv"
+`
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatalf("write fake agy: %v", err)
+	}
+	t.Setenv("AGY_TEST_VERSION", versionOut)
+	return bin
+}
+
+func TestAntigravityAgent_VersionSelectsStdinOrArgvAndEmitsWarning(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture is Unix-only")
+	}
+
+	t.Run("old version falls back to argv cold and resumed and warns once", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			session *SessionRef
+		}{
+			{name: "cold"},
+			{name: "resumed", session: &SessionRef{ID: "conv-123", Agent: "antigravity"}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				dir := t.TempDir()
+				t.Setenv("AGY_TEST_DIR", dir)
+				bin := writeFakeAgyWithVersion(t, dir, "agy version 1.1.14")
+
+				var slogBuf bytes.Buffer
+				prevLogger := slog.Default()
+				slog.SetDefault(slog.New(slog.NewTextHandler(&slogBuf, &slog.HandlerOptions{Level: slog.LevelWarn})))
+				t.Cleanup(func() { slog.SetDefault(prevLogger) })
+
+				var events []LifecycleEvent
+				var chunks strings.Builder
+				a := &antigravityAgent{bin: bin}
+				res, err := a.Run(context.Background(), RunOpts{
+					Prompt:  "review prompt",
+					CWD:     dir,
+					Session: tc.session,
+					OnChunk: func(s string) { chunks.WriteString(s) },
+					OnLifecycle: func(e LifecycleEvent) {
+						events = append(events, e)
+					},
+				})
+				if err != nil {
+					t.Fatalf("Run() error = %v", err)
+				}
+				if res.Text != "done" {
+					t.Fatalf("Text = %q, want %q", res.Text, "done")
+				}
+				if strings.Contains(chunks.String(), "1.1.15") || strings.Contains(res.Text, "1.1.15") || strings.Contains(string(res.Output), "1.1.15") {
+					t.Fatalf("warning leaked into agent output/chunks: chunks=%q text=%q output=%q", chunks.String(), res.Text, string(res.Output))
+				}
+
+				argvData, err := os.ReadFile(filepath.Join(dir, "argv.txt"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				argv := strings.Split(strings.TrimSuffix(string(argvData), "\n"), "\n")
+				joined := strings.Join(argv, " ")
+				if !strings.Contains(joined, "--print review prompt") {
+					t.Errorf("argv %q missing --print review prompt", joined)
+				}
+				if strings.Contains(joined, "--input-format") || strings.Contains(joined, "--print=") {
+					t.Errorf("argv %q unexpectedly used stdin flags on old agy", joined)
+				}
+				if tc.session != nil && !strings.Contains(joined, "--conversation conv-123") {
+					t.Errorf("argv %q missing --conversation conv-123", joined)
+				}
+
+				stdin, err := os.ReadFile(filepath.Join(dir, "stdin.txt"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(stdin) != 0 {
+					t.Errorf("stdin = %q, want empty for argv fallback", string(stdin))
+				}
+
+				var fallbacks []LifecycleEvent
+				for _, ev := range events {
+					if ev.Phase == LifecyclePhaseFallback {
+						fallbacks = append(fallbacks, ev)
+					}
+				}
+				if len(fallbacks) != 1 {
+					t.Fatalf("fallback lifecycle events = %d, want 1", len(fallbacks))
+				}
+				msg := fallbacks[0].Message
+				for _, want := range []string{"< 1.1.15", "argument list too long", "upgrade agy"} {
+					if !strings.Contains(msg, want) {
+						t.Errorf("warning %q missing %q", msg, want)
+					}
+				}
+				if !strings.Contains(slogBuf.String(), "argument list too long") {
+					t.Errorf("slog warning missing expected text: %q", slogBuf.String())
+				}
+
+				// Second Run on the same binary path reuses the cached version probe.
+				if _, err := a.Run(context.Background(), RunOpts{Prompt: "second", CWD: dir}); err != nil {
+					t.Fatalf("second Run() error = %v", err)
+				}
+				vcalls, err := os.ReadFile(filepath.Join(dir, "version_calls.txt"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if lines := strings.Count(string(vcalls), "\n"); lines != 1 {
+					t.Errorf("--version called %d times, want 1 (cached per binary path)", lines)
+				}
+			})
+		}
+	})
+
+	t.Run("new version uses stdin delivery without warning", func(t *testing.T) {
+		dir := t.TempDir()
+		t.Setenv("AGY_TEST_DIR", dir)
+		bin := writeFakeAgyWithVersion(t, dir, "agy 1.1.15")
+
+		var events []LifecycleEvent
+		a := &antigravityAgent{bin: bin}
+		if _, err := a.Run(context.Background(), RunOpts{
+			Prompt: "review prompt",
+			CWD:    dir,
+			OnLifecycle: func(e LifecycleEvent) {
+				events = append(events, e)
+			},
+		}); err != nil {
+			t.Fatalf("Run() error = %v", err)
+		}
+
+		argvData, err := os.ReadFile(filepath.Join(dir, "argv.txt"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		joined := strings.Join(strings.Split(strings.TrimSuffix(string(argvData), "\n"), "\n"), " ")
+		for _, want := range []string{"--print=", "--input-format stream-json", "--output-format stream-json"} {
+			if !strings.Contains(joined, want) {
+				t.Errorf("argv %q missing %q", joined, want)
+			}
+		}
+		for _, ev := range events {
+			if ev.Phase == LifecyclePhaseFallback {
+				t.Errorf("unexpected fallback warning on agy 1.1.15: %+v", ev)
+			}
+		}
+	})
 }
