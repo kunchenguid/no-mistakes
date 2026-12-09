@@ -3145,3 +3145,44 @@ func TestInspectDoesNotOfferPinnedKeepLocalWhenMovedGateHeadConflictsWithGateAnc
 		t.Fatalf("keep-local recovered despite conflicting gate anchor: %#v", kept)
 	}
 }
+
+// A run that failed before any step recorded work holds no pipeline commit:
+// its recorded head is the submitted head. When the operator's branch already
+// carries that head, inspection offers recovery, so Recover must accept it
+// even though no review authority was ever recorded and the live gate branch
+// has since moved to an unrelated head.
+func TestRecoverPreStepFailureWithLocalDescendingFromSubmittedHead(t *testing.T) {
+	t.Parallel()
+
+	f := newRecoverFixture(t, types.RunRunning)
+	if err := f.db.UpdateRunHeadSHA(f.run.ID, f.submitted); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.UpdateRunErrorStatus(f.run.ID, "no runnable agent found for configured agent auto", types.RunFailed); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, filepath.Join(f.local, "later.txt"), "operator follow-up\n")
+	mustRun(t, f.local, "add", "later.txt")
+	mustRun(t, f.local, "commit", "-m", "operator follow-up")
+	local := mustRun(t, f.local, "rev-parse", "HEAD")
+
+	// The gate branch moved to a head unrelated to the recorded one.
+	other := mustRun(t, f.gate, "commit-tree", "-p", f.base, "-m", "unrelated gate head", f.base+"^{tree}")
+	mustRun(t, f.gate, "update-ref", "refs/heads/feature/recover", other)
+
+	run, err := f.db.GetRun(f.run.ID)
+	if err != nil || run.TerminalHeadVerifiedAt != nil || run.ReviewApprovedHeadSHA != nil {
+		t.Fatalf("fixture run = %#v, err %v", run, err)
+	}
+	if st := f.service.Refresh(f.ctx); st.NextAction == nil || st.NextAction.Code != "recover_custody" {
+		t.Fatalf("fixture status does not offer recovery: %#v", st)
+	}
+
+	state := f.service.Recover(f.ctx, false)
+	if !state.Recovered || state.State != StateCustodyReturned {
+		t.Fatalf("pre-step failure recovery = %#v", state)
+	}
+	if got := mustRun(t, f.local, "rev-parse", "HEAD"); got != local {
+		t.Fatalf("recovery moved local HEAD to %s, want %s", got, local)
+	}
+}
