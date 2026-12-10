@@ -15,6 +15,7 @@ import (
 	"github.com/kunchenguid/no-mistakes/internal/config"
 	"github.com/kunchenguid/no-mistakes/internal/custody"
 	"github.com/kunchenguid/no-mistakes/internal/db"
+	"github.com/kunchenguid/no-mistakes/internal/gate"
 	"github.com/kunchenguid/no-mistakes/internal/gatecontext"
 	"github.com/kunchenguid/no-mistakes/internal/git"
 	"github.com/kunchenguid/no-mistakes/internal/paths"
@@ -742,36 +743,31 @@ func (s *Service) Recover(ctx context.Context, keepLocal bool) State {
 		}
 	}
 	if run.TerminalHeadVerifiedAt == nil {
-		branch := state.Local.Branch
-		if strings.TrimSpace(s.GateDir) == "" {
-			return blockedPlan(state, StatePipelineOwned, "blocked_recover_unverified_head", "the terminal run has no verified head and no gate is available to prove preserved custody; no files or refs were changed")
-		}
-		gateHead, err := git.Run(ctx, s.GateDir, "rev-parse", "refs/heads/"+branch+"^{commit}")
-		if err != nil {
-			return blockedPlan(state, StatePipelineOwned, "blocked_recover_unverified_head", "the terminal run has no verified head and the preserved gate head could not be read; no files or refs were changed")
+		gateHead, proof, refusal := s.proveUnverifiedHead(ctx, state, run)
+		if proof == unverifiedHeadUnproven {
+			return refusal
 		}
 		verifiedHead := gateHead
-		switch {
-		case gateHead == run.HeadSHA:
+		switch proof {
+		case unverifiedHeadIsGateHead:
 			if err := s.DB.UpdateRunStatusWithVerifiedHead(run.ID, run.Status, gateHead); err != nil {
 				return blockedPlan(state, StatePipelineOwned, "blocked_recover_unverified_head", "the verified gate head could not be preserved; no files or refs were changed")
 			}
-		case isAncestor(ctx, s.GateDir, run.HeadSHA, gateHead):
+		case unverifiedHeadBelowGateHead:
 			if err := s.DB.UpdateRunStatusWithVerifiedHead(run.ID, run.Status, gateHead); err != nil {
 				return blockedPlan(state, StatePipelineOwned, "blocked_recover_unverified_head", "the verified gate head could not be recorded; the preserved recovery ref remains available and custody was not returned")
 			}
-		case recordedHeadExtendsLiveGateBranch(ctx, s.GateDir, state, run, gateHead):
+		case unverifiedHeadExtendsGateBranch:
 			if blocked, ok := s.verifyRecordedHeadExtendingGateBranch(ctx, state, run, gateHead); !ok {
 				return blocked
 			}
 			verifiedHead = run.HeadSHA
-		case s.runHoldsNoPipelineWork(run) && state.Local.Clean && objectExists(ctx, s.GateDir, run.HeadSHA) &&
-			(run.HeadSHA == state.Local.Head || isAncestor(ctx, s.workDir(), run.HeadSHA, state.Local.Head)):
+		case unverifiedHeadUnmovedSubmission:
 			if blocked, ok := s.verifyUnmovedSubmittedHead(ctx, state, run, gateHead); !ok {
 				return blocked
 			}
 			verifiedHead = run.HeadSHA
-		default:
+		case unverifiedHeadEqualTreeRewrite:
 			if blocked, ok := s.verifyEqualTreeRewriteOfRecordedHead(ctx, state, run, gateHead); !ok {
 				return blocked
 			}
@@ -968,11 +964,14 @@ func (s *Service) Recover(ctx context.Context, keepLocal bool) State {
 // deliberately outside this proof; the operator checks the exact head out
 // first, which is what the issue's reporter had already done.
 func recordedHeadExtendsLiveGateBranch(ctx context.Context, gateDir string, state State, run *db.Run, gateHead string) bool {
+	return state.Local.Clean && state.Local.Head == strings.TrimSpace(run.HeadSHA) && recordedHeadChainsFromGateBranch(ctx, gateDir, run, gateHead)
+}
+
+// recordedHeadChainsFromGateBranch is every premise of
+// recordedHeadExtendsLiveGateBranch except where the operator's branch sits.
+func recordedHeadChainsFromGateBranch(ctx context.Context, gateDir string, run *db.Run, gateHead string) bool {
 	recorded := strings.TrimSpace(run.HeadSHA)
 	if recorded == "" || gateHead == "" || gateHead == recorded {
-		return false
-	}
-	if !state.Local.Clean || state.Local.Head != recorded {
 		return false
 	}
 	if run.ReviewApprovedHeadSHA == nil || run.SubmittedHeadSHA == nil {
@@ -1027,13 +1026,6 @@ func (s *Service) verifyUnmovedSubmittedHead(ctx context.Context, state State, r
 // because its content has already been proven identical to the reviewed
 // result. It returns the refusal to report when any premise fails.
 func (s *Service) verifyEqualTreeRewriteOfRecordedHead(ctx context.Context, state State, run *db.Run, gateHead string) (State, bool) {
-	recordedTree, recordedTreeErr := git.Run(ctx, s.GateDir, "rev-parse", run.HeadSHA+"^{tree}")
-	gateTree, gateTreeErr := git.Run(ctx, s.GateDir, "rev-parse", gateHead+"^{tree}")
-	recordedPreservesLocal := isAncestor(ctx, s.GateDir, state.Local.Head, run.HeadSHA) || preservedContainsLocalWork(ctx, s.GateDir, state.Local.Head, run.HeadSHA)
-	if recordedTreeErr != nil || gateTreeErr != nil || recordedTree != gateTree || !state.Local.Clean ||
-		run.ReviewApprovedHeadSHA == nil || *run.ReviewApprovedHeadSHA != run.HeadSHA || !recordedPreservesLocal {
-		return blockedPlan(state, StatePipelineOwned, "blocked_recover_unverified_head", "the terminal run has no verified head and the gate head does not descend from the recorded reviewed head with identical final content; no files or refs were changed"), false
-	}
 	if blocked, ok := s.anchorUnverifiedTerminalHead(ctx, state, run, gateHead, gateHead, state.Local.Head); !ok {
 		return blocked, false
 	}
@@ -1042,6 +1034,80 @@ func (s *Service) verifyEqualTreeRewriteOfRecordedHead(ctx context.Context, stat
 		return blockedPlan(state, StatePipelineOwned, "blocked_recover_assumptions_changed", "the terminal run or its recorded review authority changed while the live gate head was being verified; the preserved recovery ref remains available and custody was not returned"), false
 	}
 	return State{}, true
+}
+
+// gateHeadIsEqualTreeRewriteOfRecordedHead is the premise of
+// verifyEqualTreeRewriteOfRecordedHead.
+func gateHeadIsEqualTreeRewriteOfRecordedHead(ctx context.Context, gateDir string, state State, run *db.Run, gateHead string) bool {
+	recordedTree, recordedTreeErr := git.Run(ctx, gateDir, "rev-parse", run.HeadSHA+"^{tree}")
+	gateTree, gateTreeErr := git.Run(ctx, gateDir, "rev-parse", gateHead+"^{tree}")
+	recordedPreservesLocal := isAncestor(ctx, gateDir, state.Local.Head, run.HeadSHA) || preservedContainsLocalWork(ctx, gateDir, state.Local.Head, run.HeadSHA)
+	return recordedTreeErr == nil && gateTreeErr == nil && recordedTree == gateTree && state.Local.Clean &&
+		run.ReviewApprovedHeadSHA != nil && *run.ReviewApprovedHeadSHA == run.HeadSHA && recordedPreservesLocal
+}
+
+// unverifiedHeadProof names the proof that can verify a terminal head that was
+// never verified.
+type unverifiedHeadProof int
+
+const (
+	unverifiedHeadUnproven unverifiedHeadProof = iota
+	unverifiedHeadIsGateHead
+	unverifiedHeadBelowGateHead
+	unverifiedHeadExtendsGateBranch
+	unverifiedHeadUnmovedSubmission
+	unverifiedHeadEqualTreeRewrite
+)
+
+// proveUnverifiedHead is the one owner of which proof Recover will use for a
+// terminal head that was never verified. Inspection reads the same answer, so
+// it never advertises a recovery that Recover then refuses (issue #1848). It
+// reads only; the chosen proof still anchors and stamps under its own guards.
+// An unproven head comes back with the refusal both of them report.
+func (s *Service) proveUnverifiedHead(ctx context.Context, state State, run *db.Run) (string, unverifiedHeadProof, State) {
+	if strings.TrimSpace(s.GateDir) == "" {
+		return "", unverifiedHeadUnproven, blockedPlan(state, StatePipelineOwned, "blocked_recover_unverified_head", "the terminal run has no verified head and no gate is available to prove preserved custody; no files or refs were changed")
+	}
+	gateHead, err := git.Run(ctx, s.GateDir, "rev-parse", "refs/heads/"+state.Local.Branch+"^{commit}")
+	if err != nil {
+		return "", unverifiedHeadUnproven, blockedPlan(state, StatePipelineOwned, "blocked_recover_unverified_head", "the terminal run has no verified head and the preserved gate head could not be read; no files or refs were changed")
+	}
+	switch {
+	case gateHead == run.HeadSHA:
+		return gateHead, unverifiedHeadIsGateHead, State{}
+	case isAncestor(ctx, s.GateDir, run.HeadSHA, gateHead):
+		return gateHead, unverifiedHeadBelowGateHead, State{}
+	case recordedHeadExtendsLiveGateBranch(ctx, s.GateDir, state, run, gateHead):
+		return gateHead, unverifiedHeadExtendsGateBranch, State{}
+	case s.runHoldsNoPipelineWork(run) && state.Local.Clean && objectExists(ctx, s.GateDir, run.HeadSHA) &&
+		(run.HeadSHA == state.Local.Head || isAncestor(ctx, s.workDir(), run.HeadSHA, state.Local.Head)):
+		return gateHead, unverifiedHeadUnmovedSubmission, State{}
+	case gateHeadIsEqualTreeRewriteOfRecordedHead(ctx, s.GateDir, state, run, gateHead):
+		return gateHead, unverifiedHeadEqualTreeRewrite, State{}
+	}
+	return gateHead, unverifiedHeadUnproven, s.unverifiedHeadRefusal(ctx, state, run, gateHead)
+}
+
+// unverifiedHeadRefusal explains why no proof verifies the recorded head yet.
+// When the only proof that could hold needs this clean branch exactly at the
+// recorded head, the operator's own fast-forward from the gate is the next
+// action; when getting there is not a fast-forward, recovery from this head is
+// unsupported and offers no way there, since the branch may hold local commits
+// a non-fast-forward move would drop. Nothing here moves a branch onto an unverified head:
+// `git fetch` refuses a head the gate cannot supply and `git merge --ff-only`
+// refuses anything but an exact fast-forward of a clean branch.
+func (s *Service) unverifiedHeadRefusal(ctx context.Context, state State, run *db.Run, gateHead string) State {
+	recorded := run.HeadSHA
+	if !state.Local.Clean || state.Local.Head == recorded || !recordedHeadChainsFromGateBranch(ctx, s.GateDir, run, gateHead) {
+		return blockedPlan(state, StatePipelineOwned, "blocked_recover_unverified_head", "the terminal run has no verified head and the gate head does not descend from the recorded reviewed head with identical final content; no files or refs were changed")
+	}
+	if !isAncestor(ctx, s.GateDir, state.Local.Head, recorded) {
+		return blockedPlan(state, StatePipelineOwned, "blocked_recover_unverified_head", fmt.Sprintf("the terminal run has no verified head, and moving this clean branch from local head %s to recorded head %s is not a fast-forward, so recovery from this head is unsupported (reviewed head %s, gate head %s); no files or refs were changed", state.Local.Head, recorded, *run.ReviewApprovedHeadSHA, gateHead))
+	}
+	command := fmt.Sprintf("git fetch %s %s && git merge --ff-only %s", gate.RemoteName, recorded, recorded)
+	blocked := blockedPlan(state, StatePipelineOwned, "blocked_recover_unverified_head", fmt.Sprintf("the terminal run has no verified head; recovery can verify recorded head %s only with this clean branch exactly at it; fast-forward the branch to it from the local gate with `%s`, then run `no-mistakes axi sync --recover`; no files or refs were changed", recorded, command))
+	blocked.NextAction = &NextAction{Code: "fast_forward_to_recorded_head", Command: command}
+	return blocked
 }
 
 // verifyRecordedHeadExtendingGateBranch records the proof from
@@ -2422,6 +2488,12 @@ func (s *Service) classifyPipelineOwned(ctx context.Context, state *State, run *
 			state.Error = "the run finished " + string(run.Status) + " but its preserved recovery evidence cannot be used safely; inspect and reconcile the recorded and live heads manually"
 			state.NextAction = &NextAction{Code: "inspect_and_reconcile_manually", Command: "no-mistakes axi status"}
 			return
+		}
+		if run.TerminalHeadVerifiedAt == nil {
+			if _, proof, refusal := s.proveUnverifiedHead(ctx, *state, run); proof == unverifiedHeadUnproven {
+				*state = refusal
+				return
+			}
 		}
 		state.Safety = "blocked_pipeline_owned_recoverable"
 		state.Recovery = source.evidence
