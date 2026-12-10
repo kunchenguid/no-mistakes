@@ -75,19 +75,30 @@ func ConfigureDetachedShellCommand(cmd *exec.Cmd) {
 // ConfigureCooperativeShellCommand so clean exits and ordinary errors get the
 // same process-tree cleanup as context cancellation.
 func RunShellCommand(cmd *exec.Cmd) error {
+	return runShellCommand(cmd, nil)
+}
+
+func runShellCommand(cmd *exec.Cmd, cancellationSent *bool) error {
 	pipes, err := prepareShellOutputPipes(cmd)
 	if err != nil {
 		return err
 	}
-	if len(pipes) > 0 {
-		return runShellCommandWithOutputPipes(cmd, pipes)
-	}
 	oomBase, oomOK := OOMKillBaseline()
+	wait := func() error {
+		err := cmd.Wait()
+		if cancellationSent != nil && *cancellationSent {
+			return err
+		}
+		return AttributeOOMKill(oomBase, oomOK, err)
+	}
+	if len(pipes) > 0 {
+		return runShellCommandWithOutputPipes(cmd, pipes, wait)
+	}
 	if err := StartShellCommand(cmd); err != nil {
 		return err
 	}
 	defer TerminateShellCommandGroup(cmd)
-	return AttributeOOMKill(oomBase, oomOK, cmd.Wait())
+	return wait()
 }
 
 // OutputShellCommand is the process-tree-cleaning counterpart to cmd.Output.
@@ -107,6 +118,23 @@ func OutputShellCommand(cmd *exec.Cmd) ([]byte, error) {
 // cmd.CombinedOutput. It requires cmd.Stdout and cmd.Stderr to be unset,
 // captures both streams, and delegates lifecycle cleanup to RunShellCommand.
 func CombinedOutputShellCommand(cmd *exec.Cmd) ([]byte, error) {
+	return combinedOutputShellCommand(cmd, nil)
+}
+
+func CombinedOutputShellCommandTrackingCancellation(cmd *exec.Cmd) ([]byte, bool, error) {
+	var cancellationSent bool
+	if cancel := cmd.Cancel; cancel != nil {
+		cmd.Cancel = func() error {
+			err := cancel()
+			cancellationSent = err == nil
+			return err
+		}
+	}
+	out, err := combinedOutputShellCommand(cmd, &cancellationSent)
+	return out, cancellationSent, err
+}
+
+func combinedOutputShellCommand(cmd *exec.Cmd, cancellationSent *bool) ([]byte, error) {
 	if cmd.Stdout != nil {
 		return nil, errors.New("exec: Stdout already set")
 	}
@@ -116,7 +144,7 @@ func CombinedOutputShellCommand(cmd *exec.Cmd) ([]byte, error) {
 	var output bytes.Buffer
 	cmd.Stdout = &output
 	cmd.Stderr = &output
-	err := RunShellCommand(cmd)
+	err := runShellCommand(cmd, cancellationSent)
 	return output.Bytes(), err
 }
 
@@ -159,8 +187,7 @@ func newShellOutputPipe(dst io.Writer) (shellOutputPipe, error) {
 	return shellOutputPipe{reader: reader, writer: writer, dst: dst}, nil
 }
 
-func runShellCommandWithOutputPipes(cmd *exec.Cmd, pipes []shellOutputPipe) error {
-	oomBase, oomOK := OOMKillBaseline()
+func runShellCommandWithOutputPipes(cmd *exec.Cmd, pipes []shellOutputPipe, wait func() error) error {
 	if err := StartShellCommand(cmd); err != nil {
 		closeShellOutputPipes(pipes)
 		return err
@@ -180,7 +207,7 @@ func runShellCommandWithOutputPipes(cmd *exec.Cmd, pipes []shellOutputPipe) erro
 
 	waitCh := make(chan error, 1)
 	go func() {
-		err := AttributeOOMKill(oomBase, oomOK, cmd.Wait())
+		err := wait()
 		TerminateShellCommandGroup(cmd)
 		waitCh <- err
 	}()

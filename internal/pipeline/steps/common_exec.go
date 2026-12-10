@@ -367,6 +367,21 @@ func runStepShellCommandWithInput(sctx *pipeline.StepContext, ctx context.Contex
 }
 
 func runShellCommandWithInput(ctx context.Context, dir string, env []string, cmdStr string, nice int, stdin io.Reader) (string, int, error) {
+	result, err := runShellCommandResult(ctx, dir, env, cmdStr, nice, stdin, false)
+	return result.Output, result.ExitCode, err
+}
+
+// shellCommandResult is a finished shell command's output and exit status.
+// Signal is populated only when attribution is enabled and the wait status
+// or a recognized shell exit identifies a signal. It stays empty when context
+// cancellation successfully signals the process group.
+type shellCommandResult struct {
+	Output   string
+	ExitCode int
+	Signal   string
+}
+
+func runShellCommandResult(ctx context.Context, dir string, env []string, cmdStr string, nice int, stdin io.Reader, attributeSignals bool) (shellCommandResult, error) {
 	var cmd *exec.Cmd
 	if runtime.GOOS == "windows" {
 		cmd = exec.CommandContext(ctx, "cmd.exe", "/c", cmdStr)
@@ -375,10 +390,10 @@ func runShellCommandWithInput(ctx context.Context, dir string, env []string, cmd
 	}
 	if nice != 0 {
 		if nice < 0 || nice > 19 || runtime.GOOS == "windows" {
-			return "", -1, fmt.Errorf("unsupported command niceness %d on %s", nice, runtime.GOOS)
+			return shellCommandResult{ExitCode: -1}, fmt.Errorf("unsupported command niceness %d on %s", nice, runtime.GOOS)
 		}
 		if cmd.Err != nil {
-			return "", -1, cmd.Err
+			return shellCommandResult{ExitCode: -1}, cmd.Err
 		}
 		// Run the already-resolved shell under nice with the same arguments.
 		cmd = exec.CommandContext(ctx, "nice", append([]string{"-n", strconv.Itoa(nice), cmd.Path}, cmd.Args[1:]...)...)
@@ -391,12 +406,23 @@ func runShellCommandWithInput(ctx context.Context, dir string, env []string, cmd
 	if stdin != nil {
 		cmd.Stdin = stdin
 	}
-	out, err := shellenv.CombinedOutputShellCommand(cmd)
+	var out []byte
+	var err error
+	var cancellationSent bool
+	if attributeSignals && shellSignalTrackingSupported {
+		out, cancellationSent, err = shellenv.CombinedOutputShellCommandTrackingCancellation(cmd)
+	} else {
+		out, err = shellenv.CombinedOutputShellCommand(cmd)
+	}
 	if err != nil {
 		if ee, ok := err.(*exec.ExitError); ok {
-			return string(out), ee.ExitCode(), nil
+			result := shellCommandResult{Output: string(out), ExitCode: ee.ExitCode()}
+			if attributeSignals && !cancellationSent {
+				result.Signal = terminatingSignal(ee)
+			}
+			return result, nil
 		}
-		return string(out), -1, fmt.Errorf("run command %q: %w", cmdStr, err)
+		return shellCommandResult{Output: string(out), ExitCode: -1}, fmt.Errorf("run command %q: %w", cmdStr, err)
 	}
-	return string(out), 0, nil
+	return shellCommandResult{Output: string(out)}, nil
 }

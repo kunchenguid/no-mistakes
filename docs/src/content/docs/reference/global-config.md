@@ -1522,9 +1522,8 @@ repository_overrides:
 
 Test runs the committed command first, then each added command in a separate shell, retaining a failure from either source even when another check succeeds.
 Test still performs its unconditional agent-driven end-user scenarios afterwards.
-Lint runs additional checks after the existing lint duty, including agent-driven lint when `commands.lint` is empty.
-An added check's failure parks the step rather than silently passing; existing explicit approval rules still apply.
-Its finding names that machine-local check and its exit code, and never attributes the failure to the committed command, including when the committed command is empty.
+An added Test check that returns a non-zero exit status produces a finding naming the check and its exit code. Existing fix and explicit approval rules apply.
+See the [Lint step](/no-mistakes/reference/pipeline-steps/#lint) for when additional lint checks run and how Lint handles their failures.
 `additional` is refused for preparation and formatting, because those commands are not independent check gates.
 Replacement command strings, `command`, `replace`, `skip`, per-command `env`, unknown command names, empty additional checks, and niceness outside `0` through `19` are configuration errors.
 

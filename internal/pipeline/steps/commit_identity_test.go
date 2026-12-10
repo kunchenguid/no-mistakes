@@ -112,7 +112,8 @@ func TestCommitIdentitySubprocessesPreserveRepositoryIdentity(t *testing.T) {
 				} else if entry == "configured test" {
 					out, code, err = runRepositoryCommand(sctx, "test", command)
 				} else {
-					out, code, err = executeRepositoryCommand(sctx, "identity", command)
+					result, runErr := executeRepositoryCommand(sctx, "identity", command, false)
+					out, code, err = result.Output, result.ExitCode, runErr
 				}
 				if err != nil || code != 0 {
 					t.Fatalf("%s: exit=%d err=%v: %s", entry, code, err, out)
