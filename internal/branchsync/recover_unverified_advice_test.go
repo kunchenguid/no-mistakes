@@ -123,11 +123,7 @@ func TestUnverifiedHeadAtARebasedEqualTreeCallerIsAnExplicitUnsupportedRecovery(
 	if advised.State != StatePipelineOwned || advised.Safety != "blocked_recover_unverified_head" || advised.NextAction != nil {
 		t.Fatalf("inspection = %s / %s / %#v, want a blocked result with no next action", advised.State, advised.Safety, advised.NextAction)
 	}
-	for _, want := range []string{f.preserved, "not a fast-forward", "unsupported"} {
-		if !strings.Contains(advised.Error, want) {
-			t.Fatalf("inspection guidance %q does not name %q", advised.Error, want)
-		}
-	}
+	assertUnsupportedRecoveryNamesTheHeads(t, f, advised, rebased)
 	refused := assertUnverifiedRecoveryRefusalNoMutation(t, f)
 	if refused.Safety != advised.Safety || refused.Error != advised.Error || refused.NextAction != nil {
 		t.Fatalf("recovery refusal %s / %q / %#v disagrees with inspection %s / %q", refused.Safety, refused.Error, refused.NextAction, advised.Safety, advised.Error)
@@ -144,5 +140,52 @@ func TestUnverifiedHeadAtARebasedEqualTreeCallerIsAnExplicitUnsupportedRecovery(
 	}
 	if clean, reason := worktreeClean(f.ctx, f.local); !clean {
 		t.Fatalf("refusal dirtied the worktree: %s", reason)
+	}
+}
+
+// TestUnverifiedHeadUnderExtraLocalCommitsIsAnExplicitUnsupportedRecovery
+// covers a clean branch holding the operator's own commits on top of the
+// submitted head. Only a non-fast-forward move could put it on the recorded
+// head, and that move would drop those commits, so the result must be the
+// same unsupported refusal with no next action and no hint to move the branch.
+func TestUnverifiedHeadUnderExtraLocalCommitsIsAnExplicitUnsupportedRecovery(t *testing.T) {
+	t.Parallel()
+
+	f, _ := newStrandedTestFixFixture(t, strandedTestFixOptions{operatorAtSubmittedHead: true})
+	mustRun(t, f.local, "remote", "add", "no-mistakes", f.gate)
+	mustRun(t, f.local, "commit", "--allow-empty", "-m", "operator work after submitting")
+	local := mustRun(t, f.local, "rev-parse", "HEAD")
+	if isAncestor(f.ctx, f.gate, local, f.preserved) {
+		t.Fatal("fixture local head is an ancestor of the recorded head")
+	}
+
+	advised := f.service.InspectCached(f.ctx)
+	if advised.State != StatePipelineOwned || advised.Safety != "blocked_recover_unverified_head" || advised.NextAction != nil {
+		t.Fatalf("inspection = %s / %s / %#v, want a blocked result with no next action", advised.State, advised.Safety, advised.NextAction)
+	}
+	assertUnsupportedRecoveryNamesTheHeads(t, f, advised, local)
+	refused := assertUnverifiedRecoveryRefusalNoMutation(t, f)
+	if refused.Safety != advised.Safety || refused.Error != advised.Error || refused.NextAction != nil {
+		t.Fatalf("recovery refusal %s / %q / %#v disagrees with inspection %s / %q", refused.Safety, refused.Error, refused.NextAction, advised.Safety, advised.Error)
+	}
+	if got := mustRun(t, f.local, "rev-parse", "HEAD"); got != local {
+		t.Fatalf("refusal moved HEAD to %s", got)
+	}
+}
+
+func assertUnsupportedRecoveryNamesTheHeads(t *testing.T, f *recoverFixture, advised State, local string) {
+	t.Helper()
+	if f.run.ReviewApprovedHeadSHA == nil {
+		t.Fatal("fixture run has no reviewed head")
+	}
+	for _, want := range []string{"unsupported", "not a fast-forward", "no files or refs were changed", f.preserved, *f.run.ReviewApprovedHeadSHA, f.submitted, local} {
+		if !strings.Contains(advised.Error, want) {
+			t.Fatalf("unsupported guidance %q does not name %q", advised.Error, want)
+		}
+	}
+	for _, unwanted := range []string{"--recover", "exactly at it"} {
+		if strings.Contains(advised.Error, unwanted) {
+			t.Fatalf("unsupported guidance %q still hints at %q", advised.Error, unwanted)
+		}
 	}
 }

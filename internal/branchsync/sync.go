@@ -1092,7 +1092,8 @@ func (s *Service) proveUnverifiedHead(ctx context.Context, state State, run *db.
 // When the only proof that could hold needs this clean branch exactly at the
 // recorded head, the operator's own fast-forward from the gate is the next
 // action; when getting there is not a fast-forward, recovery from this head is
-// unsupported and says so. Nothing here moves a branch onto an unverified head:
+// unsupported and offers no way there, since the branch may hold local commits
+// a non-fast-forward move would drop. Nothing here moves a branch onto an unverified head:
 // `git fetch` refuses a head the gate cannot supply and `git merge --ff-only`
 // refuses anything but an exact fast-forward of a clean branch.
 func (s *Service) unverifiedHeadRefusal(ctx context.Context, state State, run *db.Run, gateHead string) State {
@@ -1101,7 +1102,7 @@ func (s *Service) unverifiedHeadRefusal(ctx context.Context, state State, run *d
 		return blockedPlan(state, StatePipelineOwned, "blocked_recover_unverified_head", "the terminal run has no verified head and the gate head does not descend from the recorded reviewed head with identical final content; no files or refs were changed")
 	}
 	if !isAncestor(ctx, s.GateDir, state.Local.Head, recorded) {
-		return blockedPlan(state, StatePipelineOwned, "blocked_recover_unverified_head", fmt.Sprintf("the terminal run has no verified head; recovery can verify recorded head %s only with this clean branch exactly at it, and moving from %s to it is not a fast-forward, so recovery from this head is unsupported; no-mistakes never moves a branch onto an unverified head; the recorded head stays in the local gate, and `no-mistakes axi sync --recover` can return custody once you put this branch exactly at it; no files or refs were changed", recorded, state.Local.Head))
+		return blockedPlan(state, StatePipelineOwned, "blocked_recover_unverified_head", fmt.Sprintf("the terminal run has no verified head, and moving this clean branch from local head %s to recorded head %s is not a fast-forward, so recovery from this head is unsupported (reviewed head %s, gate head %s); no files or refs were changed", state.Local.Head, recorded, *run.ReviewApprovedHeadSHA, gateHead))
 	}
 	command := fmt.Sprintf("git fetch %s %s && git merge --ff-only %s", gate.RemoteName, recorded, recorded)
 	blocked := blockedPlan(state, StatePipelineOwned, "blocked_recover_unverified_head", fmt.Sprintf("the terminal run has no verified head; recovery can verify recorded head %s only with this clean branch exactly at it; fast-forward the branch to it from the local gate with `%s`, then run `no-mistakes axi sync --recover`; no files or refs were changed", recorded, command))
