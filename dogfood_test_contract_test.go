@@ -74,7 +74,7 @@ func TestRepoConfigDocs_CommandsTestIsTargetedContract(t *testing.T) {
 func TestCIWorkflow_RetainsFullRaceSuiteAsBroadRegressionOwner(t *testing.T) {
 	job := ciTestJob(t)
 	commands := workflowCommandsMatching(job.Steps, func(step wfStep) bool {
-		return exactRunnerOSCondition(step.If, "!=", "Windows")
+		return exactRunnerOSCondition(step.If, "==", "Linux")
 	})
 	for _, command := range commands {
 		if command.name != "go" || len(command.args) == 0 || command.args[0] != "test" {
@@ -85,5 +85,5 @@ func TestCIWorkflow_RetainsFullRaceSuiteAsBroadRegressionOwner(t *testing.T) {
 			return
 		}
 	}
-	t.Fatalf("CI workflow must run go test -race -timeout=15m ./... on a non-Windows step as the broad regression owner; normalized commands: %#v", commands)
+	t.Fatalf("CI workflow must run go test -race -timeout=15m ./... on the Linux step as the broad regression owner; normalized commands: %#v", commands)
 }

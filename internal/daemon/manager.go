@@ -758,6 +758,10 @@ func (m *RunManager) sweepRunWorktreeProcesses(repoID, runID, wtDir string) {
 	procreap.SweepRunWorktree(m.paths.WorktreesDir(), repoID, runID, wtDir, "run_cleanup")
 }
 
+func (m *RunManager) sweepRunEvidenceProcesses(repoID, runID, evidenceDir string) {
+	procreap.SweepRunWorktree(m.paths.WorktreesDir(), repoID, runID, evidenceDir, "run_cleanup")
+}
+
 // cleanupRunEvidence tidies up after one finished run, then bounds the whole
 // evidence directory, the run's own step-log directory (see reapRunLogs), and
 // any leftover run worktree that immediate removal did not clear (see
@@ -800,13 +804,32 @@ func (m *RunManager) cleanupRunEvidence(cfg *config.Config, runID string) {
 	if pinned := m.recordedRunEvidenceDir(cfg, runID); pinned != "" {
 		removePath = pinned
 	}
-	if err := os.Remove(removePath); err != nil && !os.IsNotExist(err) {
+	// A delivery retry that started after this run turned terminal shares its
+	// evidence directory, so the directory is swept and removed only under the
+	// pin lock and only while no pending or running run reads it - the same
+	// guard the retention pass applies.
+	m.evidencePinMu.Lock()
+	if m.db != nil {
+		activePins, err := activeRunEvidenceDirs(m.db)
+		switch {
+		case err != nil:
+			slog.Debug("run evidence kept", "run_id", runID, "reason", err)
+		case activePins[worktrees.Canonical(removePath)]:
+			slog.Debug("run evidence kept", "run_id", runID, "reason", "an active run reads this evidence")
+		default:
+			if run, err := m.db.GetRun(runID); err == nil && run != nil {
+				m.sweepRunEvidenceProcesses(run.RepoID, runID, removePath)
+			}
+			if err := os.Remove(removePath); err != nil && !os.IsNotExist(err) {
+				slog.Debug("run evidence kept", "run_id", runID, "reason", err)
+			}
+		}
+	} else if err := os.Remove(removePath); err != nil && !os.IsNotExist(err) {
 		slog.Debug("run evidence kept", "run_id", runID, "reason", err)
 	}
 	now := time.Now()
 	roots := append(evidenceRootsFor(m.paths, nil, m.db), filepath.Dir(removePath))
-	m.evidencePinMu.Lock()
-	reapLegacyEvidence(m.db, roots[0], policy, now, roots[1:]...)
+	reapLegacyEvidence(m.db, m.paths, roots[0], policy, now, roots[1:]...)
 	m.evidencePinMu.Unlock()
 	reapWorktrees(m.db, m.paths, wtPolicy, now)
 	reapRunLogs(m.db, m.paths.LogsDir(), policy, now)

@@ -749,6 +749,7 @@ A PR or CI step that was skipped, for example because the forge CLI was not auth
 The new run carries every step through Push, so Review, Test, and the other validation steps never run again, and Push never runs: the continuation never pushes.
 Instead, the remote branch is read fresh from the push target the run used, and it must still be exactly the run's `last_pushed_sha`. The new run records that verified head as its own push binding, and the PR and CI steps then run as usual.
 A failed PR step runs again, which finds and updates the branch's existing PR rather than opening a second one; a failed CI step runs again against the inherited PR.
+The continuation never repairs CI: it starts no [`auto_fix.ci`](/no-mistakes/reference/repo-config/#auto_fix) round, and an explicit fix at its CI gate fails the step, also after a daemon restart recovers the run. Start a new run to fix failing checks.
 The new run reads the failed run's evidence directory, so the PR body keeps the carried Test artifacts.
 The new run inherits the failed run's intent byte for byte with its provenance, PR base branch, intent omission, closing references, open PR URL, Pi profile, and [reviewer pin](/no-mistakes/reference/global-config/#per-run-reviewer-profiles); retry takes none of the flags that would change them.
 
