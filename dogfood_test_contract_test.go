@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -66,4 +67,23 @@ func TestRepoConfigDocs_CommandsTestIsTargetedContract(t *testing.T) {
 			t.Errorf("repo-config.md commands.test contract missing %q", want)
 		}
 	}
+}
+
+// Remote CI must keep the complete race-enabled Go suite as the broad
+// regression owner after local Test stops duplicating it.
+func TestCIWorkflow_RetainsFullRaceSuiteAsBroadRegressionOwner(t *testing.T) {
+	job := ciTestJob(t)
+	commands := workflowCommandsMatching(job.Steps, func(step wfStep) bool {
+		return exactRunnerOSCondition(step.If, "==", "Linux")
+	})
+	for _, command := range commands {
+		if command.name != "go" || len(command.args) == 0 || command.args[0] != "test" {
+			continue
+		}
+		if slices.Contains(command.args, "-race") && slices.Contains(command.args, "-timeout=15m") &&
+			command.args[len(command.args)-1] == "./..." {
+			return
+		}
+	}
+	t.Fatalf("CI workflow must run go test -race -timeout=15m ./... on the Linux step as the broad regression owner; normalized commands: %#v", commands)
 }

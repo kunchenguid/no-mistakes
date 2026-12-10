@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/kunchenguid/no-mistakes/internal/agent"
@@ -37,6 +38,9 @@ type PRStep struct {
 	titleReplaced bool
 
 	headProofUnavailable string
+	// titleCheckTimeout overrides prTitleCheckTimeout so tests can prove a
+	// hung pr.title_check is a rejection without waiting minutes.
+	titleCheckTimeout time.Duration
 	// gitlabUploader uploads image evidence to a GitLab project. Nil uses the
 	// GitLab host. Tests inject a stub so they never talk to live GitLab.
 	gitlabUploader gitlabEvidenceUploader
@@ -308,6 +312,10 @@ func (s *PRStep) Execute(sctx *pipeline.StepContext) (*pipeline.StepOutcome, err
 					return nil, err
 				}
 			}
+			title, err = s.enforcePRTitleCheck(sctx, title, freshTitle, branch, baseBranch, baseSHA)
+			if err != nil {
+				return nil, err
+			}
 			appendix, err := s.buildPRAppendix(sctx, provider)
 			if err != nil {
 				return nil, err
@@ -335,6 +343,10 @@ func (s *PRStep) Execute(sctx *pipeline.StepContext) (*pipeline.StepOutcome, err
 				if err != nil {
 					return nil, err
 				}
+			}
+			content.Title, err = s.enforcePRTitleCheck(sctx, content.Title, freshTitle || keepAppliedTitle, branch, baseBranch, baseSHA)
+			if err != nil {
+				return nil, err
 			}
 			if err := verifyClosingIssuesInBody(content.Body, sctx); err != nil {
 				return nil, err
@@ -393,6 +405,10 @@ func (s *PRStep) Execute(sctx *pipeline.StepContext) (*pipeline.StepOutcome, err
 			content, err = applySuppliedPRTitle(sctx, content)
 		}
 	}
+	if err != nil {
+		return nil, err
+	}
+	content.Title, err = s.enforcePRTitleCheck(sctx, content.Title, suppliedPRTitle(sctx) != "", branch, baseBranch, baseSHA)
 	if err != nil {
 		return nil, err
 	}
@@ -650,7 +666,7 @@ func (s *PRStep) buildPRContent(sctx *pipeline.StepContext, branch, baseBranch, 
 		}
 		narrative := neutralizeAttestationMarkers(provider, content.Body)
 		appendix = appendIssuesSection(appendix, issuesSection(sctx, narrative))
-		return composeOwnedPRContent(prOwnedBody{before: narrative}, content.Title, appendix, bodyLimit, sctx.WorkDir, nmWorktreesRoot())
+		return composeOwnedPRContent(prOwnedBody{before: narrative}, provider, content.Title, appendix, bodyLimit, sctx.WorkDir, nmWorktreesRoot())
 	}
 	content, err := s.draftPRContent(sctx, branch, baseBranch, baseSHA, provider, bodyLimit)
 	if err != nil {
@@ -661,7 +677,7 @@ func (s *PRStep) buildPRContent(sctx *pipeline.StepContext, branch, baseBranch, 
 	if keepsPRUpdateText(sctx) {
 		return content, nil
 	}
-	redacted := redactPRContent(content, sctx.WorkDir, nmWorktreesRoot())
+	redacted := redactPRContent(content, provider, sctx.WorkDir, nmWorktreesRoot())
 	if err := validateOwnedPRBudget(redacted.Body, bodyLimit); err != nil {
 		return prContent{}, err
 	}
@@ -670,13 +686,14 @@ func (s *PRStep) buildPRContent(sctx *pipeline.StepContext, branch, baseBranch, 
 
 // redactPRContent removes the run worktree paths, the operator's home
 // directory, and the control characters gh rewrites on read, from the content
-// about to be published.
-// Ordinary drafts call it after length caps; neither step grows the text. Owned
+// about to be published, and writes body line endings the way provider reads
+// them back (normalizePRNewlines).
+// Ordinary drafts call it after length caps; no step grows the text. Owned
 // composition calls it before its integrity guard and non-truncating size check
 // so publication cannot invalidate that guard.
-func redactPRContent(content prContent, runWorktree, worktreesRoot string) prContent {
+func redactPRContent(content prContent, provider scm.Provider, runWorktree, worktreesRoot string) prContent {
 	content.Title = safepath.RedactText(safepath.RedactWorktrees(neutralizePRControls(content.Title), runWorktree, worktreesRoot))
-	content.Body = safepath.RedactText(safepath.RedactWorktrees(neutralizePRControls(content.Body), runWorktree, worktreesRoot))
+	content.Body = safepath.RedactText(safepath.RedactWorktrees(normalizePRNewlines(provider, neutralizePRControls(content.Body)), runWorktree, worktreesRoot))
 	return content
 }
 

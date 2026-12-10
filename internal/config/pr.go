@@ -206,3 +206,32 @@ func (p PR) RenderTitle(branch, title string) (string, error) {
 	}
 	return result, nil
 }
+
+// DefaultPRTitleCheckAttempts is how many redrafts a drafted PR title gets
+// when pr.title_check rejects it and pr.title_check_attempts is unset.
+const DefaultPRTitleCheckAttempts = 2
+
+// MaxPRTitleCheckAttempts bounds pr.title_check_attempts: each attempt is
+// another agent turn and another run of the check command.
+const MaxPRTitleCheckAttempts = 5
+
+const maxPRTitleCheckBytes = 4096
+
+func validatePRTitleCheck(command string, attempts *int) error {
+	if len(command) > maxPRTitleCheckBytes {
+		return fmt.Errorf("pr.title_check must not exceed %d bytes", maxPRTitleCheckBytes)
+	}
+	if command != "" && strings.TrimSpace(command) == "" {
+		return fmt.Errorf("pr.title_check must not be whitespace-only")
+	}
+	if attempts == nil {
+		return nil
+	}
+	if *attempts < 0 || *attempts > MaxPRTitleCheckAttempts {
+		return fmt.Errorf("pr.title_check_attempts must be between 0 and %d", MaxPRTitleCheckAttempts)
+	}
+	if command == "" {
+		return fmt.Errorf("pr.title_check_attempts requires pr.title_check")
+	}
+	return nil
+}

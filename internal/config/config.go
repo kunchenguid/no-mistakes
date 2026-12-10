@@ -559,6 +559,10 @@ type ReviewRaw struct {
 	// MaxFixRounds bounds all Review fix rounds, automatic and explicit.
 	// Zero preserves the unbounded default. Trusted repository config only.
 	MaxFixRounds reviewFixRoundLimit `yaml:"max_fix_rounds"`
+	// Prepare runs commands.prepare before the first Review fix turn so the
+	// fixer can verify its edits against installed dependencies. Trusted
+	// repository config only, like test.prepare.
+	Prepare bool `yaml:"prepare"`
 	// Conversation turns the review conversation on: the reviewer may emit the
 	// larger questions it cannot settle itself, keep reviewing while they are
 	// open, and be resumed with the answers. Off (the default), the review step
@@ -616,6 +620,13 @@ type PRRaw struct {
 	// TitleFormat controls PR title rendering when set. It is a non-executing
 	// repository convention and is therefore read from the pushed branch.
 	TitleFormat *string `yaml:"title_format"`
+	// TitleCheck is a shell command the PR step runs with the final title on
+	// stdin before publishing it, and TitleCheckAttempts bounds the redrafts a
+	// failing drafted title gets. Both are trusted-only even when
+	// allow_repo_commands is enabled: the command executes, and the branch it
+	// checks must not be able to change or disable it.
+	TitleCheck         string `yaml:"title_check"`
+	TitleCheckAttempts *int   `yaml:"title_check_attempts"`
 }
 
 // PathInstruction is one glob-scoped block of review guidance. Path follows the
@@ -830,6 +841,9 @@ type CIRaw struct {
 	// ReleaseAfterChecksPass is a pointer for the same reason as
 	// RevalidateRepairs: a repository must be able to opt back out.
 	ReleaseAfterChecksPass *bool `yaml:"release_after_checks_pass"`
+	// RemoteOnlyVerification is a pointer so a trusted repository can
+	// override the operator's default in either direction.
+	RemoteOnlyVerification *bool `yaml:"remote_only_verification"`
 	// Instructions is repository-only guidance for the CI fixer; see
 	// CI.Instructions.
 	Instructions string `yaml:"instructions"`
@@ -929,6 +943,9 @@ type CI struct {
 	// (see VISION.md's cost and consent rules). A trusted repository config may
 	// set it for its own workflow.
 	ReleaseAfterChecksPass bool
+	// RemoteOnlyVerification directs the CI fixer to leave verification to
+	// CI and skip local tests and checks.
+	RemoteOnlyVerification bool
 	// Instructions is the trusted repository's guidance for the CI fixer,
 	// added to every CI repair prompt. It is trusted-only with the rest of the
 	// ci block, so a pushed branch cannot steer the agent repairing it.
@@ -938,6 +955,7 @@ type CI struct {
 // RebaseRaw is the YAML representation of rebase-step settings.
 type RebaseRaw struct {
 	Strategy string `yaml:"strategy"`
+	Signoff  *bool  `yaml:"signoff"`
 }
 
 // Rebase holds the resolved rebase-step settings.
@@ -965,6 +983,9 @@ type Rebase struct {
 	// The cost is a merge commit per integration. On a squash-merged default
 	// branch they never reach it; on a merge-committed one they do.
 	Strategy string
+	// Signoff adds the submitting committer's DCO trailer to integration merge
+	// commits. It is opt-in because it certifies the operator's sign-off.
+	Signoff bool
 }
 
 // AutoFix holds resolved per-step auto-fix attempt limits.
@@ -1157,6 +1178,12 @@ type PR struct {
 	// from a matching repository_overrides entry.
 	UpdateText  string
 	TitleFormat string
+	// TitleCheck is the trusted command that must accept the final PR title
+	// before publication. Empty leaves the check off.
+	TitleCheck string
+	// TitleCheckAttempts is how many times a drafted title that fails
+	// TitleCheck is redrafted before the PR step fails.
+	TitleCheckAttempts int
 }
 
 // Document is the resolved document-step config. Instructions come from the
@@ -1178,6 +1205,9 @@ type Document struct {
 type Review struct {
 	// MaxFixRounds is the opt-in total Review fix-round budget (0 = unlimited).
 	MaxFixRounds int
+	// Prepare is true when commands.prepare runs before the first Review fix
+	// turn.
+	Prepare bool
 	// Conversation is true when the reviewer may ask the operator questions
 	// mid-pass. It gates the whole protocol: the prompt section, the
 	// conversation files, the question findings that park the gate, the
@@ -1890,6 +1920,8 @@ ci:
   # repository that sets ci.revalidate_repairs on its own default branch
   # overrides this value.
   revalidate_repairs: false
+  # Leave CI repair verification to the pipeline's CI rerun.
+  remote_only_verification: false
   # When the CI step reads a registered review bot's (Greptile's) unresolved
   # review comments. "on_failure" (default) reads them only when the bot's
   # check failed. "always" also reads them when the bot's check completed green
@@ -3400,6 +3432,9 @@ func validatePRRaw(pr PRRaw) error {
 	if err := validatePRIntent(pr.Intent); err != nil {
 		return err
 	}
+	if err := validatePRTitleCheck(pr.TitleCheck, pr.TitleCheckAttempts); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -3640,13 +3675,10 @@ func EffectiveRepoConfig(pushed, trusted *RepoConfig, allowRepoCommands bool) *R
 		// Review, so a pushed branch must not be able to opt its own rebases
 		// out of the maintainer's review.
 		effective.CI = trusted.CI
-		// rebase.strategy is gate-control in the same sense no_ci is. It decides
-		// whether integrating a moved base leaves an auditable merge commit
-		// behind - two parents a resolution can be checked against afterwards -
-		// or rewrites the branch and leaves nothing. A pushed branch must not be
-		// able to opt its own integration out of the shape the maintainer chose,
-		// in either direction, so it is trusted-only regardless of
-		// allow_repo_commands.
+		// rebase.strategy and rebase.signoff are gate-control settings. They
+		// decide the integration shape and whether the operator signs the
+		// resulting merge commit. A pushed branch must not control either
+		// setting, in either direction, regardless of allow_repo_commands.
 		effective.Rebase = trusted.Rebase
 		effective.Push = copyPush(trusted.Push)
 		// test.evidence.branch names the git ref evidence commits are pushed
@@ -3694,6 +3726,12 @@ func EffectiveRepoConfig(pushed, trusted *RepoConfig, allowRepoCommands bool) *R
 		effective.PR.PublishIntent = trusted.PR.PublishIntent
 		effective.PR.Appendix = trusted.PR.Appendix
 		effective.PR.Intent = trusted.PR.Intent
+		// pr.title_check executes, and pr.title_check_attempts spends agent
+		// turns on redrafts; the branch whose title is checked must not be
+		// able to change, disable, or widen either, so both stay trusted-only
+		// regardless of the commands opt-in.
+		effective.PR.TitleCheck = trusted.PR.TitleCheck
+		effective.PR.TitleCheckAttempts = trusted.PR.TitleCheckAttempts
 		effective.Intent.Check = trusted.Intent.Check
 	} else {
 		effective.Document = DocumentRaw{}
@@ -3720,6 +3758,8 @@ func EffectiveRepoConfig(pushed, trusted *RepoConfig, allowRepoCommands bool) *R
 		effective.PR.PublishIntent = nil
 		effective.PR.Appendix = ""
 		effective.PR.Intent = PRIntentRaw{}
+		effective.PR.TitleCheck = ""
+		effective.PR.TitleCheckAttempts = nil
 		effective.Intent.Check = IntentCheckRaw{}
 	}
 	if allowRepoCommands {
@@ -4136,19 +4176,20 @@ func rebaseDefaults() Rebase {
 	return Rebase{Strategy: DefaultRebaseStrategy}
 }
 
-// applyRebaseOverrides applies a raw strategy onto resolved defaults.
-// The value was already validated at parse time, so an unrecognized one cannot
-// reach here; an empty string is treated as "not set" so a repository can
-// comment the key out without inventing a third meaning.
+// applyRebaseOverrides applies raw rebase settings onto resolved defaults.
+// Strategy is validated at parse time; a nil Signoff leaves the inherited
+// value unchanged, while an explicit boolean overrides it.
 func applyRebaseOverrides(dst *Rebase, src *RebaseRaw) {
 	if v := strings.TrimSpace(src.Strategy); v != "" {
 		dst.Strategy = v
 	}
+	if src.Signoff != nil {
+		dst.Signoff = *src.Signoff
+	}
 }
 
 // validateRebaseRaw fails the config closed on an unrecognized rebase.strategy.
-// Silently falling back to the default would let a typo ("merges") quietly keep
-// rewriting history a maintainer asked to stop rewriting.
+// The YAML decoder also enforces that rebase.signoff is a boolean when set.
 func validateRebaseRaw(r RebaseRaw) error {
 	switch strings.TrimSpace(r.Strategy) {
 	case "", RebaseStrategyRebase, RebaseStrategyMerge:
@@ -4193,6 +4234,9 @@ func applyCIOverrides(dst *CI, src *CIRaw) {
 	}
 	if src.ReleaseAfterChecksPass != nil {
 		dst.ReleaseAfterChecksPass = *src.ReleaseAfterChecksPass
+	}
+	if src.RemoteOnlyVerification != nil {
+		dst.RemoteOnlyVerification = *src.RemoteOnlyVerification
 	}
 }
 
@@ -4303,8 +4347,8 @@ func merge(global *GlobalConfig, repo *RepoConfig, override *RepositoryOverride)
 	ci.Instructions = strings.TrimSpace(repo.CI.Instructions)
 
 	// The repo value is trusted-only (EffectiveRepoConfig sourced it from the
-	// default branch), so a maintainer's chosen integration shape survives a
-	// pushed branch and still overrides the operator's machine-wide default.
+	// default branch), so a maintainer's chosen integration shape and sign-off
+	// policy survive a pushed branch and override the operator's defaults.
 	rebase := rebaseDefaults()
 	applyRebaseOverrides(&rebase, &global.Rebase)
 	applyRebaseOverrides(&rebase, &repo.Rebase)
@@ -4404,6 +4448,11 @@ func merge(global *GlobalConfig, repo *RepoConfig, override *RepositoryOverride)
 	if repo.PR.TitleFormat != nil {
 		pr.TitleFormat = *repo.PR.TitleFormat
 	}
+	pr.TitleCheck = strings.TrimSpace(repo.PR.TitleCheck)
+	pr.TitleCheckAttempts = DefaultPRTitleCheckAttempts
+	if repo.PR.TitleCheckAttempts != nil {
+		pr.TitleCheckAttempts = *repo.PR.TitleCheckAttempts
+	}
 
 	cfg := &Config{
 		Agent:                     global.Agent,
@@ -4454,6 +4503,7 @@ func merge(global *GlobalConfig, repo *RepoConfig, override *RepositoryOverride)
 		// replace or remove the repository's.
 		Review: Review{
 			MaxFixRounds:           int(repo.Review.MaxFixRounds),
+			Prepare:                repo.Review.Prepare,
 			Conversation:           repo.Review.Conversation,
 			PathInstructions:       resolvePathInstructions(repo.Review.PathInstructions),
 			GlobalPathInstructions: resolvePathInstructions(global.Review.PathInstructions),

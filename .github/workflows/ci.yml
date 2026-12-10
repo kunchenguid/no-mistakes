@@ -151,7 +151,7 @@ jobs:
 
       - name: Test on Linux
         if: runner.os == 'Linux'
-        run: go test -race ./...
+        run: go test -race -timeout=15m ./...
 
       - name: Test on macOS
         if: runner.os == 'macOS'
