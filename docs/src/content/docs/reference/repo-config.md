@@ -511,11 +511,10 @@ Explicit lint command. Run via the platform shell - `sh -c` on POSIX, `cmd.exe /
 | | |
 | --- | --- |
 | Type | `string` |
-| Default | Empty (agent auto-detects) |
+| Default | Empty (agent-driven lint) |
 
 When set, the lint step runs this exact command and checks the exit code.
-When empty, the agent-driven lint duty is folded into the document step's combined housekeeping pass: one agent invocation covers both documentation and lint, and the lint step consumes that result, reporting lint-category findings with the same gate semantics (blocking findings park for a decision).
-Neither responsibility is skipped: when the document step has nothing to run against (or its structured output cannot be trusted), the lint step runs its own agent pass as before.
+When empty, see the [Lint step reference](/no-mistakes/reference/pipeline-steps/#lint) for what the agent checks and when it can make fixes.
 
 ### commands.format
 
@@ -526,7 +525,7 @@ Formatter command run before the push step commits agent fixes.
 | Type | `string` |
 | Default | Empty (no separate push-step formatter) |
 
-This does not prevent empty `commands.lint` from detecting and running formatters during the combined housekeeping pass, or during the lint step when that pass cannot provide a result.
+This setting is independent of [agent-driven lint](/no-mistakes/reference/pipeline-steps/#lint).
 
 ### document.instructions
 
@@ -855,7 +854,7 @@ Override auto-fix attempt limits for specific steps. Core-step fields not set he
 
 Set to `0` to disable the follow-up auto-fix loop for a step (findings require manual approval).
 The document step attempts documentation fixes during its initial pass, so unresolved documentation findings pause for approval instead of using an automatic follow-up loop.
-For empty `commands.lint`, the document step's combined housekeeping pass also attempts safe lint fixes, and the lint step consumes its result; unresolved blocking lint findings pause for approval instead of starting another automatic fix loop.
+For empty `commands.lint`, see the [agent-driven Lint approval rules](/no-mistakes/reference/pipeline-steps/#lint).
 
 `auto_fix.ci` covers the CI step's CI failure and merge-conflict auto-fix attempts.
 The CI step reports each settled failure as an `auto-fix` finding and the shared auto-fix loop drives its fix rounds, exactly as for review; `ask-user` findings (a supported review bot's red check, a provider-attributed check no rerun will replace) never consume an attempt.

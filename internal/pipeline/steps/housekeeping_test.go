@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"path/filepath"
+	"runtime"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -60,8 +63,14 @@ func TestDocumentStep_CombinedPassCoversBothDutiesAndSplitsFindings(t *testing.T
 	if !strings.Contains(prompt, "Combined lint duty") {
 		t.Fatalf("combined prompt missing the lint duty:\n%s", prompt)
 	}
-	if !strings.Contains(prompt, "Discover the configured linters and formatters") {
-		t.Fatal("combined prompt lost the lint discovery responsibility")
+	if !strings.Contains(prompt, "Fix lint, format, and static-analysis issues only in files the change itself modified") {
+		t.Fatal("combined prompt lost the changed-files bound on the lint duty")
+	}
+	if !strings.Contains(prompt, "When the repository configures none, do not pick a tool from PATH or apply a style of your own: make no lint edits.\n") {
+		t.Fatal("combined prompt must prohibit unconfigured lint edits without prescribing a summary")
+	}
+	if !strings.Contains(prompt, "Never change file modes or permissions") {
+		t.Fatal("combined prompt lost the file-mode prohibition")
 	}
 	if !strings.Contains(prompt, "exactly one authoritative owner document") {
 		t.Fatal("combined prompt lost the documentation placement policy")
@@ -113,8 +122,9 @@ func TestDocumentStep_ConfiguredLintCommandKeepsDocOnlyPrompt(t *testing.T) {
 	if _, err := step.Execute(sctx); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(ag.calls[0].Prompt, "Combined lint duty") {
-		t.Fatal("configured lint command must keep the document prompt doc-only")
+	prompt := ag.calls[0].Prompt
+	if strings.Contains(prompt, "Combined lint duty") || strings.Contains(prompt, "Changed files") {
+		t.Fatal("configured lint command must keep the lint duty and inventory out of the document prompt")
 	}
 	if _, ok := sctx.Shared.TakeHousekeepingLint(); ok {
 		t.Fatal("nothing must be stashed when the lint command path is configured")
@@ -398,5 +408,104 @@ func TestPipeline_ConfiguredLintCommandStaysFirstClassGate(t *testing.T) {
 	}
 	if outcome.ExitCode != 3 {
 		t.Fatalf("exit code = %d, want 3", outcome.ExitCode)
+	}
+}
+
+func setupLintInventoryRepo(t *testing.T) (dir, baseSHA, headSHA string, wantPaths []string) {
+	t.Helper()
+	dir, baseSHA, _ = setupGitRepo(t)
+	added := []string{" script.py"}
+	if runtime.GOOS != "windows" {
+		added = append(added, "notes\n- base.txt")
+	}
+	for _, name := range added {
+		writeFile(t, dir, name, "lint inventory fixture\n")
+	}
+	gitCmd(t, dir, "add", "--", ".")
+	gitCmd(t, dir, "update-index", "--add", "--cacheinfo", "160000,"+baseSHA+",module")
+	gitCmd(t, dir, "commit", "-m", "add lint inventory fixtures")
+	gitCmd(t, dir, "config", "--local", "diff.ignoreSubmodules", "all")
+	headSHA = gitCmd(t, dir, "rev-parse", "HEAD")
+	return dir, baseSHA, headSHA, append(added, "feature.txt", "module")
+}
+
+func assertLintInventory(t *testing.T, prompt string, want []string) {
+	t.Helper()
+	_, rest, ok := strings.Cut(prompt, "\n\nChanged files (the only files the lint duty may touch):\n")
+	if !ok {
+		t.Fatalf("prompt missing the changed-files bound:\n%s", prompt)
+	}
+	inventory, _, ok := strings.Cut(rest, "\n\n")
+	if !ok {
+		t.Fatal("lint inventory is not separated from the rest of the prompt")
+	}
+	var got []string
+	for _, line := range strings.Split(inventory, "\n") {
+		entry, ok := strings.CutPrefix(line, "- ")
+		if !ok {
+			t.Fatalf("expected one path per bullet, got %q", line)
+		}
+		path, err := strconv.Unquote(entry)
+		if err != nil {
+			t.Fatalf("lint inventory entry %q is not a quoted path: %v", entry, err)
+		}
+		got = append(got, path)
+	}
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("lint inventory = %q, want exactly %q", got, want)
+	}
+}
+
+func TestDocumentStep_CombinedLintDutyNamesTheChangedFiles(t *testing.T) {
+	t.Parallel()
+	dir, baseSHA, headSHA, wantPaths := setupLintInventoryRepo(t)
+
+	ag := &mockAgent{
+		name: "test",
+		runFn: func(ctx context.Context, opts agent.RunOpts) (*agent.Result, error) {
+			return &agent.Result{Output: json.RawMessage(`{"findings":[],"summary":"noop"}`)}, nil
+		},
+	}
+	sctx := newHousekeepingContext(t, ag, dir, baseSHA, headSHA, config.Commands{})
+
+	if _, err := (&DocumentStep{}).Execute(sctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(ag.calls) != 1 {
+		t.Fatalf("combined pass must be one agent invocation, got %d", len(ag.calls))
+	}
+	assertLintInventory(t, ag.calls[0].Prompt, wantPaths)
+}
+
+// TestLintStep_FallbackPromptNamesTheChangedFiles proves the standalone agent
+// lint pass - the one that runs when no commands.lint is configured and no
+// housekeeping result is reusable - carries the same changed-files bound as the
+// combined pass, so the two prompts cannot drift apart.
+func TestLintStep_FallbackPromptNamesTheChangedFiles(t *testing.T) {
+	t.Parallel()
+	dir, baseSHA, headSHA, wantPaths := setupLintInventoryRepo(t)
+
+	ag := &mockAgent{
+		name: "test",
+		runFn: func(ctx context.Context, opts agent.RunOpts) (*agent.Result, error) {
+			return &agent.Result{Output: json.RawMessage(`{"findings":[],"summary":"noop"}`)}, nil
+		},
+	}
+	sctx := newHousekeepingContext(t, ag, dir, baseSHA, headSHA, config.Commands{})
+	// Fixing skips the stashed housekeeping result so the full agent pass runs.
+	sctx.Fixing = true
+
+	if _, err := (&LintStep{}).Execute(sctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(ag.calls) != 1 {
+		t.Fatalf("fallback lint pass must be one agent invocation, got %d", len(ag.calls))
+	}
+	prompt := ag.calls[0].Prompt
+	assertLintInventory(t, prompt, wantPaths)
+	if strings.Contains(prompt, "when possible") {
+		t.Fatal("lint prompt still carries the advisory 'when possible' wording")
 	}
 }
