@@ -17,6 +17,9 @@ type strandedTestFixOptions struct {
 	// rebased replays the submitted commit onto the base before the fix commits,
 	// so the recorded head no longer descends from the submitted head.
 	rebased bool
+	// operatorAtSubmittedHead leaves the operator's clean checkout at the
+	// submitted head instead of checking the recorded head out (issue #1848).
+	operatorAtSubmittedHead bool
 }
 
 // newStrandedTestFixFixture reproduces issue #1421 exactly as the run left it.
@@ -75,15 +78,17 @@ func newStrandedTestFixFixture(t *testing.T, opts strandedTestFixOptions) (*reco
 		t.Fatal(err)
 	}
 
+	f.preserved = recorded
+	f.run, _ = f.db.GetRun(f.run.ID)
+	if opts.operatorAtSubmittedHead {
+		return f, reviewed
+	}
 	// The operator checked the exact preserved head out, as the reporter did,
 	// through a temporary ref because the object is otherwise unreachable.
 	mustRun(t, f.gate, "update-ref", "refs/no-mistakes/test-stranded", recorded)
 	mustRun(t, f.local, "fetch", "--no-tags", f.gate, "refs/no-mistakes/test-stranded")
 	mustRun(t, f.gate, "update-ref", "-d", "refs/no-mistakes/test-stranded")
 	mustRun(t, f.local, "reset", "--hard", recorded)
-
-	f.preserved = recorded
-	f.run, _ = f.db.GetRun(f.run.ID)
 	return f, reviewed
 }
 
