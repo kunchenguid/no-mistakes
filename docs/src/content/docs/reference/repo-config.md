@@ -26,7 +26,7 @@ After refusal, run `no-mistakes axi sync --recover` from the registered working 
 :::caution[Security: gate-control fields are read from the default branch]
 `commands.*` and `gates[].command` execute arbitrary shell on the daemon host via `sh -c` / `cmd.exe /c`, and `agent` selects which process launches there (including ordered fallback lists, ACP aliases such as `cursor` and `devin`, and `acp:` targets) with the maintainer's credentials.
 To prevent a supply-chain attack where a contributor lands a hostile value on a gated branch, the daemon always reads **`commands` and `agent` from your default branch**, never from the pushed SHA, and reads them at the exact commit a fresh fetch resolved. The trusted default branch belongs to the run's [integration remote](/no-mistakes/reference/cli/#other-run-options), which defaults to `origin`. A stale cached ref cannot serve a value the live default branch removed.
-The daemon also reads `document.instructions`, `review.conversation`, `review.path_instructions`, `review.agent_timeout`, `review.max_fix_rounds`, `review.prepare`, `gates`, `auto_fix.gates`, `protected_paths`, `disable_project_settings`, `no_ci`, `ci.rerun_transient`, `ci.revalidate_repairs`, `ci.required_reviews`, `ci.review_bot_comments`, `ci.rebase_behind`, `ci.carry_review_on_replay`, `ci.release_after_checks_pass`, `ci.instructions`, `ci.remote_only_verification`, `rebase.strategy`, `rebase.signoff`, `test.prepare`, `test.base_attribution`, `test.instructions`, `test.instructions_file`, `test.path_instructions`, `test.allow_approve_over_failure`, `test.evidence.branch`, `intent.check`, `pr.template`, `pr.publish_intent`, `pr.intent`, `pr.appendix`, `pr.title_check`, and `pr.title_check_attempts` only from that trusted copy.
+The daemon also reads `document.instructions`, `review.conversation`, `review.path_instructions`, `review.agent_timeout`, `review.max_fix_rounds`, `review.prepare`, `gates`, `auto_fix.gates`, `protected_paths`, `disable_project_settings`, `no_ci`, `ci.rerun_transient`, `ci.revalidate_repairs`, `ci.required_reviews`, `ci.copilot_review_requests`, `ci.review_bot_comments`, `ci.rebase_behind`, `ci.carry_review_on_replay`, `ci.release_after_checks_pass`, `ci.instructions`, `ci.remote_only_verification`, `rebase.strategy`, `rebase.signoff`, `test.prepare`, `test.base_attribution`, `test.instructions`, `test.instructions_file`, `test.path_instructions`, `test.allow_approve_over_failure`, `test.evidence.branch`, `intent.check`, `pr.template`, `pr.publish_intent`, `pr.intent`, `pr.appendix`, `pr.title_check`, and `pr.title_check_attempts` only from that trusted copy.
 `pr.base_branch` is trusted-default-branch-only as well, but unlike those fields it follows the same `allow_repo_commands: true` opt-in exception as `commands`/`agent` (see [`pr.base_branch`](#prbase_branch) below).
 If the default branch cannot be fetched and resolved to a readable commit, or its present `.no-mistakes.yaml` cannot be read and parsed, the run aborts before launching an agent. The pre-admission `intent.check` fetch is the exception: if that fetch fails, intent checks are unavailable/off for that launch, a warning is logged, and the same failed result is reused by trusted-config loading without retrying.
 A readable default-branch tree with no `.no-mistakes.yaml` is valid and uses defaults.
@@ -971,12 +971,12 @@ Missing and in-progress reviews keep readiness false and wait under the existing
 Skipped, stale, neutral, failed, cancelled, timed-out, unknown terminal outcomes, and rate-limited reviews remain incomplete and produce `ask-user` findings without spending an automatic repair round.
 Unreadable, malformed, partial, or mismatched evidence cannot make the monitor ready.
 `no_ci: true` does not waive an external-review requirement.
-Approval is refused while any required review is incomplete, has unresolved findings, or cannot be verified at the current PR head (including a transient provider or network error). The refusal names the reason and the CI gate stays parked, so the run is not lost; approve again once the review completes, or use fix, skip, or abort. Once required reviews are complete, approval of unrelated CI failures retains the existing explicit-override behavior.
+The [Copilot request gate](#cicopilot_review_requests) can offer an explicit override for a missing Copilot review. In other cases, the monitor refuses approval if a required review is incomplete, has unresolved findings, or cannot be verified at the current PR head. A provider or network error can prevent verification. The monitor gives the reason and keeps the CI gate parked. Use fix, skip, or abort, or approve again once the review clears. Once required reviews are complete, you can still approve an explicit override for unrelated CI failures.
 
 CodeRabbit [documents a passing check titled `Review rate limited`](https://docs.coderabbit.ai/management/rate-limits) when no review ran.
 That name or output title vetoes completion even alongside another successful check at the same head.
 A separately named rate-limit check remains blocking while GitHub still returns it among the latest checks at that head; no-mistakes does not guess from comment text that the limit has cleared.
-The monitor never posts review commands, requests a paid review, or retries a review on the provider's behalf.
+The monitor only observes CodeRabbit reviews.
 
 #### Copilot
 
@@ -985,8 +985,9 @@ ci:
   required_reviews: [copilot] # or [coderabbit, copilot]
 ```
 
-`copilot` waits for a submitted GitHub Copilot code review of the pull request's current head and reads what it found. It needs no identifier, credential, or extra setting.
-The hosted review must already be configured on GitHub: a repository ruleset that requests Copilot automatically, or a person who requests it. `agent: copilot` only selects the local [Copilot CLI](/no-mistakes/guides/agents/#copilot-cli) as a pipeline agent and requests no hosted review. To have each new push reviewed, enable the ruleset's **Review new pushes** option; for draft pull requests, enable **Review draft pull requests**. Without them the monitor waits, bounded by the idle `ci_timeout`, until a person requests a re-review or marks the draft ready. See GitHub's [Copilot code review](https://docs.github.com/en/copilot/how-tos/copilot-on-github/use-copilot-agents/copilot-code-review) and [automatic review settings](https://docs.github.com/en/copilot/how-tos/copilot-on-github/set-up-copilot/configure-code-review) documentation.
+`copilot` waits for a submitted GitHub Copilot code review of the pull request's current head and reads what it found. It uses the existing GitHub authentication and needs no separate Copilot identifier or credential.
+Reviews requested by a person or a GitHub ruleset also count. See [automatic Copilot review requests](#cicopilot_review_requests).
+`agent: copilot` selects the local [Copilot CLI](/no-mistakes/guides/agents/#copilot-cli) as a pipeline agent. See GitHub's [Copilot code review](https://docs.github.com/en/copilot/how-tos/copilot-on-github/use-copilot-agents/copilot-code-review) and [automatic review settings](https://docs.github.com/en/copilot/how-tos/copilot-on-github/set-up-copilot/configure-code-review).
 
 A review counts only when GitHub reports it was authored by a Bot account with Copilot's immutable user ID `175728472` (login `copilot-pull-request-reviewer`); the same login on another account, a different ID, a display name, a check run, or the Copilot coding agent's account never does.
 The latest such review whose commit is the exact current PR head governs: a review of an earlier head is never a fallback, and a newer dismissed review does not let an older one count again. `COMMENTED` and `APPROVED` are completed states; `CHANGES_REQUESTED` always blocks. While Copilot has an outstanding review request on the pull request, even a re-request after a clean review of the same head, the requirement is pending.
@@ -999,7 +1000,7 @@ Copilot can report issues only in its review summary, with no inline comment, so
 - Every unresolved Copilot review thread is a finding until it is resolved on GitHub, including one anchored to an earlier head.
 
 The review side is read twice per observation; a new submission, edit, dismissal, re-request, or head change in between leaves the observation unverified and the monitor polls again.
-Findings appear on the `External review: copilot` check as `ask-user` warnings with a link to the review or comment, under the same per-gate bounds as other review bots, and never spend an automatic repair. Selecting one for a fix uses the normal CI repair. no-mistakes never replies to or resolves a thread, requests a review, or changes repository settings, so a summary item clears only when a newer review of the head no longer lists it or a new head receives a clean review. Like CodeRabbit and Greptile, there is no limit on how many Copilot reviews a pull request may receive: each is evaluated the same way.
+Findings appear on the `External review: copilot` check as `ask-user` warnings with a link to the review or comment, under the same per-gate bounds as other review bots, and never spend an automatic repair. Selecting one for a fix uses the normal CI repair. Resolve threads on GitHub. A summary item clears when a newer review of the head no longer lists it or a new head receives a clean review.
 Approval is also refused when the live PR head differs from the commit the run delivered, because a review of one commit is not evidence for another.
 GHES and GitLab park with an explicit unsupported finding when `copilot` is enabled.
 
@@ -1008,6 +1009,25 @@ Bitbucket, Azure DevOps, Gitea, Forgejo, Cursor Origin, and arbitrary provider p
 This gates no-mistakes readiness, not direct forge merges or merge-queue synthetic commits.
 The merge caller must recheck readiness for the current head and bind its merge request to that SHA.
 Configure forge protection separately if merges outside no-mistakes must be prevented.
+
+### ci.copilot_review_requests
+
+Maximum automatic Copilot review request attempts per GitHub.com pull request. The default is `0`, so automatic requests are off until you set a positive value. Use a non-negative integer. The trusted repository value overrides the [global fallback](/no-mistakes/reference/global-config/#cicopilot_review_requests).
+
+This setting applies when `ci.required_reviews` includes `copilot`. Requesting a review is a GitHub write made with the monitor's credentials, so it is opt-in: with the default `0`, the monitor only observes, and relies on a person's request or GitHub's automatic reviews. The Copilot review still gates readiness.
+
+For an open pull request marked ready for review, the monitor waits for the other checks to pass or be skipped and for other required reviews to pass. If no regular check has registered, it waits unless the trusted configuration declares `no_ci: true`. With automatic requests enabled, a missing Copilot review does not delay reporting an otherwise settled CI failure.
+Before sending a request, the monitor verifies that the pull request is still open and ready for review, that its head still matches the commit the pipeline delivered, and that there is neither a Copilot review of that commit nor a pending request. The request uses the monitor's GitHub credentials. A fine-grained token needs write access to pull requests.
+
+Dispatch is best effort. The request identifies the pull request by number and GitHub does not accept an expected commit. If a push lands after the final read, GitHub can start the review on the newer head. A new push through no-mistakes runs the pipeline again. Readiness still requires a submitted review of the exact current head. [GitHub REST API](https://docs.github.com/en/rest/pulls/copilot-code-review#request-a-copilot-code-review-for-a-pull-request)
+
+The monitor reserves one slot before sending each request and records it against the head it checked. A failed request or one with no recorded result still spends that slot. The local database keeps the count across daemon restarts, fix rounds, and new runs for the same pull request. Reviews requested outside no-mistakes do not spend a slot.
+
+If GitHub accepts a request, or answers HTTP 409 because a review is already pending, the monitor waits for the review within the existing `ci_timeout`. A 409 still spends the reserved slot. If an eligible head still needs a request and the cap is spent, the CI gate asks for a decision. To allow one extra request for that head, select the request-limit finding with `axi respond --action fix --findings <id>` or with the TUI's fix action. Selecting that finding alone resumes monitoring without running a fix agent.
+
+A request error also parks the gate, including an error during the final eligibility read before the monitor reserves an attempt. A reserved attempt with no recorded result also parks the gate. The monitor reserves at most one attempt per head. You can check or request a review on GitHub.
+
+At either gate, approve to record an explicit CI override if the parked finding still applies to the live head, the Copilot review is still missing, and the other checks and required reviews still meet the request conditions. A pending review or findings from a submitted review cannot be waived through this gate. The override still records any open Copilot review comments from earlier heads and any unresolved review-bot comments that `ci.review_bot_comments: always` reads. Both `axi --yes` and TUI yolo mode leave this decision to the operator.
 
 ### ci.revalidate_repairs
 

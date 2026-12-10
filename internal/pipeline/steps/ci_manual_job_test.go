@@ -70,21 +70,21 @@ func TestManualJobHoldIsAWaitNotAFailure(t *testing.T) {
 
 	// Nothing this run can do clears the hold, so it must not hold up the
 	// escalation of a check that genuinely failed beside it.
-	if hasExecutingPendingChecks(checks) {
+	if hasExecutingPendingChecks(checks, false) {
 		t.Error("a blocking manual job must not defer the escalation of other checks' failures")
 	}
 	withFailure := []scm.Check{held, {Name: "test", Bucket: scm.CheckBucketFail, State: "FAILED"}}
 	if !hasFailingChecks(withFailure) {
 		t.Error("a genuine failure alongside a manual hold must still be failing")
 	}
-	if hasExecutingPendingChecks(withFailure) {
+	if hasExecutingPendingChecks(withFailure, false) {
 		t.Error("a genuine failure alongside a manual hold must escalate instead of waiting")
 	}
 
 	// An ordinary pending check keeps its old meaning: it is work in flight and
 	// does defer escalation.
 	running := scm.Check{Name: "test", Bucket: scm.CheckBucketPending, State: "RUNNING"}
-	if !hasExecutingPendingChecks([]scm.Check{running}) {
+	if !hasExecutingPendingChecks([]scm.Check{running}, false) {
 		t.Error("a running check must still defer escalation")
 	}
 }

@@ -31,6 +31,7 @@ func TestModel_Yolo_RefusalGatesSendNoAutomaticResponse(t *testing.T) {
 		{types.StepDocument, pipeline.ProtectedPathOutcome(&pipeline.ProtectedPathError{Path: "ledger.json", Rule: "ledger.json"}).Findings},
 		{types.StepTest, unvalidatedWork},
 		{types.StepReview, `{"findings":[{"id":"review-fix-rounds-exhausted","severity":"warning","action":"ask-user","description":"Review used 1/1 fix rounds"}]}`},
+		{types.StepCI, `{"findings":[{"id":"ci-copilot-request-cap-head","severity":"warning","action":"ask-user","category":"ci-copilot-request","description":"Copilot request limit reached"}]}`},
 	} {
 		for _, status := range []types.StepStatus{types.StepStatusAwaitingApproval, types.StepStatusFixReview} {
 			t.Run(string(refusal.step)+"/"+string(status), func(t *testing.T) {
@@ -469,4 +470,30 @@ func footerContains(plain string, needles ...string) bool {
 		}
 	}
 	return false
+}
+
+// Yolo's automatic responses carry the auto_yes origin so the executor can
+// refuse them at a gate that needs an explicit decision; a person's own
+// keypress stays interactive.
+func TestModel_ResponseOriginDistinguishesYoloFromManual(t *testing.T) {
+	sock, client, snapshot := captureRespond(t)
+	run := testRun()
+	run.Steps[0].Status = types.StepStatusAwaitingApproval
+	m := NewModel(sock, client, run)
+	m.yoloMode = true
+	m.stepDiffLoaded[run.Steps[0].StepName] = true
+	if cmd := m.maybeAutoApproveCmd(); cmd == nil {
+		t.Fatal("yolo sent nothing")
+	} else if msg := cmd(); msg != nil {
+		t.Fatalf("automatic response failed: %v", msg)
+	}
+	if cmd := m.respondCmd(types.ActionApprove); cmd == nil {
+		t.Fatal("manual approve sent nothing")
+	} else if msg := cmd(); msg != nil {
+		t.Fatalf("manual response failed: %v", msg)
+	}
+	calls := snapshot()
+	if len(calls) != 2 || calls[0].Origin != types.ResponseOriginAutoYes || calls[1].Origin != types.ResponseOriginInteractive {
+		t.Fatalf("origins = %+v", calls)
+	}
 }

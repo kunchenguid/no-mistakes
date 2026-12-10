@@ -823,9 +823,10 @@ type AutoFixRaw struct {
 // CIRaw is the YAML representation of CI-step settings.
 // Pointer fields distinguish "not set" (nil) from "set to 0" (disabled).
 type CIRaw struct {
-	RequiredReviews     []string `yaml:"required_reviews"`
-	RequiredReviewAppID *int64   `yaml:"required_review_app_id"`
-	RequiredReviewBotID *string  `yaml:"required_review_bot_id"`
+	RequiredReviews       []string                   `yaml:"required_reviews"`
+	RequiredReviewAppID   *int64                     `yaml:"required_review_app_id"`
+	RequiredReviewBotID   *string                    `yaml:"required_review_bot_id"`
+	CopilotReviewRequests *copilotReviewRequestLimit `yaml:"copilot_review_requests,omitempty"`
 
 	RerunTransient *int `yaml:"rerun_transient"`
 	// RevalidateRepairs is a pointer so an explicit `false` in a repository's
@@ -853,6 +854,8 @@ type CIRaw struct {
 type CI struct {
 	// RequiredReviews names external reviewers whose completion gates readiness.
 	RequiredReviews []string
+	// CopilotReviewRequests caps automatic requests per GitHub.com PR.
+	CopilotReviewRequests int
 	// RequiredReviewAppID pins the host-local CodeRabbit GitHub App identity (GHES only).
 	RequiredReviewAppID int64
 	// RequiredReviewBotID pins the CodeRabbit account identity on GitLab.
@@ -1906,6 +1909,7 @@ auto_fix:
 # default branch overrides this value.
 ci:
   rerun_transient: 0
+  copilot_review_requests: 0
   # Optional external review completion gate; repository reference owns support.
   required_reviews: []
   # Whether EVERY CI repair must re-pass the whole pipeline before it is
@@ -4165,9 +4169,10 @@ func autoFixDefaults() AutoFix {
 // behavior, so it is opted into rather than paid for by default.
 func ciDefaults() CI {
 	return CI{
-		RerunTransient:    DefaultCIRerunTransient,
-		RevalidateRepairs: DefaultCIRevalidateRepairs,
-		ReviewBotComments: DefaultCIReviewBotComments,
+		CopilotReviewRequests: 0,
+		RerunTransient:        DefaultCIRerunTransient,
+		RevalidateRepairs:     DefaultCIRevalidateRepairs,
+		ReviewBotComments:     DefaultCIReviewBotComments,
 	}
 }
 
@@ -4205,6 +4210,9 @@ func validateRebaseRaw(r RebaseRaw) error {
 func applyCIOverrides(dst *CI, src *CIRaw) {
 	if src.RequiredReviews != nil {
 		dst.RequiredReviews = append([]string{}, src.RequiredReviews...)
+	}
+	if src.CopilotReviewRequests != nil {
+		dst.CopilotReviewRequests = int(*src.CopilotReviewRequests)
 	}
 	if src.RequiredReviewAppID != nil {
 		dst.RequiredReviewAppID = *src.RequiredReviewAppID

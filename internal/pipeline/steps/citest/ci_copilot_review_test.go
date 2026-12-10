@@ -10,6 +10,7 @@ import (
 
 	"github.com/kunchenguid/no-mistakes/internal/cimonitor"
 	"github.com/kunchenguid/no-mistakes/internal/config"
+	"github.com/kunchenguid/no-mistakes/internal/db"
 	"github.com/kunchenguid/no-mistakes/internal/pipeline"
 	"github.com/kunchenguid/no-mistakes/internal/pipeline/steps"
 	"github.com/kunchenguid/no-mistakes/internal/pipeline/steps/internal/stepstest"
@@ -26,6 +27,10 @@ const (
 // copilotReviewsPayload is the GraphQL answer to the Copilot required-review
 // read: the PR at head, whether Copilot is requested, and its reviews.
 func copilotReviewsPayload(head string, requested bool, reviews ...map[string]any) string {
+	return copilotReviewsPayloadWithDraft(head, requested, false, reviews...)
+}
+
+func copilotReviewsPayloadWithDraft(head string, requested, draft bool, reviews ...map[string]any) string {
 	if reviews == nil {
 		reviews = []map[string]any{}
 	}
@@ -34,7 +39,7 @@ func copilotReviewsPayload(head string, requested bool, reviews ...map[string]an
 		requests = append(requests, map[string]any{"requestedReviewer": map[string]any{"__typename": "Bot", "databaseId": scm.CopilotAuthorID}})
 	}
 	data, _ := json.Marshal(map[string]any{"data": map[string]any{"repository": map[string]any{"pullRequest": map[string]any{
-		"number": 42, "headRefOid": head,
+		"id": "PR_synthetic", "number": 42, "headRefOid": head, "state": "OPEN", "isDraft": draft,
 		"reviewRequests": map[string]any{"nodes": requests, "pageInfo": map[string]any{"hasNextPage": false}},
 		"reviews":        map[string]any{"nodes": reviews, "pageInfo": map[string]any{"hasNextPage": false}},
 	}}}})
@@ -59,7 +64,17 @@ func copilotStepContext(t *testing.T, checks, reviews, comments string) (*pipeli
 	sctx.Config.CI.RequiredReviews = []string{"copilot"}
 	url := "https://github.com/test/repo/pull/42"
 	sctx.Run.PRURL = &url
+	publishCopilotHead(t, sctx, head)
 	return sctx, base, head
+}
+
+// publishCopilotHead records the durable publication the pipeline's Push step
+// writes after a verified push; Copilot requests and waivers require it.
+func publishCopilotHead(t *testing.T, sctx *pipeline.StepContext, head string) {
+	t.Helper()
+	if err := sctx.DB.UpdateRunPublication(sctx.Run.ID, db.PushBinding{HeadSHA: head}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestCIStep_CopilotRequiredReviewReadiness(t *testing.T) {

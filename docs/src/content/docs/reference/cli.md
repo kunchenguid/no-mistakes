@@ -295,6 +295,7 @@ Gates with no findings or only `action: no-op` findings are approved as-is, and 
 The [`protected_paths` refusal rules](/no-mistakes/reference/repo-config/#protected_paths) are an exception to this automatic handling.
 So is an open [review question](/no-mistakes/concepts/review-conversation/), which is settled by an answer rather than by a verdict, and a review question history that cannot be read end to end: `--yes` stands aside at both instead of selecting findings.
 So is a Test budget-cut gate that reports `test-agent-unvalidated-work`: approval is refused there, so `--yes` stops at it and leaves the choice between `--action fix` and `no-mistakes axi abort` to the operator (see [`test_agent_timeout`](/no-mistakes/reference/global-config/#test_agent_timeout)).
+The [Copilot request gate](/no-mistakes/reference/repo-config/#cicopilot_review_requests) also requires an explicit response.
 Without `--yes`, an agent driving `axi run` should stop when a gate contains `action: ask-user` findings and relay each finding's ID, file, and full description to the user before responding.
 Review gates include a `note` field reminding agents that `auto_fix.review` defaults to `0`, so blocking and ask-user review findings park for a decision unless configuration explicitly opts back into review auto-fix.
 Long-running `axi run` calls are working, not stalled; if one returns a `gate:`, read that output and answer it with `axi respond`.
@@ -678,7 +679,7 @@ Each round has these fields:
 - `selection_source`: the recorded source (`user`, `auto_fix`, or `user_declined`), or `null`.
   An automatic selection does not mean the user declined the remaining findings.
   `user_declined` does not distinguish approve, skip, and abort; this export does not infer a verdict or whether a fix succeeded.
-- `response_origin`: the recorded caller classification (`interactive`, `auto_yes`, or `unknown`).
+- `response_origin`: the recorded caller classification (`interactive`, `auto_yes`, or `unknown`). `auto_yes` covers both `axi run --yes` and TUI yolo responses.
 - `user_findings`: the merged finding array dispatched after user edits or additions, or `null` when absent.
 - `fix_summary`: the recorded fix result, or `null` when absent.
 - `duration_ms` and `created_at`: recorded duration in milliseconds and creation time in Unix seconds.
@@ -994,8 +995,11 @@ parked. Round creation is not a park or response timestamp. The run's
 `awaiting_agent_since` is only its current park stamp, and `parked_ms` is an
 aggregate across waits. Neither reconstructs earlier gates.
 
-`response_origin` records `interactive`, `auto_yes`, or `unknown` as stored. It
-does not identify a person. `selection_source` is separate and can be `user`,
+`response_origin` records `interactive`, `auto_yes`, or `unknown` as stored;
+`auto_yes` covers both `axi run --yes` and TUI yolo responses. It
+does not identify a person. The daemon refuses an `auto_yes` approve or fix at a
+CI gate that needs an explicit Copilot request decision, so that gate stays
+parked until an interactive response. `selection_source` is separate and can be `user`,
 `user_declined`, `auto_fix`, or `null`. `user_declined` does not prove human action
 or distinguish approve, skip and abort. `selected_finding_ids: []` records an
 explicit empty selection, while `null` means no stored selection.
