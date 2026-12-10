@@ -366,6 +366,10 @@ Rules:
 		findings.Summary = strings.TrimSpace(strings.Join([]string{baselineSummary, findings.Summary}, "\n"))
 	}
 
+	if noSurfacePolicyApplies(sctx, findings, baselineResults) {
+		findings.NoSurfacePolicy = types.TestNoSurfacePolicyProceed
+		sctx.Log("no live surface; proceeded by operator test.no_surface policy (the configured test command passed)")
+	}
 	findings.Items = append(findings.Items, verdictFindings(findings)...)
 	findings.Items = append(findings.Items, unselectedTestFindings(sctx, findings.Items)...)
 
@@ -470,6 +474,9 @@ func parseTestAnalyzerOutput(result *agent.Result) (Findings, error) {
 		}
 	}
 	findings.UnvalidatedSinceSHA = ""
+	// Only the step records the operator's policy; an agent that writes the
+	// field itself must not conclude its own verdict.
+	findings.NoSurfacePolicy = ""
 	return findings, nil
 }
 
@@ -533,7 +540,10 @@ func repositoryTestInstructionsSection(sctx *pipeline.StepContext) string {
 //     without live validation is acceptable. It is not a silent pass and
 //     not a hard fail. A change that claimed a pass/fail or drove anything
 //     live cannot reach this branch (unmarshalRequiredTestFindings rejects
-//     that masquerade).
+//     that masquerade). When noSurfacePolicyApplies recorded the operator's
+//     test.no_surface policy, the same verdict is an info finding instead:
+//     the conclusion is the operator's standing choice, recorded rather than
+//     asked, and the untested reasons still ride it.
 //   - "go" adds nothing.
 //
 // Untested scenarios never produce a finding at any verdict. They are listed
@@ -559,6 +569,14 @@ func verdictFindings(findings Findings) []Finding {
 			Description: fmt.Sprintf("live validation verdict: inconclusive (%s)%s", coverage, untestedScenarioSuffix(findings.Scenarios)),
 		}}
 	case types.TestVerdictNoSurface:
+		if findings.NoSurfacePolicy == types.TestNoSurfacePolicyProceed {
+			return []Finding{{
+				Category:    types.FindingCategoryTestVerdict,
+				Severity:    types.FindingSeverityInfo,
+				Action:      types.ActionNoOp,
+				Description: fmt.Sprintf("%s (%s; the configured test command passed)%s", noSurfacePolicyNote, coverage, untestedScenarioReasonSuffix(findings.Scenarios)),
+			}}
+		}
 		return []Finding{{
 			Category:    types.FindingCategoryTestVerdict,
 			Severity:    types.FindingSeverityWarning,
@@ -568,6 +586,31 @@ func verdictFindings(findings Findings) []Finding {
 	default:
 		return nil
 	}
+}
+
+// noSurfacePolicyNote is how every surface names a no-surface verdict the
+// operator's test.no_surface policy concluded: the step finding, the PR
+// Testing section, and the Pipeline fold.
+const noSurfacePolicyNote = "no live surface; proceeded by operator `test.no_surface` policy"
+
+// noSurfacePolicyApplies reports whether the operator's test.no_surface:
+// proceed concludes this evidence turn's verdict instead of parking it. It
+// holds only for a no-surface verdict whose scenarios are all untested and not
+// live (the masquerade guard, re-checked here), when the repository's
+// commands.test actually ran and every baseline result passed, machine-local
+// additions included. A missing or failing baseline keeps today's park, and so
+// does every other verdict.
+func noSurfacePolicyApplies(sctx *pipeline.StepContext, findings Findings, baseline []checkResult) bool {
+	if sctx.Config == nil || !sctx.Config.Test.ProceedsOnNoSurface() {
+		return false
+	}
+	if findings.Verdict != types.TestVerdictNoSurface || !types.NoLiveExercisableScenarios(findings.Scenarios) {
+		return false
+	}
+	if strings.TrimSpace(sctx.Config.Commands.Test) == "" || len(failedChecks(baseline)) > 0 {
+		return false
+	}
+	return slices.ContainsFunc(baseline, func(result checkResult) bool { return !result.Local })
 }
 
 func failedScenarioSuffix(scenarios []types.TestScenario) string {

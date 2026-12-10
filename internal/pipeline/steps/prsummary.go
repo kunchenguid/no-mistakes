@@ -78,6 +78,10 @@ type pipelineAttestationLiveValidation struct {
 	Verdict string `json:"verdict"`
 	Live    int    `json:"live"`
 	Total   int    `json:"total"`
+	// NoSurfacePolicy is "proceed" when the operator's test.no_surface policy
+	// concluded a no-surface verdict without a park. Omitted otherwise, so a
+	// no-surface verdict without it is one a human approved at the park.
+	NoSurfacePolicy string `json:"no_surface_policy,omitempty"`
 }
 
 type testingArtifactRenderState struct {
@@ -253,11 +257,15 @@ func attestedLiveValidation(steps []*db.StepResult, rounds map[string][]*db.Step
 				return nil
 			}
 			live, total := types.LiveScenarioCounts(findings.Scenarios)
-			return &pipelineAttestationLiveValidation{
+			attested := &pipelineAttestationLiveValidation{
 				Verdict: findings.Verdict,
 				Live:    live,
 				Total:   total,
 			}
+			if findings.Verdict == types.TestVerdictNoSurface && findings.NoSurfacePolicy == types.TestNoSurfacePolicyProceed {
+				attested.NoSurfacePolicy = types.TestNoSurfacePolicyProceed
+			}
+			return attested
 		}
 		return nil
 	}
@@ -387,7 +395,8 @@ func buildTestingSummary(steps []*db.StepResult, rounds map[string][]*db.StepRou
 		tested := collectTestingDetails(sr, stepRounds)
 		artifacts := collectTestingArtifacts(sr, stepRounds, opts)
 		scenarios := collectTestingScenarios(sr, stepRounds)
-		liveValidation := renderLiveValidationLine(scenarios, collectTestingVerdict(sr, stepRounds))
+		verdict, noSurfacePolicy := collectTestingVerdict(sr, stepRounds)
+		liveValidation := renderLiveValidationLine(scenarios, verdict, noSurfacePolicy)
 		if testingSummary == "" && len(tested) == 0 && len(artifacts) == 0 && liveValidation == "" {
 			return "## Testing\n\n- " + line
 		}
@@ -1605,7 +1614,7 @@ func writeTestedDetails(b *strings.Builder, sr *db.StepResult, findings *types.F
 	if sr.StepName != types.StepTest {
 		return
 	}
-	if line := renderLiveValidationLine(findings.Scenarios, findings.Verdict); line != "" {
+	if line := renderLiveValidationLine(findings.Scenarios, findings.Verdict, findings.NoSurfacePolicy); line != "" {
 		b.WriteString("- ")
 		b.WriteString(line)
 		b.WriteString("\n")

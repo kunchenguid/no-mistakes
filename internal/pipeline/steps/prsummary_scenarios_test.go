@@ -101,6 +101,62 @@ func TestBuildTestingSummary_NoSurfaceVerdictIsVisible(t *testing.T) {
 	}
 }
 
+// A no-surface verdict the operator's test.no_surface policy concluded says so
+// on the Testing line, the Pipeline fold, and the attestation, keeps the
+// untested reason in the table, and never reads as a clean live validation.
+func TestBuildTestingSummary_NoSurfacePolicyConclusionIsVisible(t *testing.T) {
+	t.Parallel()
+	findings := types.Findings{
+		Items: []types.Finding{{
+			Category:    types.FindingCategoryTestVerdict,
+			Severity:    types.FindingSeverityInfo,
+			Action:      types.ActionNoOp,
+			Description: noSurfacePolicyNote + " (0 of 1 scenarios were driven live against the product; the configured test command passed)",
+		}},
+		Tested:          []string{"`make test`"},
+		TestingSummary:  "CI workflow split has no running product to drive",
+		Scenarios:       []types.TestScenario{{Name: "Windows git-heavy shard runs the git-backed packages", Result: types.ScenarioResultUntested, Reason: "CI workflow YAML has no running product no-mistakes can drive"}},
+		Verdict:         types.TestVerdictNoSurface,
+		NoSurfacePolicy: types.TestNoSurfacePolicyProceed,
+		TestedHeadSHA:   testPipelineHeadSHA,
+	}
+	raw, err := json.Marshal(findings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	steps, rounds := testStepWithFindings(t, string(raw))
+
+	line := "Live validation: ⚠️ no-surface - 0 of 1 scenarios driven live against the product - no live surface; proceeded by operator `test.no_surface` policy"
+	md := BuildTestingSummary(steps, rounds)
+	for _, want := range []string{
+		line,
+		"| Windows git-heavy shard runs the git-backed packages | ⏸️ untested | no | CI workflow YAML has no running product no-mistakes can drive |",
+	} {
+		if !strings.Contains(md, want) {
+			t.Errorf("expected Testing section to contain %q, got:\n%s", want, md)
+		}
+	}
+	pipelineMD, _ := BuildPipelineSummary(steps, rounds, testPipelineHeadSHA)
+	if !strings.Contains(pipelineMD, line) {
+		t.Errorf("expected the Pipeline fold to carry %q, got:\n%s", line, pipelineMD)
+	}
+
+	attested := newPipelineAttestation(steps, rounds, testPipelineHeadSHA, pipelineAttestationPolicy{}).LiveValidation
+	if attested == nil || attested.Verdict != types.TestVerdictNoSurface || attested.NoSurfacePolicy != types.TestNoSurfacePolicyProceed {
+		t.Fatalf("live_validation = %+v, want a no-surface verdict carrying no_surface_policy proceed", attested)
+	}
+
+	// The same verdict approved at its park carries no policy anywhere.
+	approved := liveValidatedFindingsJSON(t, findings.Scenarios, types.TestVerdictNoSurface)
+	steps, rounds = testStepWithFindings(t, approved)
+	if md := BuildTestingSummary(steps, rounds); strings.Contains(md, "proceeded by operator") {
+		t.Errorf("an approved park must not claim the operator policy, got:\n%s", md)
+	}
+	if attested := newPipelineAttestation(steps, rounds, testPipelineHeadSHA, pipelineAttestationPolicy{}).LiveValidation; attested == nil || attested.NoSurfacePolicy != "" {
+		t.Fatalf("live_validation = %+v, want no no_surface_policy on an approved park", attested)
+	}
+}
+
 // A run recorded before the contract existed carries neither scenarios nor a
 // verdict. It must render exactly as it always did rather than growing an
 // empty table or claiming "no verdict recorded" where there is nothing to say.
