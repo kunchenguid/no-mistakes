@@ -88,6 +88,7 @@ func TestCommitIdentityNotifyPushBindsSnapshotAndRefusesAmbiguousCheckout(t *tes
 }
 
 func TestCommitIdentityPushPathsCarryLinkedCheckoutSnapshot(t *testing.T) {
+	const intent = "goal"
 	for _, proof := range []bool{false, true} {
 		name := "ordinary"
 		if proof {
@@ -115,11 +116,28 @@ func TestCommitIdentityPushPathsCarryLinkedCheckoutSnapshot(t *testing.T) {
 					if _, err := os.Stat(filepath.Join(gateDir, "identity-push-options")); err != nil {
 						return &ipc.GetActiveRunResult{}, nil
 					}
-					head, err := git.Run(ctx, gateDir, "rev-parse", "refs/heads/linked")
+					head, err := git.Run(ctx, gateDir, "rev-parse", "refs/heads/"+params.Branch)
 					if err != nil {
 						return nil, err
 					}
-					return &ipc.GetActiveRunResult{Run: &ipc.RunInfo{ID: "snapshot-run", HeadSHA: head, SubmittedHeadSHA: &head, Branch: "linked", Status: types.RunRunning}}, nil
+					d, err := db.Open(p.DB())
+					if err != nil {
+						return nil, err
+					}
+					defer d.Close()
+					run, err := d.InsertRunWithIntent(params.RepoID, params.Branch, head, head, &db.RunIntent{
+						Summary: intent, Source: db.RunIntentSourceAgent,
+					}, "")
+					if err != nil {
+						return nil, err
+					}
+					if err := d.UpdateRunStatus(run.ID, types.RunRunning); err != nil {
+						return nil, err
+					}
+					return &ipc.GetActiveRunResult{Run: &ipc.RunInfo{
+						ID: run.ID, RepoID: run.RepoID, Branch: run.Branch,
+						HeadSHA: run.HeadSHA, SubmittedHeadSHA: run.SubmittedHeadSHA, Status: types.RunRunning,
+					}}, nil
 				})
 			})
 			env, err := openAxiRunEnv()
@@ -146,11 +164,18 @@ func TestCommitIdentityPushPathsCarryLinkedCheckoutSnapshot(t *testing.T) {
 			}
 			chdir(t, linked)
 			if proof {
-				if receipt, err := triggerProofRun(context.Background(), env, "linked", head, nil, "goal", "", false, "nonce", "generation", "", nil, db.RunPRText{}); err != nil || receipt == nil || receipt.RunID != "snapshot-run" {
+				if receipt, err := triggerProofRun(context.Background(), env, "linked", head, nil, intent, "", false, "nonce", "generation", "", nil, db.RunPRText{}); err != nil || receipt == nil || receipt.RunID != "snapshot-run" {
 					t.Fatalf("proof trigger: %+v, %v", receipt, err)
 				}
-			} else if runID, err := triggerRun(context.Background(), env, "linked", nil, "goal", "", false, "", nil); err != nil || runID != "snapshot-run" {
-				t.Fatalf("ordinary trigger: %s, %v", runID, err)
+			} else {
+				runID, err := triggerRun(context.Background(), env, "linked", nil, intent, "", false, "", nil)
+				if err != nil {
+					t.Fatalf("ordinary trigger: %s, %v", runID, err)
+				}
+				run, err := env.d.GetActiveRun(env.repo.ID, "linked")
+				if err != nil || run == nil || run.ID != runID {
+					t.Fatalf("ordinary trigger returned %q, want persisted active run: run=%+v err=%v", runID, run, err)
+				}
 			}
 			data, err := os.ReadFile(optionsPath)
 			if err != nil {

@@ -18,6 +18,7 @@ import (
 )
 
 func TestTriggerRunWithoutMirrorDoesNotQueryUpstream(t *testing.T) {
+	const intent = "submit local work"
 	dir := t.TempDir()
 	p := paths.WithRoot(makeSocketSafeTempDir(t))
 	t.Setenv("NM_HOME", p.Root())
@@ -57,11 +58,20 @@ func TestTriggerRunWithoutMirrorDoesNotQueryUpstream(t *testing.T) {
 		return &ipc.GetRunsResult{}, nil
 	})
 	srv.Handle(ipc.MethodGetActiveRun, func(context.Context, json.RawMessage) (interface{}, error) {
+		run, err := d.InsertRunWithIntent(repo.ID, "feature", head, head, &db.RunIntent{
+			Summary: intent, Source: db.RunIntentSourceAgent,
+		}, "")
+		if err != nil {
+			return nil, err
+		}
+		if err := d.UpdateRunStatus(run.ID, types.RunRunning); err != nil {
+			return nil, err
+		}
 		return &ipc.GetActiveRunResult{Run: &ipc.RunInfo{
-			ID:      "01M3TRIGGEREDRUN00000000000",
-			RepoID:  repo.ID,
-			Branch:  "feature",
-			HeadSHA: head,
+			ID:      run.ID,
+			RepoID:  run.RepoID,
+			Branch:  run.Branch,
+			HeadSHA: run.HeadSHA,
 			Status:  types.RunRunning,
 		}}, nil
 	})
@@ -87,9 +97,13 @@ func TestTriggerRunWithoutMirrorDoesNotQueryUpstream(t *testing.T) {
 	env := &axiEnv{p: p, d: d, repo: repo, cfg: config.DefaultGlobalConfig(), client: client}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	runID, err := triggerRun(ctx, env, "feature", nil, "submit local work", "", false, "", nil)
-	if err != nil || runID != "01M3TRIGGEREDRUN00000000000" {
+	runID, err := triggerRun(ctx, env, "feature", nil, intent, "", false, "", nil)
+	if err != nil {
 		t.Fatalf("fresh submission: run=%q err=%v", runID, err)
+	}
+	run, err := d.GetActiveRun(repo.ID, "feature")
+	if err != nil || run == nil || run.ID != runID {
+		t.Fatalf("fresh submission returned %q, want persisted active run: run=%+v err=%v", runID, run, err)
 	}
 	if got := cliGit(t, gateDir, "rev-parse", "refs/heads/feature"); got != head {
 		t.Fatalf("submitted mirror = %s, want %s", got, head)
