@@ -424,6 +424,42 @@ func TestRunCleanupReapsExpiredEvidenceProcessesFromOtherRuns(t *testing.T) {
 	}
 }
 
+// TestRunCleanupSparesEvidenceSharedByAnActiveDeliveryRetry covers the window
+// between a source run turning failed and its background cleanup: a delivery
+// retry that started in that window shares the source's evidence directory, so
+// the source's cleanup must neither kill the retry's processes there nor
+// remove the directory.
+func TestRunCleanupSparesEvidenceSharedByAnActiveDeliveryRetry(t *testing.T) {
+	f := newEvidenceFixture(t)
+	t.Setenv("TMPDIR", t.TempDir())
+	sourceID := f.seed("source", types.RunFailed, 0, nil)
+	sourceDir := filepath.Join(f.root, sourceID)
+	retryID := f.seed("retry", types.RunRunning, 0, nil)
+	if err := f.db.SetRunEvidenceDir(retryID, sourceDir); err != nil {
+		t.Fatal(err)
+	}
+	retryPID := startOrphanInWorktree(t, sourceDir)
+
+	m := NewRunManager(f.db, f.p, nil)
+	m.cleanupRunEvidence(config.Merge(config.DefaultGlobalConfig(), &config.RepoConfig{}), sourceID)
+
+	if !processIsAlive(retryPID) {
+		t.Errorf("source cleanup killed process %d of the active retry sharing its evidence", retryPID)
+	}
+	if !f.exists(sourceID) {
+		t.Errorf("source cleanup removed the evidence directory an active retry reads")
+	}
+
+	// Once the retry settles, the same cleanup reaps the leftover process.
+	if err := f.db.UpdateRunStatus(retryID, types.RunFailed); err != nil {
+		t.Fatal(err)
+	}
+	m.cleanupRunEvidence(config.Merge(config.DefaultGlobalConfig(), &config.RepoConfig{}), sourceID)
+	if !pidGoneWithin(retryPID, 10*time.Second) {
+		t.Errorf("orphan %d survived cleanup after the retry settled", retryPID)
+	}
+}
+
 // TestSweepRunWorktreeProcessesReapsLeakedChildInTheRunsRecordedRoot covers a
 // run the operator placed in a directory of their own (worktree_roots): the
 // reaper's reach is the directory that run was actually created in, not
