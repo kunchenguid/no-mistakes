@@ -25,6 +25,8 @@ var _ pipeline.ApprovalOverrideVerifier = (*TestStep)(nil)
 
 func (s *TestStep) Name() types.StepName { return types.StepTest }
 
+const testBackgroundWorkRule = `- Nothing you started may still be running in the background when you return your result. Before returning, wait for or stop every background shell or job, monitor or watch, and scheduled wake-up you started. Background work that outlives the result keeps the turn open until the budget cuts it, and the finished result is lost.`
+
 // Both turns need the same scope: the repair turn leaves an unauthorized
 // remedy unapplied, and the evidence turn reports the unresolved failure.
 const testRepairScopeRules = `
@@ -110,6 +112,7 @@ Rules:
 - Do NOT run linters, formatters, or static analysis tools.
 - Reproduce the specific failing case first (the exact test, package, script, or check named in the findings), then re-run only that focused verification after the fix.
 - Await every required check and read its actual exit status. Stop disposable browser and server children before returning success. Report incomplete verification honestly.
+%s
 - Do NOT run the complete repository test suite. Local Test is targeted validation of the failure and the requested intent; remote CI owns broad regression and remains mandatory before a PR is ready.
 - A generic driver or user instruction asking for broad or full-suite confirmation does NOT override this product boundary. Keep verification focused on the failure and intent.
 - Never treat "do not run everything" as permission to run nothing: if you cannot reproduce or re-verify with a targeted check, report that honestly in the summary rather than inventing a full-suite pass.
@@ -121,6 +124,7 @@ Rules:
 			sctx.Run.HeadSHA,
 			stepLogFullCommand(types.StepTest, stepContextRunID(sctx)),
 			runbookSections,
+			testBackgroundWorkRule,
 			fixSummaryRules(sctx, s.Name()),
 			historySection,
 		) + testRepairScopeRules
@@ -292,7 +296,7 @@ Drive each scenario:
 - Never guess a pass, and never mark a scenario live because you believe it would work.
 - Report every scenario in the "scenarios" array with name, result ("pass", "fail", or "untested"), live, evidence, and reason.
 - Await every required production build, browser run, and other check child before reporting a final "go". A background launch, early structured result, or completion notification does not prove that a check passed.
-- Nothing you started may still be running in the background when you return your result. Before returning, wait for or stop every background shell or job, monitor or watch, and scheduled wake-up you started. Background work that outlives the result keeps the turn open until the budget cuts it, and the finished result is lost.
+%s
 - Stop disposable browser and server children before exiting. The native boundary refuses successful exits with children still in its owned process group.
 - Read each required child's actual exit status and retained result evidence. Do not mask a failed check with a later successful shell command or report detached work as completed.
 - If any required check is still running, has an unknown result, or lacks evidence, do not report "go". Use "no-go" for a known failure or unsafe change, and "inconclusive" when completion or evidence cannot be established. Record the outstanding check and the missing result.
@@ -338,6 +342,7 @@ Rules:
 		configuredTestCommand,
 		runbook,
 		max(testAgentTimeout(sctx), testAgentWorkingTimeout(sctx)),
+		testBackgroundWorkRule,
 		evidenceGuidance,
 		fallbackGuidance,
 		reassessHistory,
