@@ -51,6 +51,7 @@ func TestStartFallbackAfterManagedFailureRunsInRootWithManagedEnvironment(t *tes
 		name             string
 		goos             string
 		managedError     string
+		installError     string
 		definitionProxy  bool
 		wantSessionKeys  []string
 		wantProxy        string
@@ -89,6 +90,14 @@ func TestStartFallbackAfterManagedFailureRunsInRootWithManagedEnvironment(t *tes
 			wantSessionKeys:  []string{"USER", "LOGNAME", "SHELL", "LANG", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"},
 			wantProxy:        definitionProxy,
 			wantFailureMatch: "No medium found",
+		},
+		{
+			name:             "systemd unit install fails",
+			goos:             "linux",
+			installError:     "Failed to reload daemon: Access denied",
+			wantSessionKeys:  []string{"USER", "LOGNAME", "SHELL", "LANG", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"},
+			wantProxy:        callerProxy,
+			wantFailureMatch: "install managed service: systemctl daemon-reload: Failed to reload daemon: Access denied",
 		},
 	}
 	for _, tt := range tests {
@@ -137,6 +146,8 @@ func TestStartFallbackAfterManagedFailureRunsInRootWithManagedEnvironment(t *tes
 			serviceCommandRunner = func(name string, args ...string) ([]byte, error) {
 				command := name + " " + strings.Join(args, " ")
 				switch {
+				case tt.installError != "" && command == "systemctl --user daemon-reload":
+					return []byte(tt.installError), fmt.Errorf("%s", tt.installError)
 				case command == "launchctl kickstart -k gui/501/"+launchdServiceLabel(p),
 					command == "systemctl --user start "+systemdServiceName(p):
 					return []byte(tt.managedError), fmt.Errorf("%s", tt.managedError)
