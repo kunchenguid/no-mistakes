@@ -449,40 +449,53 @@ func shortObjectID(value string) string {
 // pushed head, then prior pipeline runs for the same repo and branch, and
 // finally falls back to the worktree's remote-tracking ref.
 func lastKnownBranchTip(ctx context.Context, sctx *pipeline.StepContext, branch string, fork bool) string {
-	// Publication updates the durable run row after the remote and mirror settle,
-	// but the executor's in-memory run only advances HeadSHA. Reload the current
-	// run first so a later reviewed rewrite leases against the same LastPushedSHA
-	// that qualified its mirror reconciliation, rather than an older in-memory
-	// generation.
-	if sctx.DB != nil && sctx.Run != nil {
-		if run, err := sctx.DB.GetRun(sctx.Run.ID); err == nil {
-			if run != nil && run.LastPushedSHA != nil && strings.TrimSpace(*run.LastPushedSHA) != "" {
-				return strings.TrimSpace(*run.LastPushedSHA)
-			}
-		} else if sctx.Run.LastPushedSHA != nil && strings.TrimSpace(*sctx.Run.LastPushedSHA) != "" {
-			// Preserve the existing best-effort fallback only when the durable
-			// lookup itself fails; a successful lookup with no publication must
-			// not be replaced by a stale in-memory value.
-			return strings.TrimSpace(*sctx.Run.LastPushedSHA)
-		}
-	} else if sctx.Run != nil && sctx.Run.LastPushedSHA != nil && strings.TrimSpace(*sctx.Run.LastPushedSHA) != "" {
-		return strings.TrimSpace(*sctx.Run.LastPushedSHA)
-	}
-	if sctx.DB != nil && sctx.Repo != nil {
-		runs, err := sctx.DB.GetRunsByRepo(sctx.Repo.ID)
-		if err == nil {
-			for _, r := range runs {
-				if sameIntegrationDestination(r, sctx.Run) && strings.TrimPrefix(r.Branch, "refs/heads/") == strings.TrimPrefix(branch, "refs/heads/") && r.LastPushedSHA != nil && strings.TrimSpace(*r.LastPushedSHA) != "" {
-					return strings.TrimSpace(*r.LastPushedSHA)
-				}
-			}
-		}
+	if sha := lastRecordedBranchTip(sctx, branch, nil); sha != "" {
+		return sha
 	}
 	if sctx.Run.Integration != nil && !fork {
 		sha, _ := git.ResolveRef(ctx, sctx.WorkDir, runIntegrationRef(sctx, branch)+"^{commit}")
 		return sha
 	}
 	return lastFetchedBranchTip(ctx, sctx.WorkDir, branch, fork)
+}
+
+func lastRecordedBranchTip(sctx *pipeline.StepContext, branch string, accepts func(*db.Run) bool) string {
+	tip := func(run *db.Run) string {
+		if run == nil || run.LastPushedSHA == nil || (accepts != nil && !accepts(run)) {
+			return ""
+		}
+		return strings.TrimSpace(*run.LastPushedSHA)
+	}
+
+	// Publication updates the durable run row after the remote and mirror settle,
+	// but the executor's in-memory run only advances HeadSHA. Reload the current
+	// run first so a later reviewed rewrite leases against the same LastPushedSHA
+	// that qualified its mirror reconciliation, rather than an older in-memory
+	// generation.
+	current := sctx.Run
+	if sctx.DB != nil && current != nil {
+		if stored, err := sctx.DB.GetRun(current.ID); err == nil {
+			current = stored
+		}
+	}
+	if sha := tip(current); sha != "" {
+		return sha
+	}
+	if sctx.DB == nil || sctx.Repo == nil || sctx.Run == nil {
+		return ""
+	}
+	runs, err := sctx.DB.GetRunsByRepo(sctx.Repo.ID)
+	if err != nil {
+		return ""
+	}
+	for _, run := range runs {
+		if sameIntegrationDestination(run, sctx.Run) && strings.TrimPrefix(run.Branch, "refs/heads/") == strings.TrimPrefix(branch, "refs/heads/") {
+			if sha := tip(run); sha != "" {
+				return sha
+			}
+		}
+	}
+	return ""
 }
 
 func sameIntegrationDestination(a, b *db.Run) bool {

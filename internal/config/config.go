@@ -114,20 +114,13 @@ const (
 	// checks-passed, which is a new default no installation asked for; a
 	// repository opts in with "always".
 	DefaultCIReviewBotComments = CIReviewBotCommentsOnFailure
-	// RebaseStrategyRebase replays the branch on top of the moved base. It is
-	// the historical behavior and the default.
+	// RebaseStrategyRebase replays an unpublished branch on top of the moved base.
 	RebaseStrategyRebase = "rebase"
 	// RebaseStrategyMerge integrates the moved base with a merge commit whose
 	// first parent is the branch head the pipeline reviewed.
 	RebaseStrategyMerge = "merge"
-	// DefaultRebaseStrategy is how the rebase step integrates a base branch
-	// that moved under the gated branch when rebase.strategy is unset.
-	//
-	// It is "rebase" because that is what every existing installation already
-	// does: the merge shape changes the commits a run publishes, so it is an
-	// explicit opt-in rather than something a version bump turns on under a
-	// repository that never asked for it. See Rebase.Strategy for what the
-	// merge shape buys.
+	// DefaultRebaseStrategy applies to unpublished branches when rebase.strategy
+	// is unset. See Rebase.Strategy for the policy owner.
 	DefaultRebaseStrategy = RebaseStrategyRebase
 	// DefaultEvalMaxCases caps the auto-captured local eval corpus. Cases
 	// share one object pool per repository, so the marginal cost of a case is
@@ -960,28 +953,8 @@ type RebaseRaw struct {
 
 // Rebase holds the resolved rebase-step settings.
 type Rebase struct {
-	// Strategy selects how the rebase step integrates a base branch that moved
-	// under the gated branch.
-	//
-	// "rebase" (default): replay the branch's commits on top of the new base.
-	// Every branch commit is rewritten, so the reviewed head no longer exists
-	// on the branch, publication needs a force push that rewrites an open PR's
-	// head, and the resolution of any conflict leaves no evidence behind - the
-	// result is just commits, with nothing to compare the two sides against.
-	//
-	// "merge": integrate the base with a `git merge --no-ff` commit whose FIRST
-	// parent is the head the pipeline reviewed. Three things follow. The
-	// reviewed head stays an ancestor, so the CI step's continuity rule
-	// (see CI.RevalidateRepairs) is satisfied by ancestry rather than by a
-	// content guess. Publication is a fast-forward, so an open PR's head is
-	// appended to rather than rewritten and a review attestation bound to an
-	// exact SHA survives. And the merge commit keeps both parents, so whether a
-	// conflict resolution deleted content one side introduced stays decidable
-	// afterwards, by anything, from outside the pipeline. The conflict
-	// resolver is told to resolve additively to match.
-	//
-	// The cost is a merge commit per integration. On a squash-merged default
-	// branch they never reach it; on a merge-committed one they do.
+	// Strategy applies to unpublished branches; publication can override it.
+	// docs/src/content/docs/reference/repo-config.md#rebasestrategy owns the policy.
 	Strategy string
 	// Signoff adds the submitting committer's DCO trailer to integration merge
 	// commits. It is opt-in because it certifies the operator's sign-off.
