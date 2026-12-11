@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/kunchenguid/no-mistakes/internal/daemon"
 	"github.com/kunchenguid/no-mistakes/internal/ipc"
 	"github.com/kunchenguid/no-mistakes/internal/paths"
 )
@@ -44,10 +45,13 @@ func TestOlderDaemonLifecycleCommands(t *testing.T) {
 			var calls []string
 			oldStop, oldStart, oldGuarded := daemonStopFn, daemonStartFn, daemonStartGuardedFn
 			daemonStopFn = func(*paths.Paths) error { calls = append(calls, "stop"); return nil }
-			daemonStartFn = func(*paths.Paths) error { calls = append(calls, "start"); return nil }
-			daemonStartGuardedFn = func(*paths.Paths, func() error) error {
+			daemonStartFn = func(*paths.Paths) (daemon.StartResult, error) {
+				calls = append(calls, "start")
+				return daemon.StartResult{}, nil
+			}
+			daemonStartGuardedFn = func(*paths.Paths, func() error) (daemon.StartResult, error) {
 				t.Fatal("older daemon must be stopped before reinstalling")
-				return nil
+				return daemon.StartResult{}, nil
 			}
 			t.Cleanup(func() { daemonStopFn, daemonStartFn, daemonStartGuardedFn = oldStop, oldStart, oldGuarded })
 			out, err := executeCmd("daemon", action)
@@ -72,7 +76,10 @@ func TestOlderDaemonLifecycleKeepsActiveRunGuard(t *testing.T) {
 			createLifecycleGuardRuns(t, p)
 			oldStop, oldStart := daemonStopFn, daemonStartFn
 			daemonStopFn = func(*paths.Paths) error { t.Fatal("active runs must prevent stop"); return nil }
-			daemonStartFn = func(*paths.Paths) error { t.Fatal("active runs must prevent start"); return nil }
+			daemonStartFn = func(*paths.Paths) (daemon.StartResult, error) {
+				t.Fatal("active runs must prevent start")
+				return daemon.StartResult{}, nil
+			}
 			t.Cleanup(func() { daemonStopFn, daemonStartFn = oldStop, oldStart })
 			out, err := executeCmd("daemon", action)
 			if err == nil || !strings.Contains(out+err.Error(), "active pipeline runs") {
@@ -88,7 +95,10 @@ func TestOlderDaemonStartForceReplacesDespiteActiveRuns(t *testing.T) {
 	var calls []string
 	oldStop, oldStart := daemonStopFn, daemonStartFn
 	daemonStopFn = func(*paths.Paths) error { calls = append(calls, "stop"); return nil }
-	daemonStartFn = func(*paths.Paths) error { calls = append(calls, "start"); return nil }
+	daemonStartFn = func(*paths.Paths) (daemon.StartResult, error) {
+		calls = append(calls, "start")
+		return daemon.StartResult{}, nil
+	}
 	t.Cleanup(func() { daemonStopFn, daemonStartFn = oldStop, oldStart })
 	out, err := executeCmd("daemon", "start", "--force")
 	if err != nil {

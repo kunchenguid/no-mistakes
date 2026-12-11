@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
@@ -79,26 +80,36 @@ func durationFromEnv(name string, fallback time.Duration) time.Duration {
 // what lets users pick up env-var changes (see #143 for the PATH fix) with
 // a plain `daemon start` instead of a manual stop + start.
 func Start(p *paths.Paths) error {
-	return StartGuarded(p, nil)
+	_, err := StartGuarded(p, nil)
+	return err
+}
+
+// StartResult describes a successful start.
+type StartResult struct {
+	// ManagedFailure is why the managed service did not start the daemon when
+	// a detached daemon was started in its place. It is nil when the service
+	// manager started the daemon or none is used.
+	ManagedFailure error
 }
 
 // StartGuarded is Start, except that when a running daemon must be restarted
 // to pick up a changed service definition, beforeRestart runs first; an error
 // from it aborts the start before the definition is rewritten or the daemon
-// is stopped.
-func StartGuarded(p *paths.Paths, beforeRestart func() error) error {
+// is stopped. A start that the detached fallback rescued still succeeds,
+// because a daemon serves, and reports the managed failure in its result.
+func StartGuarded(p *paths.Paths, beforeRestart func() error) (StartResult, error) {
 	if err := p.EnsureDirs(); err != nil {
-		return err
+		return StartResult{}, err
 	}
 	if alive, _ := daemonHealthCheck(p); alive {
 		reloaded, err := reinstallManagedServiceIfChanged(p, beforeRestart)
 		if err != nil {
-			return err
+			return StartResult{}, err
 		}
 		if reloaded {
-			return nil
+			return StartResult{}, nil
 		}
-		return fmt.Errorf("daemon already running")
+		return StartResult{}, fmt.Errorf("daemon already running")
 	}
 	// Canonical socket is dead. A daemon for the same logical root may still be
 	// alive under a different path spelling (symlinked or relative NM_HOME),
@@ -106,18 +117,24 @@ func StartGuarded(p *paths.Paths, beforeRestart func() error) error {
 	// process list: refuse if a healthy stray is serving this root, or reap a
 	// stale stray (including a crash-looping managed unit) before starting.
 	if err := reconcileCollidingDaemons(p); err != nil {
-		return err
+		return StartResult{}, err
 	}
 	var managedErr error
+	// A detached daemon that is the only way to start (no service manager, or
+	// one bypassed) keeps the caller's environment. One that replaces a failed
+	// managed start gets the managed environment instead, read before the
+	// cleanup below can remove the service definition it comes from.
+	fallbackEnv := os.Environ()
 	if managed, err := installManagedService(p); err == nil {
 		if managed {
 			if err := startManagedDaemon(p); err == nil {
-				return nil
+				return StartResult{}, nil
 			} else {
 				managedErr = err
 			}
+			fallbackEnv = managedFallbackEnviron(p)
 			if cleanupErr := stopManagedFallback(p); cleanupErr != nil {
-				return errors.Join(
+				return StartResult{}, errors.Join(
 					fmt.Errorf("managed startup failed: %w", managedErr),
 					fmt.Errorf("managed cleanup failed: %w", cleanupErr),
 				)
@@ -125,22 +142,26 @@ func StartGuarded(p *paths.Paths, beforeRestart func() error) error {
 		}
 	} else {
 		if alive, _ := daemonHealthCheck(p); alive {
-			return nil
+			return StartResult{}, nil
 		}
 		managedErr = fmt.Errorf("install managed service: %w", err)
+		fallbackEnv = managedFallbackEnviron(p)
 	}
 
-	fallbackErr := startDetachedDaemon(p)
+	fallbackErr := startDetachedDaemonWithEnv(p, fallbackEnv)
 	if fallbackErr == nil {
-		return nil
+		if managedErr != nil {
+			slog.Warn("managed daemon start failed; started a detached daemon instead", "error", managedErr)
+		}
+		return StartResult{ManagedFailure: managedErr}, nil
 	}
 	if managedErr != nil {
-		return errors.Join(
+		return StartResult{}, errors.Join(
 			fmt.Errorf("managed startup failed: %w", managedErr),
 			fmt.Errorf("detached fallback failed: %w", fallbackErr),
 		)
 	}
-	return fallbackErr
+	return StartResult{}, fallbackErr
 }
 
 // reinstallManagedServiceIfChanged refreshes the managed daemon service and
@@ -333,15 +354,31 @@ func waitForManagedServiceExit(p *paths.Paths, timeout time.Duration) error {
 }
 
 func startDetachedDaemon(p *paths.Paths) error {
+	return startDetachedDaemonWithEnv(p, os.Environ())
+}
+
+// startDetachedDaemonWithEnv launches a detached daemon with env in NM_HOME,
+// like the service definitions do. The caller's directory is never the
+// daemon's: a caller that removes its directory, or ends whatever still runs
+// there (as an agent host's cleanup of a finished worktree does), would end a
+// machine-wide daemon with it.
+func startDetachedDaemonWithEnv(p *paths.Paths, env []string) error {
 	cleanupDaemonArtifacts(p)
 
 	exe, err := os.Executable()
 	if err != nil {
 		return fmt.Errorf("resolve executable: %w", err)
 	}
+	// Absolute, so a relative NM_HOME still names the same directory from the
+	// daemon's own working directory.
+	root, err := filepath.Abs(p.Root())
+	if err != nil {
+		return fmt.Errorf("resolve daemon root: %w", err)
+	}
 
-	cmd := exec.Command(exe, "daemon", "run", "--root", p.Root())
-	cmd.Env = upsertEnv(os.Environ(), "NM_HOME", p.Root())
+	cmd := exec.Command(exe, "daemon", "run", "--root", root)
+	cmd.Env = upsertEnv(env, "NM_HOME", root)
+	cmd.Dir = root
 	return launchDetachedDaemon(p, cmd)
 }
 

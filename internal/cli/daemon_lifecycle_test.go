@@ -1,11 +1,13 @@
 package cli
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/kunchenguid/no-mistakes/internal/daemon"
 	"github.com/kunchenguid/no-mistakes/internal/db"
 	"github.com/kunchenguid/no-mistakes/internal/paths"
 	"github.com/kunchenguid/no-mistakes/internal/types"
@@ -84,9 +86,9 @@ func TestDaemonRestartRefusesWithActiveRuns(t *testing.T) {
 		stopCalled = true
 		return nil
 	}
-	daemonStartFn = func(*paths.Paths) error {
+	daemonStartFn = func(*paths.Paths) (daemon.StartResult, error) {
 		startCalled = true
-		return nil
+		return daemon.StartResult{}, nil
 	}
 	t.Cleanup(func() {
 		daemonStopFn = prevStop
@@ -115,12 +117,12 @@ func TestDaemonStartRefusesToRestartForDriftWithActiveRuns(t *testing.T) {
 
 	restarted := false
 	prevStart := daemonStartGuardedFn
-	daemonStartGuardedFn = func(_ *paths.Paths, beforeRestart func() error) error {
+	daemonStartGuardedFn = func(_ *paths.Paths, beforeRestart func() error) (daemon.StartResult, error) {
 		if err := beforeRestart(); err != nil {
-			return err
+			return daemon.StartResult{}, err
 		}
 		restarted = true
-		return nil
+		return daemon.StartResult{}, nil
 	}
 	t.Cleanup(func() { daemonStartGuardedFn = prevStart })
 
@@ -161,7 +163,7 @@ func TestLifecycleCommandsWriteCallerAttributionToCLILog(t *testing.T) {
 	prevStart := daemonStartFn
 	prevUninstall := daemonUninstallFn
 	daemonStopFn = func(*paths.Paths) error { return nil }
-	daemonStartFn = func(*paths.Paths) error { return nil }
+	daemonStartFn = func(*paths.Paths) (daemon.StartResult, error) { return daemon.StartResult{}, nil }
 	daemonUninstallFn = func(*paths.Paths) (string, error) { return "", nil }
 	prevSupported := daemonUninstallSupportedFn
 	daemonUninstallSupportedFn = func() bool { return true }
@@ -233,5 +235,67 @@ func createLifecycleGuardRuns(t *testing.T, p *paths.Paths) {
 	}
 	if err := database.UpdateRunStatus(running.ID, types.RunRunning); err != nil {
 		t.Fatalf("mark running: %v", err)
+	}
+}
+
+// Issue: `daemon restart` printed success while the managed service had
+// failed and a detached daemon served in its place, outside the service
+// manager. Both commands that start the daemon still succeed, because a
+// daemon serves, and name the managed failure and the way to retry it.
+func TestDaemonStartAndRestartReportAManagedStartFailure(t *testing.T) {
+	const managedFailure = `launchctl kickstart: exit status 113: Could not find service "com.kunchenguid.no-mistakes.daemon" in domain for user gui: 501`
+	for _, tc := range []struct {
+		action  string
+		success string
+	}{
+		{action: "start", success: "daemon started"},
+		{action: "restart", success: "daemon restarted"},
+	} {
+		t.Run(tc.action, func(t *testing.T) {
+			nmHome := makeSocketSafeTempDir(t)
+			t.Setenv("NM_HOME", nmHome)
+
+			prevStop, prevStart, prevGuarded := daemonStopFn, daemonStartFn, daemonStartGuardedFn
+			rescued := func() (daemon.StartResult, error) {
+				return daemon.StartResult{ManagedFailure: errors.New(managedFailure)}, nil
+			}
+			daemonStopFn = func(*paths.Paths) error { return nil }
+			daemonStartFn = func(*paths.Paths) (daemon.StartResult, error) { return rescued() }
+			daemonStartGuardedFn = func(*paths.Paths, func() error) (daemon.StartResult, error) { return rescued() }
+			t.Cleanup(func() { daemonStopFn, daemonStartFn, daemonStartGuardedFn = prevStop, prevStart, prevGuarded })
+
+			out, err := executeCmd("daemon", tc.action)
+			if err != nil {
+				t.Fatalf("daemon %s should succeed when a detached daemon serves: %v\n%s", tc.action, err, out)
+			}
+			for _, want := range []string{
+				"managed service did not start the daemon",
+				"exit status 113: Could not find service",
+				"outside the service manager",
+				"no-mistakes daemon restart",
+				tc.success,
+			} {
+				if !strings.Contains(out, want) {
+					t.Fatalf("daemon %s output should contain %q, got %q", tc.action, want, out)
+				}
+			}
+		})
+	}
+}
+
+func TestDaemonStartPrintsNoWarningWhenTheServiceManagerStartedIt(t *testing.T) {
+	nmHome := makeSocketSafeTempDir(t)
+	t.Setenv("NM_HOME", nmHome)
+
+	prevGuarded := daemonStartGuardedFn
+	daemonStartGuardedFn = func(*paths.Paths, func() error) (daemon.StartResult, error) { return daemon.StartResult{}, nil }
+	t.Cleanup(func() { daemonStartGuardedFn = prevGuarded })
+
+	out, err := executeCmd("daemon", "start")
+	if err != nil {
+		t.Fatalf("daemon start: %v\n%s", err, out)
+	}
+	if strings.Contains(out, "managed service did not start") {
+		t.Fatalf("daemon start warned without a managed failure: %q", out)
 	}
 }

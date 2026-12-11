@@ -122,7 +122,7 @@ func TestStartGuarded_RefusalLeavesDriftedServiceAndDaemonAlone(t *testing.T) {
 	daemonHealthCheck = func(*paths.Paths) (bool, error) { return true, nil }
 
 	refusal := fmt.Errorf("refusing daemon start")
-	if err := StartGuarded(p, func() error { return refusal }); err != refusal {
+	if _, err := StartGuarded(p, func() error { return refusal }); err != refusal {
 		t.Fatalf("StartGuarded should return the guard's refusal, got %v", err)
 	}
 	if data, _ := os.ReadFile(plistPath); string(data) != stale {
@@ -167,7 +167,7 @@ func TestStart_DoesNotReinstallWhenPlistUnchanged(t *testing.T) {
 	}
 	daemonHealthCheck = func(*paths.Paths) (bool, error) { return true, nil }
 
-	err := StartGuarded(p, func() error {
+	_, err := StartGuarded(p, func() error {
 		t.Fatal("an unchanged definition restarts nothing, so the restart guard must not run")
 		return nil
 	})
@@ -1752,7 +1752,19 @@ func stubServiceRuntime(t *testing.T) func() {
 	oldInspectManagedDaemonService := inspectManagedDaemonService
 	oldHealthCheck := daemonHealthCheck
 	oldServiceBypass := serviceManagerBypassed
+	oldFallbackEnviron := managedFallbackEnviron
 	serviceManagerBypassed = func() bool { return false }
+	// A fallback child is this test binary, which picks its helper role from
+	// variables the managed environment deliberately does not carry over.
+	managedFallbackEnviron = func(p *paths.Paths) []string {
+		env := oldFallbackEnviron(p)
+		for _, kv := range os.Environ() {
+			if strings.HasPrefix(kv, "NM_DAEMON_HELPER_PROCESS=") || strings.HasPrefix(kv, "NM_CAPTURE_") {
+				env = append(env, kv)
+			}
+		}
+		return env
+	}
 	prepareManagedDaemonLaunch = func(*paths.Paths) (managedServiceLaunch, error) {
 		return managedServiceLaunch{}, nil
 	}
@@ -1769,5 +1781,6 @@ func stubServiceRuntime(t *testing.T) func() {
 		inspectManagedDaemonService = oldInspectManagedDaemonService
 		daemonHealthCheck = oldHealthCheck
 		serviceManagerBypassed = oldServiceBypass
+		managedFallbackEnviron = oldFallbackEnviron
 	}
 }

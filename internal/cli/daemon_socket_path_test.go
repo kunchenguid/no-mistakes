@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/kunchenguid/no-mistakes/internal/daemon"
 	"github.com/kunchenguid/no-mistakes/internal/git"
 	"github.com/kunchenguid/no-mistakes/internal/paths"
 )
@@ -115,13 +116,13 @@ func TestDaemonStartRestartAndStatusReportSocketPathTooLong(t *testing.T) {
 	t.Cleanup(func() {
 		daemonStartFn, daemonStartGuardedFn, daemonStopFn, daemonIsRunningFn = originalStart, originalStartGuarded, originalStop, originalRunning
 	})
-	daemonStartFn = func(*paths.Paths) error {
+	daemonStartFn = func(*paths.Paths) (daemon.StartResult, error) {
 		t.Fatal("daemon restart went past the socket path check")
-		return nil
+		return daemon.StartResult{}, nil
 	}
-	daemonStartGuardedFn = func(*paths.Paths, func() error) error {
+	daemonStartGuardedFn = func(*paths.Paths, func() error) (daemon.StartResult, error) {
 		t.Fatal("daemon start went past the socket path check")
-		return nil
+		return daemon.StartResult{}, nil
 	}
 	daemonStopFn = func(*paths.Paths) error {
 		t.Fatal("daemon stop went past the socket path check")

@@ -1111,7 +1111,7 @@ no-mistakes daemon start
 no-mistakes daemon start --force
 ```
 
-Prefers the managed service path and falls back to a detached daemon if service install or startup is unavailable or fails. If the daemon is already running, the command refreshes a stale macOS `launchd` or Linux `systemd` service definition and restarts through the managed service; if the definition is unchanged, it reports that the daemon is already running. That restart passes the same active-run guard as `daemon restart`, so `--force` is needed to refresh a definition while pipeline runs are active. [Daemon & Worktrees](/no-mistakes/concepts/daemon/#starting-and-stopping) owns the active-run guard, the scope of `--force`, and the startup readiness, timeout, fallback cleanup, and singleton lifecycle details.
+Prefers the managed service path and falls back to a detached daemon if service install or startup is unavailable or fails. After a fallback the command still succeeds, and it prints a warning with the managed failure; run `daemon restart` to retry the managed service. If the daemon is already running, the command refreshes a stale macOS `launchd` or Linux `systemd` service definition and restarts through the managed service; if the definition is unchanged, it reports that the daemon is already running. That restart passes the same active-run guard as `daemon restart`, so `--force` is needed to refresh a definition while pipeline runs are active. [Daemon & Worktrees](/no-mistakes/concepts/daemon/#starting-and-stopping) owns the active-run guard, the scope of `--force`, and the startup readiness, timeout, fallback cleanup, and singleton lifecycle details.
 
 ## no-mistakes daemon stop
 
@@ -1152,7 +1152,7 @@ no-mistakes daemon restart --force
 no-mistakes daemon restart --when-idle
 ```
 
-Stops the current daemon and starts it again. This works whether the daemon is currently running or not.
+Stops the current daemon and starts it again. This works whether the daemon is currently running or not. If the managed service fails and a detached daemon starts in its place, the command prints the same warning as `daemon start`.
 With `--when-idle` and a running daemon, schedules the restart for when no run is executing instead, holding new gate pushes until then.
 [Daemon & Worktrees](/no-mistakes/concepts/daemon/#starting-and-stopping)
 owns the active-run guard, the scope of `--force`, and recursive

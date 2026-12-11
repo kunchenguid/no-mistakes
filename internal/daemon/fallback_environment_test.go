@@ -1,0 +1,276 @@
+package daemon
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/user"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"sort"
+	"strings"
+	"testing"
+
+	"github.com/kunchenguid/no-mistakes/internal/paths"
+)
+
+type capturedLaunch struct {
+	Dir string
+	Env []string
+}
+
+// A caller of `daemon start` can be an agent host whose environment carries
+// its own Git credential overrides, commit identity and session markers, run
+// from a worktree the host removes when it is done.
+var agentCallerEnv = map[string]string{
+	"GIT_CONFIG_PARAMETERS":    "'credential.https://github.com.helper='",
+	"GIT_ASKPASS":              "/agent-host/askpass",
+	"GIT_AUTHOR_NAME":          "agent-host",
+	"CLAUDECODE":               "1",
+	"USER":                     "tester",
+	"LOGNAME":                  "tester",
+	"SHELL":                    "/bin/zsh",
+	"TMPDIR":                   "/var/folders/tester/T/",
+	"SSH_AUTH_SOCK":            "/private/tmp/ssh-agent.sock",
+	"LANG":                     "en_US.UTF-8",
+	"XDG_RUNTIME_DIR":          "/run/user/1000",
+	"DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/1000/bus",
+	"NO_MISTAKES_TELEMETRY":    "0",
+}
+
+// Issue: a daemon started by the detached fallback ran in the caller's
+// directory with the caller's whole environment, and the managed failure it
+// replaced was not reported. The fallback must get what the service manager
+// gives a managed daemon: the definition's HOME and PATH, the forwarded proxy
+// and telemetry values, and the manager's own session variables.
+func TestStartFallbackAfterManagedFailureRunsInRootWithManagedEnvironment(t *testing.T) {
+	const callerProxy = "http://caller-proxy.invalid:3128"
+	const definitionProxy = "http://definition-proxy.invalid:3128"
+	tests := []struct {
+		name             string
+		goos             string
+		managedError     string
+		definitionProxy  bool
+		wantSessionKeys  []string
+		wantProxy        string
+		wantFailureMatch string
+	}{
+		{
+			name:             "launchd kickstart fails",
+			goos:             "darwin",
+			managedError:     `exit status 113: Could not find service "com.kunchenguid.no-mistakes.daemon" in domain for user gui: 501`,
+			wantSessionKeys:  []string{"USER", "LOGNAME", "SHELL", "TMPDIR", "SSH_AUTH_SOCK"},
+			wantProxy:        callerProxy,
+			wantFailureMatch: "Could not find service",
+		},
+		{
+			name:             "launchd proxy only in the installed definition",
+			goos:             "darwin",
+			managedError:     "exit status 113: Could not find service",
+			definitionProxy:  true,
+			wantSessionKeys:  []string{"USER", "LOGNAME", "SHELL", "TMPDIR", "SSH_AUTH_SOCK"},
+			wantProxy:        definitionProxy,
+			wantFailureMatch: "Could not find service",
+		},
+		{
+			name:             "systemd start fails",
+			goos:             "linux",
+			managedError:     "Failed to connect to bus: No medium found",
+			wantSessionKeys:  []string{"USER", "LOGNAME", "SHELL", "LANG", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"},
+			wantProxy:        callerProxy,
+			wantFailureMatch: "No medium found",
+		},
+		{
+			name:             "systemd proxy only in the installed definition",
+			goos:             "linux",
+			managedError:     "Failed to connect to bus: No medium found",
+			definitionProxy:  true,
+			wantSessionKeys:  []string{"USER", "LOGNAME", "SHELL", "LANG", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"},
+			wantProxy:        definitionProxy,
+			wantFailureMatch: "No medium found",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := paths.WithRoot(filepath.Join(t.TempDir(), "nm-home"))
+			if err := p.EnsureDirs(); err != nil {
+				t.Fatal(err)
+			}
+			home := t.TempDir()
+			capturePath := filepath.Join(t.TempDir(), "launch.json")
+
+			cleanup := stubServiceRuntime(t)
+			defer cleanup()
+			runtimeGOOS = tt.goos
+			serviceUserHomeDir = func() (string, error) { return home, nil }
+			serviceCurrentUser = func() (*user.User, error) { return &user.User{Uid: "501"}, nil }
+			const exe = "/opt/no-mistakes/bin/no-mistakes"
+			serviceExecutablePath = func() (string, error) { return exe, nil }
+
+			for _, key := range proxyEnvKeys {
+				t.Setenv(key, "")
+			}
+			for key, value := range agentCallerEnv {
+				t.Setenv(key, value)
+			}
+			if tt.definitionProxy {
+				proxyEnv := [][2]string{{"https_proxy", definitionProxy}}
+				var path, content string
+				if tt.goos == "darwin" {
+					path, content = launchAgentPath(p), renderLaunchAgentWithProxyEnv(exe, p, home, proxyEnv)
+				} else {
+					path, content = systemdUserServicePath(p), renderSystemdUnitWithProxyEnv(exe, p, home, proxyEnv)
+				}
+				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				t.Setenv("https_proxy", callerProxy)
+			}
+			t.Setenv("NM_DAEMON_HELPER_PROCESS", "capture-env")
+			t.Setenv("NM_CAPTURE_LAUNCH_FILE", capturePath)
+
+			serviceCommandRunner = func(name string, args ...string) ([]byte, error) {
+				command := name + " " + strings.Join(args, " ")
+				switch {
+				case command == "launchctl kickstart -k gui/501/"+launchdServiceLabel(p),
+					command == "systemctl --user start "+systemdServiceName(p):
+					return []byte(tt.managedError), fmt.Errorf("%s", tt.managedError)
+				case strings.HasPrefix(command, "launchctl bootout "):
+					return []byte("Boot-out failed: 3: No such process"), fmt.Errorf("exit status 3: Boot-out failed: 3: No such process")
+				default:
+					return nil, nil
+				}
+			}
+			daemonHealthCheck = func(*paths.Paths) (bool, error) {
+				_, err := os.Stat(capturePath)
+				return err == nil, nil
+			}
+
+			result, err := StartGuarded(p, nil)
+			if err != nil {
+				t.Fatalf("StartGuarded should fall back to a detached daemon: %v", err)
+			}
+			if result.ManagedFailure == nil || !strings.Contains(result.ManagedFailure.Error(), tt.wantFailureMatch) {
+				t.Fatalf("ManagedFailure = %v, want the managed start error containing %q", result.ManagedFailure, tt.wantFailureMatch)
+			}
+
+			launch := readCapturedLaunch(t, capturePath)
+			assertSameDir(t, launch.Dir, p.Root())
+
+			want := map[string]string{
+				"HOME":                  home,
+				"PATH":                  managedServicePath(home),
+				"NM_HOME":               p.Root(),
+				"https_proxy":           tt.wantProxy,
+				"NO_MISTAKES_TELEMETRY": "0",
+			}
+			for _, key := range tt.wantSessionKeys {
+				want[key] = agentCallerEnv[key]
+			}
+			assertLaunchEnv(t, launch.Env, want)
+		})
+	}
+}
+
+// A detached start that is the only start (no service manager, or one
+// bypassed as NM_TEST_START_DAEMON=1 does) keeps the caller's environment,
+// which the e2e harness and demos depend on, but still runs in NM_HOME.
+func TestStartWithoutServiceManagerKeepsCallerEnvironmentAndRunsInRoot(t *testing.T) {
+	p := paths.WithRoot(filepath.Join(t.TempDir(), "nm-home"))
+	if err := p.EnsureDirs(); err != nil {
+		t.Fatal(err)
+	}
+	capturePath := filepath.Join(t.TempDir(), "launch.json")
+
+	cleanup := stubServiceRuntime(t)
+	defer cleanup()
+	serviceManagerBypassed = func() bool { return true }
+	t.Setenv("NM_TEST_CALLER_MARKER", "kept")
+	t.Setenv("NM_DAEMON_HELPER_PROCESS", "capture-env")
+	t.Setenv("NM_CAPTURE_LAUNCH_FILE", capturePath)
+	daemonHealthCheck = func(*paths.Paths) (bool, error) {
+		_, err := os.Stat(capturePath)
+		return err == nil, nil
+	}
+
+	result, err := StartGuarded(p, nil)
+	if err != nil {
+		t.Fatalf("StartGuarded: %v", err)
+	}
+	if result.ManagedFailure != nil {
+		t.Fatalf("ManagedFailure = %v, want nil when no service manager is used", result.ManagedFailure)
+	}
+
+	launch := readCapturedLaunch(t, capturePath)
+	assertSameDir(t, launch.Dir, p.Root())
+	if !slices.Contains(launch.Env, "NM_TEST_CALLER_MARKER=kept") {
+		t.Fatalf("daemon environment lost the caller's variables: %v", launch.Env)
+	}
+}
+
+func readCapturedLaunch(t *testing.T, path string) capturedLaunch {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read captured launch: %v", err)
+	}
+	var launch capturedLaunch
+	if err := json.Unmarshal(data, &launch); err != nil {
+		t.Fatalf("decode captured launch %q: %v", data, err)
+	}
+	return launch
+}
+
+func assertSameDir(t *testing.T, got, want string) {
+	t.Helper()
+	gotInfo, err := os.Stat(got)
+	if err != nil {
+		t.Fatalf("stat daemon working directory %q: %v", got, err)
+	}
+	wantInfo, err := os.Stat(want)
+	if err != nil {
+		t.Fatalf("stat %q: %v", want, err)
+	}
+	if !os.SameFile(gotInfo, wantInfo) {
+		t.Fatalf("daemon working directory = %q, want NM_HOME %q", got, want)
+	}
+}
+
+// assertLaunchEnv requires the daemon's environment to be exactly want,
+// apart from the variables this test binary needs to run as the daemon.
+func assertLaunchEnv(t *testing.T, env []string, want map[string]string) {
+	t.Helper()
+	got := make(map[string]string, len(env))
+	for _, kv := range env {
+		key, value, _ := strings.Cut(kv, "=")
+		switch {
+		case key == "NM_DAEMON_HELPER_PROCESS", key == "NM_CAPTURE_LAUNCH_FILE":
+			continue
+		// os/exec adds SYSTEMROOT to every Windows child environment.
+		case runtime.GOOS == "windows" && strings.EqualFold(key, "SYSTEMROOT"):
+			continue
+		}
+		got[key] = value
+	}
+	var extra, missing []string
+	for key := range got {
+		if _, ok := want[key]; !ok {
+			extra = append(extra, key)
+		}
+	}
+	for key, value := range want {
+		if got[key] != value {
+			missing = append(missing, fmt.Sprintf("%s=%q (got %q)", key, value, got[key]))
+		}
+	}
+	sort.Strings(extra)
+	sort.Strings(missing)
+	if len(extra) > 0 || len(missing) > 0 {
+		t.Fatalf("daemon environment differs from the managed environment:\n  not expected: %v\n  wrong or missing: %v", extra, missing)
+	}
+}

@@ -196,6 +196,77 @@ func serviceEnv(inherited [][2]string) [][2]string {
 	return out
 }
 
+// serviceManagerSessionEnvKeys are the variables a per-user service manager
+// sets for the daemon beyond the definition's own HOME and PATH. launchd gives
+// a LaunchAgent USER, LOGNAME, SHELL, TMPDIR and SSH_AUTH_SOCK (its XPC_*
+// variables name the launchd job, so they do not apply to a detached daemon).
+// The systemd user manager gives its units USER, LOGNAME, SHELL, LANG and
+// XDG_RUNTIME_DIR, plus the session bus address when it has one, and no
+// TMPDIR (see evidence_reap.go).
+var serviceManagerSessionEnvKeys = map[string][]string{
+	"darwin": {"USER", "LOGNAME", "SHELL", "TMPDIR", "SSH_AUTH_SOCK"},
+	"linux":  {"USER", "LOGNAME", "SHELL", "LANG", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"},
+}
+
+// managedFallbackEnviron is the environment for a detached daemon that
+// replaces a failed managed start: what the service manager would have given
+// the managed daemon, so the login-shell probe completes it the same way. The
+// caller's other variables never reach it. A caller can be an agent whose
+// environment holds its own Git credential overrides (GIT_CONFIG_PARAMETERS,
+// GIT_ASKPASS), commit identity or session tokens, and the daemon would hand
+// them to every run and agent it starts.
+//
+// Windows keeps the caller's environment: Task Scheduler starts the daemon
+// with the user's logon environment, which a detached start cannot rebuild,
+// and no login-shell probe runs there to restore what a minimal one omits.
+var managedFallbackEnviron = defaultManagedFallbackEnviron
+
+func defaultManagedFallbackEnviron(p *paths.Paths) []string {
+	sessionKeys, ok := serviceManagerSessionEnvKeys[runtimeGOOS]
+	if !ok {
+		return os.Environ()
+	}
+	var env []string
+	home, err := serviceUserHomeDir()
+	if err != nil {
+		home = ""
+	}
+	if home != "" {
+		env = append(env, "HOME="+home)
+	}
+	env = append(env, "PATH="+managedServicePath(home))
+	for _, kv := range serviceEnv(installedServiceEnv(p)) {
+		env = append(env, kv[0]+"="+kv[1])
+	}
+	for _, key := range sessionKeys {
+		if value, ok := os.LookupEnv(key); ok && value != "" {
+			env = append(env, key+"="+value)
+		}
+	}
+	return env
+}
+
+// installedServiceEnv reads the forwarded proxy and telemetry values from the
+// installed service definition, so a fallback daemon gets the values a managed
+// start would have, including ones only the definition still holds.
+func installedServiceEnv(p *paths.Paths) [][2]string {
+	var path string
+	var parse func([]byte) [][2]string
+	switch runtimeGOOS {
+	case "darwin":
+		path, parse = launchAgentPath(p), launchAgentProxyEnv
+	case "linux":
+		path, parse = systemdUserServicePath(p), systemdUnitProxyEnv
+	default:
+		return nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	return parse(data)
+}
+
 // writeServiceFile renders a generated service definition (systemd unit or
 // launchd plist) via render and writes it with a permission mode that depends
 // on whether proxy or telemetry values were forwarded into it. Any forwarded
