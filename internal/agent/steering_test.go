@@ -54,6 +54,25 @@ func TestWithSteering_PrependsPreamble(t *testing.T) {
 	}
 }
 
+func TestWithSteering_UsesTheCurrentEvidenceRoot(t *testing.T) {
+	inner := &recordingAgent{name: "claude"}
+	source, current := filepath.Join(t.TempDir(), "source"), filepath.Join(t.TempDir(), "current")
+	steered := WithSteering(inner, source)
+	ctx := WithEvidenceRoot(context.Background(), current)
+	if _, err := steered.Run(ctx, RunOpts{Prompt: "test"}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(inner.gotOpts.Prompt, current) || strings.Contains(inner.gotOpts.Prompt, source) {
+		t.Fatalf("steering does not match the current evidence destination: %s", inner.gotOpts.Prompt)
+	}
+	if _, err := steered.Run(context.Background(), RunOpts{Prompt: "test"}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(inner.gotOpts.Prompt, source) || strings.Contains(inner.gotOpts.Prompt, current) {
+		t.Fatal("a per-run evidence override changed another invocation")
+	}
+}
+
 func TestWithSteering_PassesThroughNameAndClose(t *testing.T) {
 	inner := &recordingAgent{name: "codex"}
 	steered := WithSteering(inner, t.TempDir())

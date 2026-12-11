@@ -3,6 +3,7 @@ package pipeline
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -137,52 +138,7 @@ func (e *Executor) crashRetryProof(sctx *StepContext) (crashRetryProof, error) {
 		}
 	}
 	if sctx.EvidenceDir != "" {
-		err = filepath.WalkDir(sctx.EvidenceDir, func(path string, entry fs.DirEntry, walkErr error) error {
-			if errors.Is(walkErr, fs.ErrNotExist) && path == sctx.EvidenceDir {
-				return nil
-			}
-			if walkErr != nil {
-				return walkErr
-			}
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			rel, err := filepath.Rel(sctx.EvidenceDir, path)
-			if err != nil {
-				return err
-			}
-			info, err := entry.Info()
-			if err != nil {
-				return err
-			}
-			// Test creates its evidence directory before invoking the agent.
-			// Empty directory creation is not new validation evidence: hash
-			// only files, so missing and empty trees are equivalent.
-			if entry.IsDir() {
-				return nil
-			}
-			if err := encoder.Encode([]any{rel, info.Mode()}); err != nil {
-				return err
-			}
-			if !info.Mode().IsRegular() {
-				return fmt.Errorf("evidence contains a non-regular file")
-			}
-			file, err := os.Open(path)
-			if err != nil {
-				return err
-			}
-			fileHash := sha256.New()
-			_, copyErr := io.Copy(fileHash, file)
-			closeErr := file.Close()
-			if copyErr != nil {
-				return copyErr
-			}
-			if closeErr != nil {
-				return closeErr
-			}
-			return encoder.Encode(fileHash.Sum(nil))
-		})
-		if err != nil {
+		if err := encodeEvidenceFiles(ctx, sctx.EvidenceDir, encoder); err != nil {
 			return zero, err
 		}
 	}
@@ -226,4 +182,68 @@ func (e *Executor) executeWithCrashRetry(step Step, sctx *StepContext, remaining
 		}
 		sctx.Log(fmt.Sprintf("agent_invocation: retrying %s in the same run (%d retries remaining)", step.Name(), *remaining))
 	}
+}
+
+// encodeEvidenceFiles writes every file under dir, with its mode and content
+// hash, to encoder in walk order. A missing dir encodes nothing.
+func encodeEvidenceFiles(ctx context.Context, dir string, encoder *json.Encoder) error {
+	return filepath.WalkDir(dir, func(path string, entry fs.DirEntry, walkErr error) error {
+		if errors.Is(walkErr, fs.ErrNotExist) && path == dir {
+			return nil
+		}
+		if walkErr != nil {
+			return walkErr
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(dir, path)
+		if err != nil {
+			return err
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		// Test creates its evidence directory before invoking the agent.
+		// Empty directory creation is not new validation evidence: hash
+		// only files, so missing and empty trees are equivalent.
+		if entry.IsDir() {
+			return nil
+		}
+		if err := encoder.Encode([]any{rel, info.Mode()}); err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("evidence contains a non-regular file")
+		}
+		file, err := os.Open(path)
+		if err != nil {
+			return err
+		}
+		fileHash := sha256.New()
+		_, copyErr := io.Copy(fileHash, file)
+		closeErr := file.Close()
+		if copyErr != nil {
+			return copyErr
+		}
+		if closeErr != nil {
+			return closeErr
+		}
+		return encoder.Encode(fileHash.Sum(nil))
+	})
+}
+
+// EvidenceDigest is the hex digest of every file under a run's evidence
+// directory: what a completed Test step leaves for the PR step and a later
+// resume to read. A missing directory and an empty one digest alike.
+func EvidenceDigest(ctx context.Context, dir string) (string, error) {
+	if dir == "" {
+		return "", errors.New("the run has no evidence directory")
+	}
+	hash := sha256.New()
+	if err := encodeEvidenceFiles(ctx, dir, json.NewEncoder(hash)); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(hash.Sum(nil)), nil
 }
