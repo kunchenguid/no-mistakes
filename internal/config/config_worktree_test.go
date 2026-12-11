@@ -112,3 +112,50 @@ func TestDefaultConfigYAMLDocumentsWorktreeRetention(t *testing.T) {
 		t.Fatalf("shipped default config does not load: %v", err)
 	}
 }
+
+// TestWorktreeAwaitingAgentTTLIsOptIn pins issue #1867's limit as off unless
+// set: an absent key, an empty value, an off keyword, or a non-positive
+// duration all leave a parked run waiting indefinitely.
+func TestWorktreeAwaitingAgentTTLIsOptIn(t *testing.T) {
+	for _, yaml := range []string{
+		"agent: claude\n",
+		"worktree:\n  retention: 48h\n",
+		"worktree:\n  awaiting_agent_ttl: \"\"\n",
+		"worktree:\n  awaiting_agent_ttl: off\n",
+		"worktree:\n  awaiting_agent_ttl: never\n",
+		"worktree:\n  awaiting_agent_ttl: 0s\n",
+		"worktree:\n  awaiting_agent_ttl: -1h\n",
+	} {
+		cfg, err := LoadGlobalFromBytes([]byte(yaml))
+		if err != nil {
+			t.Fatalf("%q: %v", yaml, err)
+		}
+		if cfg.Worktree.AwaitingAgentTTL != 0 {
+			t.Fatalf("%q: awaiting_agent_ttl = %s, want 0 (off)", yaml, cfg.Worktree.AwaitingAgentTTL)
+		}
+	}
+}
+
+func TestWorktreeAwaitingAgentTTLIsConfigurable(t *testing.T) {
+	cfg, err := LoadGlobalFromBytes([]byte("worktree:\n  awaiting_agent_ttl: 72h\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Worktree.AwaitingAgentTTL != 72*time.Hour {
+		t.Fatalf("awaiting_agent_ttl = %s, want 72h", cfg.Worktree.AwaitingAgentTTL)
+	}
+	repo, err := LoadRepoFromBytes([]byte("worktree:\n  awaiting_agent_ttl: 1s\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if merged := Merge(cfg, repo); merged.Worktree.AwaitingAgentTTL != 72*time.Hour {
+		t.Fatalf("merged awaiting_agent_ttl = %s, want the operator's global 72h untouched by the repository", merged.Worktree.AwaitingAgentTTL)
+	}
+}
+
+func TestLoadGlobalRejectsUnparseableWorktreeAwaitingAgentTTL(t *testing.T) {
+	_, err := LoadGlobalFromBytes([]byte("worktree:\n  awaiting_agent_ttl: 3days\n"))
+	if err == nil || !strings.Contains(err.Error(), "worktree.awaiting_agent_ttl") {
+		t.Fatalf("error = %v, want a rejected unparseable worktree.awaiting_agent_ttl", err)
+	}
+}
