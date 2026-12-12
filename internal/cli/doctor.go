@@ -63,10 +63,21 @@ func newDoctorCmd() *cobra.Command {
 					}
 				}
 
-				if _, err := exec.LookPath("gh"); err != nil {
+				if ghPath, err := exec.LookPath("gh"); err != nil {
 					warn("gh            ", "not found "+sDim.Render("(optional, needed for PR/CI)"))
 				} else {
-					ok("gh            ", "ok")
+					ghCmd := exec.Command(ghPath, "api", "--help")
+					winproc.Harden(ghCmd)
+					out, err := ghCmd.Output()
+					if err != nil {
+						fail("gh            ", fmt.Sprintf("%s: error checking api capabilities (%v)", ghPath, err))
+						allOK = false
+					} else if !strings.Contains(string(out), "--slurp") {
+						fail("gh            ", fmt.Sprintf("%s: missing required gh api --slurp support", ghPath))
+						allOK = false
+					} else {
+						ok("gh            ", ghPath+" (api --slurp supported)")
+					}
 				}
 
 				if _, err := exec.LookPath("az"); err != nil {
