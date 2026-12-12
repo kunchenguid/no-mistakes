@@ -159,6 +159,8 @@ func TestRedactSecretKeyAssignments(t *testing.T) {
 		{"dotenv _PASSWORD with symbols", "DB_PASSWORD=p@ssw0rd!2024xyz", "p@ssw0rd!2024xyz"},
 		{"json _PASSWORD with an escaped double quote", `{"DB_PASSWORD":"abcdefghijklmnop\"rest-of-password"}`, "rest-of-password"},
 		{"quoted _PASSWORD with an escaped single quote", `db_password = 'abcdefghijklmnop\'rest-of-password'`, "rest-of-password"},
+		{"single-quoted yaml _PASSWORD with literal backslashes", `DB_PASSWORD: 'ab\cd\ef\gh\ij'`, `ab\cd\ef\gh\ij`},
+		{"double-quoted shell _PASSWORD with literal backslashes", `DB_PASSWORD="ab\cd\ef\gh\ij"`, `ab\cd\ef\gh\ij`},
 		{"unquoted yaml _TOKEN", "env:\n  DEPLOY_TOKEN: opaque1234567890abcdef\n  OTHER: x", "opaque1234567890abcdef"},
 		{"unquoted yaml _KEY with symbols", "SERVICE_ROLE_KEY: s3cr3t!@#$%&*value", "s3cr3t!@#$%&*value"},
 		{"unquoted yaml _KEY with a comment", "SERVICE_ROLE_KEY: opaque1234567890abcdef  # rotated monthly\r\n", "opaque1234567890abcdef"},

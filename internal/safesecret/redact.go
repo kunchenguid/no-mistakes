@@ -19,8 +19,11 @@ var patterns = []*regexp.Regexp{
 	// source, JSON or YAML (SOME_SERVICE_ROLE_KEY: '...', "name_secret":
 	// "...", DEPLOY_TOKEN = "..."), takes the value up to the closing quote;
 	// a backslash-escaped character, an escaped quote included, is part of
-	// the value.
-	regexp.MustCompile(`(?i)\b` + secretSuffixName + `['"]?\s*[:=]\s*(?:'(?:[^'\\\r\n]|\\.){12,}|"(?:[^"\\\r\n]|\\.){12,})`),
+	// the value. A backslash can also be a literal character (single-quoted
+	// YAML, a shell double-quoted string), so a value that reaches 12
+	// characters only when each backslash counts on its own, up to the first
+	// quote, is a match too.
+	regexp.MustCompile(`(?i)\b` + secretSuffixName + `['"]?\s*[:=]\s*(?:'(?:[^'\\\r\n]|\\.){12,}|'[^'\r\n]{12,}|"(?:[^"\\\r\n]|\\.){12,}|"[^"\r\n]{12,})`),
 	// The dotenv / shell form, NAME_TOKEN=..., with no space around the '=',
 	// so code such as SESSION_TOKEN = newToken() stays. A leading $ is a
 	// reference to another variable, not a value.
