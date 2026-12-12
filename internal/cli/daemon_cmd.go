@@ -24,7 +24,7 @@ import (
 
 var (
 	daemonRun                  = daemon.RunRestartable
-	daemonStartFn              = daemon.Start
+	daemonStartFn              = func(p *paths.Paths) (daemon.StartResult, error) { return daemon.StartGuarded(p, nil) }
 	daemonStartGuardedFn       = daemon.StartGuarded
 	daemonStopFn               = daemon.Stop
 	daemonScheduleRestartFn    = daemon.ScheduleRestart
@@ -645,6 +645,7 @@ func newDaemonStartCmd() *cobra.Command {
 					logLifecycleInvocation("daemon.start", force)
 					return guardDestructiveDaemonLifecycle(p, cmd.ErrOrStderr(), "daemon start", force)
 				}
+				var result daemon.StartResult
 				if older, _ := cmd.Context().Value(olderDaemonContextKey{}).(bool); older {
 					if err := guard(); err != nil {
 						return err
@@ -652,12 +653,13 @@ func newDaemonStartCmd() *cobra.Command {
 					if err := daemonStopFn(p); err != nil {
 						return fmt.Errorf("stop older daemon: %w", err)
 					}
-					if err := daemonStartFn(p); err != nil {
+					if result, err = daemonStartFn(p); err != nil {
 						return fmt.Errorf("start daemon: %w", err)
 					}
-				} else if err := daemonStartGuardedFn(p, guard); err != nil {
+				} else if result, err = daemonStartGuardedFn(p, guard); err != nil {
 					return err
 				}
+				warnManagedStartFailure(cmd.ErrOrStderr(), result)
 				fmt.Fprintf(cmd.OutOrStdout(), "  %s daemon started\n", sGreen.Render("✓"))
 				return nil
 			})
@@ -772,9 +774,11 @@ func newDaemonRestartCmd() *cobra.Command {
 				if err := daemonStopFn(p); err != nil {
 					return fmt.Errorf("stop daemon: %w", err)
 				}
-				if err := daemonStartFn(p); err != nil {
+				result, err := daemonStartFn(p)
+				if err != nil {
 					return fmt.Errorf("start daemon: %w", err)
 				}
+				warnManagedStartFailure(cmd.ErrOrStderr(), result)
 				fmt.Fprintf(cmd.OutOrStdout(), "  %s daemon restarted\n", sGreen.Render("✓"))
 				return nil
 			})
@@ -783,6 +787,18 @@ func newDaemonRestartCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&force, "force", false, "restart the daemon even when pipeline runs are active")
 	cmd.Flags().BoolVar(&whenIdle, "when-idle", false, "let executing runs finish first, holding new pushes, then restart through the executable file")
 	return cmd
+}
+
+// warnManagedStartFailure says when the service manager failed to start the
+// daemon and a detached daemon serves instead. That daemon is not restarted
+// if it exits, and on macOS the fallback removed the LaunchAgent, so it does
+// not start at the next login either; a restart retries the managed service.
+func warnManagedStartFailure(w io.Writer, result daemon.StartResult) {
+	if result.ManagedFailure == nil {
+		return
+	}
+	fmt.Fprintf(w, "  %s %s\n", sYellow.Render("⚠"), sYellow.Render("managed service did not start the daemon: "+result.ManagedFailure.Error()))
+	fmt.Fprintln(w, "    A detached daemon runs instead, outside the service manager. Run `no-mistakes daemon restart` to retry the managed service.")
 }
 
 func guardDestructiveDaemonLifecycle(p *paths.Paths, stderr io.Writer, action string, force bool) error {
