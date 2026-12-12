@@ -170,10 +170,11 @@ func StartGuarded(p *paths.Paths, beforeRestart func() error) (StartResult, erro
 // differs from what the current binary would generate. Returns true when a
 // reload actually happened. Called from Start() so that `daemon start` after
 // a binary upgrade re-applies the new service definition without forcing
-// users to run `daemon restart` explicitly. No-op on Windows and when the
-// service manager is bypassed (i.e., under `go test`).
+// users to run `daemon restart` explicitly. No-op on Windows, when the
+// service manager is bypassed (i.e., under `go test`), and on a Linux host
+// without a reachable systemd user manager (serviceManagerUnavailable).
 func reinstallManagedServiceIfChanged(p *paths.Paths, beforeRestart func() error) (bool, error) {
-	if serviceManagerBypassed() {
+	if serviceManagerUnavailable() {
 		return false, nil
 	}
 	exe, err := serviceExecutablePath()

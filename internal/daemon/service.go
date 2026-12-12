@@ -434,16 +434,20 @@ func windowsTaskName(p *paths.Paths) string {
 	return windowsTaskNameBase + "-" + serviceInstanceSuffix(p)
 }
 
+// serviceManagerUnavailable reports that the daemon has no service manager to
+// install into or refresh: one bypassed, or a Linux host where `systemctl
+// --user` cannot reach a user manager (a container, WSL without systemd, a CI
+// job without a user session). Such a Linux host counts as a platform without
+// a service manager: the detached daemon is the primary start, keeps the
+// caller's environment, and gets no warning about a service that cannot run
+// there. A unit file an older version wrote there is left alone, because
+// nothing can load it.
+func serviceManagerUnavailable() bool {
+	return serviceManagerBypassed() || (runtimeGOOS == "linux" && !systemdUserManagerReachable())
+}
+
 func installManagedService(p *paths.Paths) (bool, error) {
-	if serviceManagerBypassed() {
-		return false, nil
-	}
-	// A Linux host without a systemd user manager (a container, WSL without
-	// systemd, a CI job without a user session) has no managed start to copy,
-	// so it counts as a platform without a service manager: the detached
-	// daemon is the primary start, keeps the caller's environment, and gets no
-	// warning about a service that cannot run there.
-	if runtimeGOOS == "linux" && !systemdUserManagerReachable() {
+	if serviceManagerUnavailable() {
 		return false, nil
 	}
 	exe, err := serviceExecutablePath()

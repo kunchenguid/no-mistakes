@@ -379,22 +379,7 @@ func TestStartOnLinuxWithoutSystemdUserManagerIsThePrimaryDetachedStart(t *testi
 
 			cleanup := stubServiceRuntime(t)
 			defer cleanup()
-			oldLookPath, oldMarker := systemdLookPath, systemdBootedMarker
-			t.Cleanup(func() { systemdLookPath, systemdBootedMarker = oldLookPath, oldMarker })
-			runtimeGOOS = "linux"
-			systemdUserManagerReachable = defaultSystemdUserManagerReachable
-			systemdLookPath = func(file string) (string, error) {
-				if tt.systemctl && file == "systemctl" {
-					return "/usr/bin/systemctl", nil
-				}
-				return "", exec.ErrNotFound
-			}
-			systemdBootedMarker = filepath.Join(t.TempDir(), "run", "systemd", "system")
-			if err := os.MkdirAll(systemdBootedMarker, 0o755); err != nil {
-				t.Fatal(err)
-			}
-			t.Setenv("DBUS_SESSION_BUS_ADDRESS", "")
-			t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+			stubLinuxHostWithoutUserManager(t, tt.systemctl)
 			serviceUserHomeDir = func() (string, error) { return home, nil }
 			serviceExecutablePath = func() (string, error) { return "/opt/no-mistakes/bin/no-mistakes", nil }
 			var commands []string
@@ -436,4 +421,87 @@ func TestStartOnLinuxWithoutSystemdUserManagerIsThePrimaryDetachedStart(t *testi
 			}
 		})
 	}
+}
+
+// A Linux host without a user manager keeps the unit file an older version
+// wrote before its daemon-reload failed. With a daemon running, a drift of
+// that unit is not a managed refresh: `daemon start` reports the running
+// daemon without the active-run guard, systemctl or a rewrite.
+func TestStartWithRunningDaemonLeavesAStaleUnitAloneWithoutSystemdUserManager(t *testing.T) {
+	p := paths.WithRoot(filepath.Join(t.TempDir(), "nm-home"))
+	if err := p.EnsureDirs(); err != nil {
+		t.Fatal(err)
+	}
+	home := t.TempDir()
+
+	cleanup := stubServiceRuntime(t)
+	defer cleanup()
+	stubLinuxHostWithoutUserManager(t, true)
+	serviceUserHomeDir = func() (string, error) { return home, nil }
+	serviceExecutablePath = func() (string, error) { return "/opt/no-mistakes/bin/no-mistakes", nil }
+	unitPath := systemdUserServicePath(p)
+	if err := os.MkdirAll(filepath.Dir(unitPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const stale = "[Service]\nExecStart=/old/no-mistakes daemon run\n"
+	if err := os.WriteFile(unitPath, []byte(stale), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var commands []string
+	serviceCommandRunner = func(name string, args ...string) ([]byte, error) {
+		commands = append(commands, name+" "+strings.Join(args, " "))
+		if name == "systemctl" {
+			const msg = "exit status 1: Failed to connect to bus: No such file or directory"
+			return []byte(msg), fmt.Errorf("%s", msg)
+		}
+		return nil, nil
+	}
+	daemonHealthCheck = func(*paths.Paths) (bool, error) { return true, nil }
+	guardCalls := 0
+
+	_, err := StartGuarded(p, func() error {
+		guardCalls++
+		return nil
+	})
+	if err == nil || err.Error() != "daemon already running" {
+		t.Fatalf("StartGuarded error = %v, want daemon already running", err)
+	}
+	if guardCalls != 0 {
+		t.Fatalf("ran the active-run guard %d times for a unit no service manager can load", guardCalls)
+	}
+	if len(commands) != 0 {
+		t.Fatalf("ran service commands on a host without a systemd user manager: %v", commands)
+	}
+	data, readErr := os.ReadFile(unitPath)
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if string(data) != stale {
+		t.Fatalf("unit file = %q, want the stale unit left as it was", data)
+	}
+}
+
+// stubLinuxHostWithoutUserManager makes the real reachability check see a
+// Linux host booted with systemd where `systemctl --user` reaches no user
+// manager: no session bus address and an empty runtime dir, with or without
+// the systemctl binary. Call it after stubServiceRuntime, whose cleanup
+// restores runtimeGOOS and systemdUserManagerReachable.
+func stubLinuxHostWithoutUserManager(t *testing.T, systemctl bool) {
+	t.Helper()
+	oldLookPath, oldMarker := systemdLookPath, systemdBootedMarker
+	t.Cleanup(func() { systemdLookPath, systemdBootedMarker = oldLookPath, oldMarker })
+	runtimeGOOS = "linux"
+	systemdUserManagerReachable = defaultSystemdUserManagerReachable
+	systemdLookPath = func(file string) (string, error) {
+		if systemctl && file == "systemctl" {
+			return "/usr/bin/systemctl", nil
+		}
+		return "", exec.ErrNotFound
+	}
+	systemdBootedMarker = filepath.Join(t.TempDir(), "run", "systemd", "system")
+	if err := os.MkdirAll(systemdBootedMarker, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("DBUS_SESSION_BUS_ADDRESS", "")
+	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
 }
