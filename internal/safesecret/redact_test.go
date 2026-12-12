@@ -164,6 +164,11 @@ func TestRedactSecretKeyAssignments(t *testing.T) {
 		{"unquoted yaml _TOKEN", "env:\n  DEPLOY_TOKEN: opaque1234567890abcdef\n  OTHER: x", "opaque1234567890abcdef"},
 		{"unquoted yaml _KEY with symbols", "SERVICE_ROLE_KEY: s3cr3t!@#$%&*value", "s3cr3t!@#$%&*value"},
 		{"unquoted yaml _KEY with a comment", "SERVICE_ROLE_KEY: opaque1234567890abcdef  # rotated monthly\r\n", "opaque1234567890abcdef"},
+		{"single-quoted yaml _PASSWORD with a doubled quote", `DB_PASSWORD: 'abcdefghijklmnop''rest-of-password'`, "rest-of-password"},
+		{"single-quoted yaml _PASSWORD with a doubled quote and backslashes", `DB_PASSWORD: 'ab\cd\ef''gh\ij\kl'`, `gh\ij\kl`},
+		{"unquoted yaml _TOKEN ending in )", "DEPLOY_TOKEN: opaque1234567890abcdef)", "opaque1234567890abcdef"},
+		{"unquoted yaml _TOKEN ending in ,", "DEPLOY_TOKEN: opaque1234567890abcdef,", "opaque1234567890abcdef"},
+		{"unquoted yaml _TOKEN ending in ;", "DEPLOY_TOKEN: opaque1234567890abcdef;", "opaque1234567890abcdef"},
 	}
 	for _, tt := range tests {
 		for name, redact := range map[string]func(string) string{"Redact": Redact, "RedactEvidence": RedactEvidence} {
@@ -187,6 +192,8 @@ func TestRedactKeepsNonSecretKeyAssignments(t *testing.T) {
 		"const SESSION_TOKEN = generateSessionToken()",
 		"SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY,",
 		"  SESSION_TOKEN: generateSessionToken()",
+		"  SESSION_TOKEN: generateSessionToken(),",
+		"  SECRET_TOKEN: os.environ[\"SECRET_TOKEN\"];",
 		"  DEPLOY_TOKEN: ${{ secrets.DEPLOY_TOKEN }}",
 		"X_KEY=$OTHER_VAR_NAME_LONG",
 		"DEPLOY_TOKEN: short",

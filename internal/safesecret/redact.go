@@ -8,7 +8,10 @@
 // here and not in intent.
 package safesecret
 
-import "regexp"
+import (
+	"regexp"
+	"strings"
+)
 
 // patterns are intentionally loose - we'd rather redact a few innocent strings
 // than leak a real key.
@@ -22,17 +25,13 @@ var patterns = []*regexp.Regexp{
 	// the value. A backslash can also be a literal character (single-quoted
 	// YAML, a shell double-quoted string), so a value that reaches 12
 	// characters only when each backslash counts on its own, up to the first
-	// quote, is a match too.
-	regexp.MustCompile(`(?i)\b` + secretSuffixName + `['"]?\s*[:=]\s*(?:'(?:[^'\\\r\n]|\\.){12,}|'[^'\r\n]{12,}|"(?:[^"\\\r\n]|\\.){12,}|"[^"\r\n]{12,})`),
+	// quote, is a match too. In a single-quoted value a doubled quote ('') is
+	// part of the value (YAML's escape, shell concatenation).
+	regexp.MustCompile(`(?i)\b` + secretSuffixName + `['"]?\s*[:=]\s*(?:'(?:[^'\\\r\n]|\\.|''){12,}|'(?:[^'\r\n]|''){12,}|"(?:[^"\\\r\n]|\\.){12,}|"[^"\r\n]{12,})`),
 	// The dotenv / shell form, NAME_TOKEN=..., with no space around the '=',
 	// so code such as SESSION_TOKEN = newToken() stays. A leading $ is a
 	// reference to another variable, not a value.
 	regexp.MustCompile(`(?i)\b` + secretSuffixName + `=[^\s'"$][^\s'"]{11,}`),
-	// The unquoted YAML form, DEPLOY_TOKEN: opaque..., where the value is the
-	// last thing on its line (a trailing # comment aside). A value that starts
-	// with $ (${{ secrets.X }}, $VAR) or ends in ',', ';' or ')' is a
-	// reference or code (process.env.X_KEY,), not a value.
-	regexp.MustCompile(`(?im)\b` + secretSuffixName + `['"]?:[ \t]+[^\s'"$]\S{10,}[^\s,;)](?:[ \t]+#[^\r\n]*)?[ \t\r]*$`),
 	regexp.MustCompile(`(?i)(api[_-]?key|access[_-]?token|secret[_-]?(?:key|token)?|password|passwd|bearer|authorization)\s*[:=]\s*['"]?([A-Za-z0-9_\-./+=]{12,})`),
 	regexp.MustCompile(`sk-[A-Za-z0-9]{20,}`),
 	regexp.MustCompile(`ghp_[A-Za-z0-9]{20,}`),
@@ -43,6 +42,18 @@ var patterns = []*regexp.Regexp{
 	// Supabase secret keys. The sb_publishable_ keys are public.
 	regexp.MustCompile(`sb_secret_[A-Za-z0-9_\-]{16,}`),
 }
+
+// unquotedYAMLAssignment is the unquoted YAML form, DEPLOY_TOKEN: opaque...,
+// where the value is the last thing on its line (a trailing # comment aside).
+// A value that starts with $ (${{ secrets.X }}, $VAR) is a reference. It runs
+// before patterns so the generic pattern cannot cut the value at a symbol.
+var unquotedYAMLAssignment = regexp.MustCompile(`(?im)\b` + secretSuffixName + `['"]?:[ \t]+([^\s'"$]\S{11,})(?:[ \t]+#[^\r\n]*)?[ \t\r]*$`)
+
+// codeReference is a value that is code, not a literal, when it ends in ',',
+// ';' or ')': an identifier with at least one member access, index or call
+// (process.env.X_KEY, os.environ["X"], newToken()). A value with no such
+// access, such as opaque1234567890abcdef), is a literal plain YAML value.
+var codeReference = regexp.MustCompile(`^[A-Za-z_][\w$]*(?:\??\.[A-Za-z_$][\w$]*|\[.*\]|\(.*\))+[,;]?$`)
 
 // secretSuffixName needs at least one word before the suffix, so a bare
 // "key:" or "token =" is left to the generic pattern.
@@ -83,6 +94,13 @@ const (
 
 // Redact returns text with likely credentials replaced by [REDACTED].
 func Redact(text string) string {
+	text = unquotedYAMLAssignment.ReplaceAllStringFunc(text, func(m string) string {
+		value := unquotedYAMLAssignment.FindStringSubmatch(m)[1]
+		if strings.ContainsAny(value[len(value)-1:], ",;)") && codeReference.MatchString(value) {
+			return m
+		}
+		return "[REDACTED]"
+	})
 	for _, pat := range patterns {
 		text = pat.ReplaceAllString(text, "[REDACTED]")
 	}
