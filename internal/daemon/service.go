@@ -438,6 +438,14 @@ func installManagedService(p *paths.Paths) (bool, error) {
 	if serviceManagerBypassed() {
 		return false, nil
 	}
+	// A Linux host without a systemd user manager (a container, WSL without
+	// systemd, a CI job without a user session) has no managed start to copy,
+	// so it counts as a platform without a service manager: the detached
+	// daemon is the primary start, keeps the caller's environment, and gets no
+	// warning about a service that cannot run there.
+	if runtimeGOOS == "linux" && !systemdUserManagerReachable() {
+		return false, nil
+	}
 	exe, err := serviceExecutablePath()
 	if err != nil {
 		return false, fmt.Errorf("resolve executable: %w", err)

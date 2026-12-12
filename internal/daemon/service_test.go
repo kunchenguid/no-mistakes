@@ -1753,7 +1753,9 @@ func stubServiceRuntime(t *testing.T) func() {
 	oldHealthCheck := daemonHealthCheck
 	oldServiceBypass := serviceManagerBypassed
 	oldFallbackEnviron := managedFallbackEnviron
+	oldUserManagerReachable := systemdUserManagerReachable
 	serviceManagerBypassed = func() bool { return false }
+	systemdUserManagerReachable = func() bool { return true }
 	// A fallback child is this test binary, which picks its helper role from
 	// variables the managed environment deliberately does not carry over.
 	managedFallbackEnviron = func(p *paths.Paths) []string {
@@ -1782,5 +1784,6 @@ func stubServiceRuntime(t *testing.T) func() {
 		daemonHealthCheck = oldHealthCheck
 		serviceManagerBypassed = oldServiceBypass
 		managedFallbackEnviron = oldFallbackEnviron
+		systemdUserManagerReachable = oldUserManagerReachable
 	}
 }

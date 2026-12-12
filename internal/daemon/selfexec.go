@@ -120,8 +120,9 @@ func StartGuarded(p *paths.Paths, beforeRestart func() error) (StartResult, erro
 		return StartResult{}, err
 	}
 	var managedErr error
-	// A detached daemon that is the only way to start (no service manager, or
-	// one bypassed) keeps the caller's environment. One that replaces a failed
+	// A detached daemon that is the only way to start (no service manager,
+	// including a Linux host without a reachable systemd user manager, or one
+	// bypassed) keeps the caller's environment. One that replaces a failed
 	// managed start gets the managed environment instead, read before the
 	// cleanup below can remove the service definition it comes from.
 	fallbackEnv := os.Environ()

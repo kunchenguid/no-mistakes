@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"os/user"
 	"path/filepath"
 	"runtime"
@@ -283,5 +284,156 @@ func assertLaunchEnv(t *testing.T, env []string, want map[string]string) {
 	sort.Strings(missing)
 	if len(extra) > 0 || len(missing) > 0 {
 		t.Fatalf("daemon environment differs from the managed environment:\n  not expected: %v\n  wrong or missing: %v", extra, missing)
+	}
+}
+
+// A Linux host where `systemctl --user` cannot reach a user manager (a
+// container, WSL without systemd, a CI job without a user session) counts as
+// having no service manager. The checks are what systemctl itself needs.
+func TestSystemdUserManagerReachable(t *testing.T) {
+	tests := []struct {
+		name         string
+		systemctl    bool
+		booted       bool
+		runtimeDir   []string
+		busAddress   string
+		noRuntimeDir bool
+		want         bool
+	}{
+		{name: "no systemctl binary", booted: true, runtimeDir: []string{"systemd/private"}, want: false},
+		{name: "systemd is not the init system", systemctl: true, runtimeDir: []string{"systemd/private"}, want: false},
+		{name: "no runtime dir and no session bus", systemctl: true, booted: true, noRuntimeDir: true, want: false},
+		{name: "runtime dir without a user manager", systemctl: true, booted: true, runtimeDir: []string{}, want: false},
+		{name: "user manager private socket", systemctl: true, booted: true, runtimeDir: []string{"systemd/private"}, want: true},
+		{name: "user bus socket", systemctl: true, booted: true, runtimeDir: []string{"bus"}, want: true},
+		{name: "session bus address", systemctl: true, booted: true, noRuntimeDir: true, busAddress: "unix:path=/run/user/1000/bus", want: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			oldLookPath, oldMarker := systemdLookPath, systemdBootedMarker
+			t.Cleanup(func() { systemdLookPath, systemdBootedMarker = oldLookPath, oldMarker })
+			systemdLookPath = func(file string) (string, error) {
+				if tt.systemctl && file == "systemctl" {
+					return "/usr/bin/systemctl", nil
+				}
+				return "", exec.ErrNotFound
+			}
+			systemdBootedMarker = filepath.Join(t.TempDir(), "run", "systemd", "system")
+			if tt.booted {
+				if err := os.MkdirAll(systemdBootedMarker, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			t.Setenv("DBUS_SESSION_BUS_ADDRESS", tt.busAddress)
+			if tt.noRuntimeDir {
+				t.Setenv("XDG_RUNTIME_DIR", "")
+			} else {
+				runtimeDir := t.TempDir()
+				for _, name := range tt.runtimeDir {
+					path := filepath.Join(runtimeDir, filepath.FromSlash(name))
+					if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(path, nil, 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				t.Setenv("XDG_RUNTIME_DIR", runtimeDir)
+			}
+
+			if got := defaultSystemdUserManagerReachable(); got != tt.want {
+				t.Fatalf("defaultSystemdUserManagerReachable() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+// On a Linux host without a systemd user manager the detached daemon is the
+// primary start. It keeps the caller's environment, reports no managed
+// failure, installs no unit, and still runs in NM_HOME. The systemctl errors
+// are what such a host prints if the install is tried anyway.
+func TestStartOnLinuxWithoutSystemdUserManagerIsThePrimaryDetachedStart(t *testing.T) {
+	tests := []struct {
+		name           string
+		systemctl      bool
+		systemctlError string
+	}{
+		{
+			name:           "systemctl missing",
+			systemctlError: `exec: "systemctl": executable file not found in $PATH`,
+		},
+		{
+			name:           "user bus unreachable",
+			systemctl:      true,
+			systemctlError: "exit status 1: Failed to connect to bus: No such file or directory",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := paths.WithRoot(filepath.Join(t.TempDir(), "nm-home"))
+			if err := p.EnsureDirs(); err != nil {
+				t.Fatal(err)
+			}
+			home := t.TempDir()
+			capturePath := filepath.Join(t.TempDir(), "launch.json")
+
+			cleanup := stubServiceRuntime(t)
+			defer cleanup()
+			oldLookPath, oldMarker := systemdLookPath, systemdBootedMarker
+			t.Cleanup(func() { systemdLookPath, systemdBootedMarker = oldLookPath, oldMarker })
+			runtimeGOOS = "linux"
+			systemdUserManagerReachable = defaultSystemdUserManagerReachable
+			systemdLookPath = func(file string) (string, error) {
+				if tt.systemctl && file == "systemctl" {
+					return "/usr/bin/systemctl", nil
+				}
+				return "", exec.ErrNotFound
+			}
+			systemdBootedMarker = filepath.Join(t.TempDir(), "run", "systemd", "system")
+			if err := os.MkdirAll(systemdBootedMarker, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("DBUS_SESSION_BUS_ADDRESS", "")
+			t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+			serviceUserHomeDir = func() (string, error) { return home, nil }
+			serviceExecutablePath = func() (string, error) { return "/opt/no-mistakes/bin/no-mistakes", nil }
+			var commands []string
+			serviceCommandRunner = func(name string, args ...string) ([]byte, error) {
+				commands = append(commands, name+" "+strings.Join(args, " "))
+				if name == "systemctl" {
+					return []byte(tt.systemctlError), fmt.Errorf("%s", tt.systemctlError)
+				}
+				return nil, nil
+			}
+			t.Setenv("GIT_CONFIG_PARAMETERS", agentCallerEnv["GIT_CONFIG_PARAMETERS"])
+			t.Setenv("NM_DAEMON_HELPER_PROCESS", "capture-env")
+			t.Setenv("NM_CAPTURE_LAUNCH_FILE", capturePath)
+			daemonHealthCheck = func(*paths.Paths) (bool, error) {
+				_, err := os.Stat(capturePath)
+				return err == nil, nil
+			}
+
+			result, err := StartGuarded(p, nil)
+			if err != nil {
+				t.Fatalf("StartGuarded: %v", err)
+			}
+			if result.ManagedFailure != nil {
+				t.Fatalf("ManagedFailure = %v, want nil on a host without a systemd user manager", result.ManagedFailure)
+			}
+			for _, command := range commands {
+				if strings.HasPrefix(command, "systemctl ") {
+					t.Fatalf("ran %q on a host without a systemd user manager; all commands: %v", command, commands)
+				}
+			}
+			if _, err := os.Stat(systemdUserServicePath(p)); !os.IsNotExist(err) {
+				t.Fatalf("systemd unit written on a host without a user manager, stat err = %v", err)
+			}
+
+			launch := readCapturedLaunch(t, capturePath)
+			assertSameDir(t, launch.Dir, p.Root())
+			if want := "GIT_CONFIG_PARAMETERS=" + agentCallerEnv["GIT_CONFIG_PARAMETERS"]; !slices.Contains(launch.Env, want) {
+				t.Fatalf("daemon environment lost the caller's variables, want %q in %v", want, launch.Env)
+			}
+		})
 	}
 }
