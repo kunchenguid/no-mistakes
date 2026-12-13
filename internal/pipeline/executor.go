@@ -349,7 +349,7 @@ func (e *Executor) RespondWithOverrides(step types.StepName, action types.Approv
 	}
 	e.mu.Lock()
 	if !e.waiting {
-		if refusal := e.reviewTooLateRefusal(step, findingIDs, ignoreFindingIDs); refusal != nil {
+		if refusal := e.reviewTooLateRefusal(step, e.waitingFindings, findingIDs, ignoreFindingIDs); refusal != nil {
 			e.mu.Unlock()
 			return RespondDispositions{}, refusal
 		}
@@ -357,7 +357,7 @@ func (e *Executor) RespondWithOverrides(step types.StepName, action types.Approv
 		return RespondDispositions{}, fmt.Errorf("no step awaiting approval")
 	}
 	if step != e.waitingStep {
-		if refusal := e.reviewTooLateRefusal(step, findingIDs, ignoreFindingIDs); refusal != nil {
+		if refusal := e.reviewTooLateRefusal(step, e.waitingFindings, findingIDs, ignoreFindingIDs); refusal != nil {
 			e.mu.Unlock()
 			return RespondDispositions{}, refusal
 		}
@@ -440,7 +440,7 @@ func (e *Executor) RespondWithOverrides(step types.StepName, action types.Approv
 		}
 		split, err := splitFixResponse(e.waitingFindings, rounds, findingIDs, ignoreFindingIDs)
 		if err != nil {
-			if refusal := e.reviewTooLateRefusal(step, findingIDs, ignoreFindingIDs); refusal != nil {
+			if refusal := e.reviewTooLateRefusal(step, e.waitingFindings, findingIDs, ignoreFindingIDs); refusal != nil {
 				e.mu.Unlock()
 				return RespondDispositions{}, refusal
 			}
@@ -617,10 +617,14 @@ func (e *Executor) reviewGateState() (status types.StepStatus, findingsJSON stri
 // reviewTooLateRefusal is the distinct refusal for a response that targets the
 // Review step after its gate has closed. It fires in two shapes: the response
 // names the Review step, or (sent at a later gate, which is where an unnamed
-// response would bind) it carries finding IDs the closed review showed. Every
-// other response keeps its generic refusal, and a run whose review has not
-// closed is never refused by this path - too early is not too late.
-func (e *Executor) reviewTooLateRefusal(step types.StepName, findingIDs, ignoreFindingIDs []string) *ReviewTooLateError {
+// response would bind) it carries finding IDs the closed review showed. bound
+// is the findings payload of the gate the response was being validated
+// against, empty when none is parked: an ID that gate also shows is the
+// gate's own business, so only IDs the bound gate cannot answer are refused
+// as too late, and the refusal names just those. Every other response keeps
+// its generic refusal, and a run whose review has not closed is never refused
+// by this path - too early is not too late.
+func (e *Executor) reviewTooLateRefusal(step types.StepName, boundFindingsJSON string, findingIDs, ignoreFindingIDs []string) *ReviewTooLateError {
 	if step == types.StepReview {
 		status, _, closed := e.reviewGateState()
 		if closed {
@@ -639,9 +643,18 @@ func (e *Executor) reviewTooLateRefusal(step types.StepName, findingIDs, ignoreF
 	if !parsed {
 		return nil
 	}
+	atBound := make(map[string]bool)
+	if bound, boundParsed := parseGateFindingIDs(boundFindingsJSON); boundParsed {
+		for _, id := range bound {
+			atBound[id] = true
+		}
+	}
 	var late []string
 	for _, id := range append(append([]string{}, findingIDs...), ignoreFindingIDs...) {
 		id = strings.TrimSpace(id)
+		if atBound[id] {
+			continue
+		}
 		for _, shownID := range shown {
 			if shownID == id {
 				late = append(late, id)

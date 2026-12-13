@@ -3,7 +3,9 @@ package pipeline
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/kunchenguid/no-mistakes/internal/config"
@@ -18,8 +20,21 @@ func lateReviewFix(exec *Executor, step types.StepName) error {
 	return err
 }
 
+// lateReviewFixAt sends a fix selection naming exactly the given findings.
+func lateReviewFixAt(exec *Executor, step types.StepName, ids []string) error {
+	_, err := exec.RespondWithOverrides(step, types.ActionFix, ids, nil, nil, nil, "")
+	return err
+}
+
 // testGateFindings parks the later gate with its own ask-user finding.
 const testGateFindings = `{"findings":[{"id":"regression-suite-drift","severity":"warning","file":"y.go","line":8,"description":"the tested head moved","action":"ask-user"}]}`
+
+// sharedIDTestGateFindings parks the later gate with its own finding plus one
+// whose ID the closed review gate also showed: content-derived finding IDs can
+// legitimately collide across gates.
+const sharedIDTestGateFindings = `{"findings":[` +
+	`{"id":"journal-version-deduplication","severity":"warning","file":"t.go","line":2,"description":"own test finding","action":"ask-user"},` +
+	`{"id":"regression-suite-drift","severity":"warning","file":"y.go","line":8,"description":"the tested head moved","action":"ask-user"}]}`
 
 // approveClosedReview runs a review gate to completion so a later step owns the
 // run, which is the state a late accepted Review finding arrives in.
@@ -308,4 +323,102 @@ func TestExecutor_LateReviewFixInARetryRunIsRefusedAsTooLate(t *testing.T) {
 	if err := waitDone(t, done); err != nil {
 		t.Fatalf("continuation did not complete cleanly after the refused late fix: %v", err)
 	}
+}
+
+// A fix selection that omits a finding the bound gate itself shows keeps the
+// gate's own correctable refusal even when the selection also names a finding
+// the closed review showed: the final too-late error must never hide a
+// response a corrected resend could still record at that gate.
+func TestExecutor_SharedIDIncompleteSelectionKeepsTheBoundGatesOwnRefusal(t *testing.T) {
+	database, p, run, repo := setupTest(t)
+	review := &adaptiveCallStep{
+		name: types.StepReview,
+		fn: func(*StepContext) (*StepOutcome, error) {
+			return &StepOutcome{NeedsApproval: true, Findings: declinedTestFindings}, nil
+		},
+	}
+	var testRuns atomic.Int32
+	test := &adaptiveCallStep{
+		name: types.StepTest,
+		fn: func(*StepContext) (*StepOutcome, error) {
+			if testRuns.Add(1) > 1 {
+				return &StepOutcome{ExitCode: 0}, nil
+			}
+			return &StepOutcome{NeedsApproval: true, Findings: sharedIDTestGateFindings}, nil
+		},
+	}
+	exec := NewExecutor(database, p, nil, nil, []Step{review, test}, nil)
+	done := make(chan error, 1)
+	go func() { done <- exec.Execute(context.Background(), run, repo, t.TempDir()) }()
+	approveClosedReview(t, exec, database, run.ID, done)
+	waitForStepStatus(t, database, run.ID, types.StepTest, types.StepStatusAwaitingApproval)
+
+	_, err := exec.RespondWithOverrides(types.StepTest, types.ActionFix, []string{"journal-version-deduplication"}, nil, nil, nil, "")
+	var tooLate *ReviewTooLateError
+	if errors.As(err, &tooLate) {
+		t.Fatalf("refusal = %q, want the gate's own correctable refusal, not the final too-late error", tooLate.Message)
+	}
+	var refusal *RespondRefusal
+	if !errors.As(err, &refusal) {
+		t.Fatalf("incomplete selection at the bound gate = %v, want a structured gate refusal", err)
+	}
+	if !slices.Equal(refusal.Missing, []string{"regression-suite-drift"}) {
+		t.Fatalf("missing = %v, want the gate's own unaddressed finding", refusal.Missing)
+	}
+	if !strings.Contains(refusal.Message, "not addressed") {
+		t.Fatalf("refusal = %q, want the gate's own incomplete-selection wording", refusal.Message)
+	}
+
+	// The corrected selection is accepted at its own gate and the run completes.
+	if _, err := exec.RespondWithOverrides(types.StepTest, types.ActionFix, []string{"journal-version-deduplication", "regression-suite-drift"}, nil, nil, nil, ""); err != nil {
+		t.Fatalf("the corrected selection was not accepted at its own gate: %v", err)
+	}
+	if err := waitDone(t, done); err != nil {
+		t.Fatalf("run did not complete after the corrected selection: %v", err)
+	}
+}
+
+// A selection naming both a foreign closed-review ID and an ID the bound gate
+// shows is refused as too late naming only the foreign ID: the shared ID is
+// the bound gate's own business, and the gate still answers afterwards.
+func TestExecutor_MixedSelectionIsRefusedAsTooLateNamingOnlyTheForeignID(t *testing.T) {
+	database, p, run, repo := setupTest(t)
+	// The closed review showed the shared ID and a foreign one; the parked test
+	// gate shows the shared ID and its own.
+	reviewFindings := `{"findings":[` +
+		`{"id":"journal-version-deduplication","severity":"error","file":"x.js","line":497,"description":"dedup checks only the last event","action":"ask-user"},` +
+		`{"id":"stale-review-note","severity":"warning","file":"r.go","line":11,"description":"superseded note","action":"ask-user"}]}`
+	review := &adaptiveCallStep{
+		name: types.StepReview,
+		fn: func(*StepContext) (*StepOutcome, error) {
+			return &StepOutcome{NeedsApproval: true, Findings: reviewFindings}, nil
+		},
+	}
+	test := &adaptiveCallStep{
+		name: types.StepTest,
+		fn: func(*StepContext) (*StepOutcome, error) {
+			return &StepOutcome{NeedsApproval: true, Findings: sharedIDTestGateFindings}, nil
+		},
+	}
+	exec := NewExecutor(database, p, nil, nil, []Step{review, test}, nil)
+	done := make(chan error, 1)
+	go func() { done <- exec.Execute(context.Background(), run, repo, t.TempDir()) }()
+	approveClosedReview(t, exec, database, run.ID, done)
+	waitForStepStatus(t, database, run.ID, types.StepTest, types.StepStatusAwaitingApproval)
+
+	err := lateReviewFixAt(exec, types.StepTest, []string{"journal-version-deduplication", "stale-review-note", "regression-suite-drift"})
+	var refusal *ReviewTooLateError
+	if !errors.As(err, &refusal) {
+		t.Fatalf("mixed selection = %v, want a structured too-late error", err)
+	}
+	if !strings.Contains(refusal.Message, "stale-review-note") || !strings.Contains(refusal.Message, "too late") {
+		t.Fatalf("refusal = %q, want the too-late wording naming the foreign ID", refusal.Message)
+	}
+	if strings.Contains(refusal.Message, "regression-suite-drift") || strings.Contains(refusal.Message, "journal-version-deduplication") {
+		t.Fatalf("refusal = %q, want only the foreign ID named, not an ID the bound gate can answer", refusal.Message)
+	}
+	if _, err := exec.RespondWithOverrides(types.StepTest, types.ActionApprove, nil, nil, nil, nil, ""); err != nil {
+		t.Fatalf("the parked test gate no longer accepted a response: %v", err)
+	}
+	waitDone(t, done)
 }
