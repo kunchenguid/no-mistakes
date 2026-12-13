@@ -567,3 +567,60 @@ func TestAnswerReviewQuestionRefusesAnIncompleteQuestionHistory(t *testing.T) {
 		t.Fatalf("read answers file: %v", readErr)
 	}
 }
+
+// TestAnswerReviewQuestionTooLateNoteDoesNotDenyTheRecording covers the window
+// where the review gate closes before a late answer lands - the recovered-gate
+// reconciler completing a parked review, or an operator approving it. The
+// handler appends the answer first, so the executor's too-late refusal arrives
+// after the recording; echoing its "nothing was recorded" clause into a note
+// that leads with "recorded" tells the operator their answer was discarded.
+func TestAnswerReviewQuestionTooLateNoteDoesNotDenyTheRecording(t *testing.T) {
+	m, p, runID, exec := liveParkedGateFixture(t)
+	appendAgentQuestionLine(t, conversationDir(p, runID), `{"id":"q1","question":"keep the legacy route?","options":["keep","remove"]}`)
+
+	if err := exec.Respond(types.StepReview, types.ActionApprove, nil); err != nil {
+		t.Fatalf("approve the parked review gate: %v", err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		steps, readErr := m.db.GetStepsByRun(runID)
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		closed := false
+		for _, s := range steps {
+			if s.StepName == types.StepReview && s.Status == types.StepStatusCompleted {
+				closed = true
+			}
+		}
+		if closed {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the approved review gate never closed")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	result, err := m.HandleAnswerReviewQuestion(runID, "q1", "keep", "captain")
+	if err != nil {
+		t.Fatalf("answer q1: %v", err)
+	}
+	if !result.OK || !result.ClosedLast || result.Resumed {
+		t.Fatalf("result = %+v, want ok and closed_last without a resume: the gate had already closed", result)
+	}
+	if !strings.Contains(result.Note, "recorded") || !strings.Contains(result.Note, "had already closed") {
+		t.Fatalf("note = %q, want the closed-review cause next to the recording", result.Note)
+	}
+	if strings.Contains(result.Note, "nothing was recorded") {
+		t.Fatalf("note = %q, want no clause contradicting the leading recorded", result.Note)
+	}
+	// The answer survived on disk either way.
+	conv, err := reviewqa.Load(conversationDir(p, runID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(conv.Open()) != 0 || len(conv.Answered()) != 1 {
+		t.Fatalf("conversation = %+v, want the answer on disk and nothing open", conv)
+	}
+}

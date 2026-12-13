@@ -588,6 +588,14 @@ func (e *Executor) reviewGateState() (status types.StepStatus, findingsJSON stri
 		}
 		if s.FindingsJSON != nil {
 			findingsJSON = *s.FindingsJSON
+		} else if s.CarriedFrom != nil && *s.CarriedFrom != "" {
+			// A retried run carries the closed review row without its findings
+			// payload, so the closed review's own shown IDs are read through
+			// carried_from. Without this, the unnamed fix response re-sent to a
+			// continuation run degrades to the generic refusal.
+			if src, srcErr := e.db.GetStepResult(*s.CarriedFrom); srcErr == nil && src != nil && src.FindingsJSON != nil {
+				findingsJSON = *src.FindingsJSON
+			}
 		}
 		switch s.Status {
 		case types.StepStatusCompleted, types.StepStatusSkipped, types.StepStatusFailed:

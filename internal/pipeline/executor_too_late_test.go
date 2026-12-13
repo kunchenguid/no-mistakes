@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/kunchenguid/no-mistakes/internal/config"
 	"github.com/kunchenguid/no-mistakes/internal/db"
 	"github.com/kunchenguid/no-mistakes/internal/types"
 )
@@ -245,4 +246,66 @@ func TestExecutor_ReviewPrefixedIDShownAtTheBoundGateKeepsItsOwnValidation(t *te
 		t.Fatalf("a finding ID shared with the closed review must still be answerable at its own gate: %v", err)
 	}
 	waitDone(t, done)
+}
+
+// A late fix naming a finding the closed review showed is refused with the
+// distinct too-late wording in a retry (continuation) run too. A continuation
+// carries the closed review row WITHOUT the source's findings payload, so the
+// closed review's shown IDs are resolved through carried_from; without that,
+// the response re-sent to the continuation's parked gate degrades to the
+// generic refusal a driver can read as already resolved.
+func TestExecutor_LateReviewFixInARetryRunIsRefusedAsTooLate(t *testing.T) {
+	database, p, _, repo := setupTest(t)
+	names := []types.StepName{types.StepRebase, types.StepReview, types.StepTest, types.StepDocument}
+	source := failedSourceRun(t, database, repo, names, types.StepTest)
+	sourceSteps, err := database.GetStepsByRun(source.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := database.SetStepFindings(sourceSteps[1].ID, declinedTestFindings); err != nil {
+		t.Fatal(err)
+	}
+
+	continuation, err := database.InsertRun(repo.ID, "feature", "abc123", "def456")
+	if err != nil {
+		t.Fatal(err)
+	}
+	test := &adaptiveCallStep{
+		name: types.StepTest,
+		fn: func(*StepContext) (*StepOutcome, error) {
+			return &StepOutcome{NeedsApproval: true, Findings: testGateFindings}, nil
+		},
+	}
+	exec := NewExecutor(database, p, &config.Config{}, nil, []Step{
+		newPassStep(types.StepRebase), newPassStep(types.StepReview), test, newPassStep(types.StepDocument),
+	}, nil)
+	exec.SetRetrySource(source.ID)
+	done := make(chan error, 1)
+	go func() { done <- exec.Execute(context.Background(), continuation, repo, t.TempDir()) }()
+	waitForStepStatus(t, database, continuation.ID, types.StepTest, types.StepStatusAwaitingApproval)
+
+	// No --step: the response binds to the parked test gate and names a finding
+	// the source run's closed review showed.
+	err = lateReviewFix(exec, types.StepTest)
+	if err == nil {
+		t.Fatal("a late review finding ID was accepted at a continuation run's gate")
+	}
+	var refusal *ReviewTooLateError
+	if !errors.As(err, &refusal) {
+		t.Fatalf("late review finding ID in the continuation = %v, want the distinct too-late error", err)
+	}
+	if !strings.Contains(refusal.Message, "too late") {
+		t.Fatalf("refusal = %q, want the distinct too-late wording", refusal.Message)
+	}
+	if strings.Contains(refusal.Message, "not shown at this gate") {
+		t.Fatalf("refusal = %q, want more than the generic unknown-ID wording", refusal.Message)
+	}
+
+	// The continuation's own gate is untouched and still answers.
+	if _, err := exec.RespondWithOverrides(types.StepTest, types.ActionApprove, nil, nil, nil, nil, ""); err != nil {
+		t.Fatalf("the parked test gate no longer accepted a response: %v", err)
+	}
+	if err := waitDone(t, done); err != nil {
+		t.Fatalf("continuation did not complete cleanly after the refused late fix: %v", err)
+	}
 }
