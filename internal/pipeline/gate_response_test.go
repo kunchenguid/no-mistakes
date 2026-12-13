@@ -296,6 +296,30 @@ func TestExecutor_UserFixLogReportsTheRealSelection(t *testing.T) {
 	}
 }
 
+// A user-added finding is sent to the fixer, so it is part of the selection
+// the log reports even when every gate finding was ignored.
+func TestExecutor_UserFixLogCountsAddedFindings(t *testing.T) {
+	exec, database, p, run, _, done := parkFixGate(t, types.StepReview)
+
+	added := []types.Finding{{Description: "repair the parser"}}
+	if _, err := exec.RespondWithOverrides(types.StepReview, types.ActionFix, nil, []string{"R1", "R2", "R3"}, nil, added, ""); err != nil {
+		t.Fatal(err)
+	}
+	waitForStepStatus(t, database, run.ID, types.StepReview, types.StepStatusFixReview)
+	if err := exec.Respond(types.StepReview, types.ActionApprove, nil); err != nil {
+		t.Fatal(err)
+	}
+	waitExecutorDone(t, done)
+
+	data, err := os.ReadFile(filepath.Join(p.RunLogDir(run.ID), "review.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "(1 finding selected)") {
+		t.Fatalf("log does not report 1 finding selected:\n%s", data)
+	}
+}
+
 // The refusal happens before the gate is resolved, so the response can be
 // corrected and sent again.
 func TestExecutor_FixResponseRefusalLeavesTheGateParked(t *testing.T) {

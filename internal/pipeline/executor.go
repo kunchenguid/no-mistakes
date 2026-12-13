@@ -1047,7 +1047,7 @@ func (e *Executor) Resume(ctx context.Context, run *db.Run, repo *db.Repo, workD
 			}
 			e.emitStepEvent(ipc.EventStepStarted, run, repo, gate.step.Name(), string(types.StepStatusRunning))
 		} else {
-			telemetry.Track("fix", e.fixTelemetryFields("user", gate.step.Name(), len(response.findingIDs), 0))
+			telemetry.Track("fix", e.fixTelemetryFields("user", gate.step.Name(), len(response.findingIDs)+len(response.addedFindings), 0))
 			selected, merged, outstandingFindings, selectedForPersistence := normalizeFixSelection(gate.findings, response, gate.step.Name() == types.StepReview)
 			selectedOutstandingIDs := gate.selectedOutstandingIDs
 			if gate.step.Name() == types.StepReview {
@@ -1988,10 +1988,10 @@ rounds:
 				return false, "", fmt.Errorf("step %s: %s", stepName, abortError)
 
 			case types.ActionFix:
-				telemetry.Track("fix", e.fixTelemetryFields("user", stepName, len(response.findingIDs), 0))
+				telemetry.Track("fix", e.fixTelemetryFields("user", stepName, len(response.findingIDs)+len(response.addedFindings), 0))
 				// Fix - mark step as fixing, resume execution timer, re-execute.
 				phaseStart = time.Now()
-				selectedCount := len(response.findingIDs)
+				selectedCount := len(response.findingIDs) + len(response.addedFindings)
 				writeLog(fmt.Sprintf("user-fix round starting after round %d (%d %s selected)", roundNum, selectedCount, pluralize(selectedCount, "finding", "findings")))
 				if dbErr := e.db.StartStepFixRound(sr.ID, autoFixLimit); dbErr != nil {
 					slog.Warn("failed to start step fix round in db", "step", stepName, "error", dbErr)
