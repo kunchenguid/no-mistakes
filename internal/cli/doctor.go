@@ -63,10 +63,25 @@ func newDoctorCmd() *cobra.Command {
 					}
 				}
 
-				if _, err := exec.LookPath("gh"); err != nil {
+				if ghPath, err := exec.LookPath("gh"); err != nil {
 					warn("gh            ", "not found "+sDim.Render("(optional, needed for PR/CI)"))
 				} else {
-					ok("gh            ", "ok")
+					ghCmd := exec.Command(ghPath, "api", "--help")
+					winproc.Harden(ghCmd)
+					out, err := ghCmd.Output()
+					if err != nil {
+						// The probe itself could not run (a wrapper or stub that
+						// does not answer --help, a locked binary). That is not
+						// evidence of missing --slurp support, so it must not be
+						// reported as a failed check: doctor would then fail on a
+						// healthy machine.
+						ok("gh            ", fmt.Sprintf("%s (could not verify api --slurp support)", ghPath))
+					} else if !strings.Contains(string(out), "--slurp") {
+						fail("gh            ", fmt.Sprintf("%s: missing required gh api --slurp support", ghPath))
+						allOK = false
+					} else {
+						ok("gh            ", ghPath+" (api --slurp supported)")
+					}
 				}
 
 				if _, err := exec.LookPath("az"); err != nil {
