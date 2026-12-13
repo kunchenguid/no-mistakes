@@ -91,6 +91,10 @@ type Executor struct {
 	agent          agent.Agent
 	steps          []Step
 	skips          map[types.StepName]bool
+	// runID is the run this executor is executing (or recovering). It is set
+	// once per Execute/Resume before any gate can park, and a response path
+	// reads it to resolve the run's own step state.
+	runID string
 	// retrySource is the failed run Execute continues instead of starting the
 	// pipeline from the beginning (SetRetrySource).
 	retrySource string
@@ -345,10 +349,18 @@ func (e *Executor) RespondWithOverrides(step types.StepName, action types.Approv
 	}
 	e.mu.Lock()
 	if !e.waiting {
+		if refusal := e.reviewTooLateRefusal(step, findingIDs, ignoreFindingIDs); refusal != nil {
+			e.mu.Unlock()
+			return RespondDispositions{}, refusal
+		}
 		e.mu.Unlock()
 		return RespondDispositions{}, fmt.Errorf("no step awaiting approval")
 	}
 	if step != e.waitingStep {
+		if refusal := e.reviewTooLateRefusal(step, findingIDs, ignoreFindingIDs); refusal != nil {
+			e.mu.Unlock()
+			return RespondDispositions{}, refusal
+		}
 		e.mu.Unlock()
 		return RespondDispositions{}, fmt.Errorf("step mismatch: responding to %q but %q is awaiting approval", step, e.waitingStep)
 	}
@@ -428,6 +440,10 @@ func (e *Executor) RespondWithOverrides(step types.StepName, action types.Approv
 		}
 		split, err := splitFixResponse(e.waitingFindings, rounds, findingIDs, ignoreFindingIDs)
 		if err != nil {
+			if refusal := e.reviewTooLateRefusal(step, findingIDs, ignoreFindingIDs); refusal != nil {
+				e.mu.Unlock()
+				return RespondDispositions{}, refusal
+			}
 			e.mu.Unlock()
 			return RespondDispositions{}, err
 		}
@@ -521,6 +537,109 @@ func (e *Executor) roundsForFixValidation() ([]*db.StepRound, *RespondRefusal) {
 		}
 	}
 	return rounds, nil
+}
+
+// ReviewTooLateHelp is the driver-visible next action for a response that
+// targets the closed Review gate. The refusal is final: no correction turns a
+// closed review back into an injectable gate, and nothing is ever recorded.
+const ReviewTooLateHelp = "A late accepted Review finding cannot enter this run anymore: no fix round starts and no decision is recorded. Let this run finish, then land the change in a fresh pipeline pass - a new `no-mistakes axi run` re-reviews the head and can raise the finding again."
+
+// ReviewTooLateError is a response refused because the Review gate it targets
+// has already closed. It is deliberately NOT a RespondRefusal: a refused fix
+// response means "the gate is still parked, correct the response and resend",
+// while nothing can make a closed review injectable again - so a driver that
+// re-sends refused fix responses stops here instead of spinning, and the
+// daemon still reports it as a structured result with help.
+type ReviewTooLateError struct {
+	Message string
+	Help    string
+}
+
+func (e *ReviewTooLateError) Error() string { return e.Message }
+
+// reviewTooLateMessage is the distinct wording that separates the closed-review
+// refusal from every generic gate error: a driver must never read it as
+// "already resolved" or as a misspelled step name.
+func reviewTooLateMessage(status types.StepStatus) string {
+	return fmt.Sprintf("review has already closed (status %s): a response targeting it is too late and nothing was recorded", status)
+}
+
+// ReviewTooLateMessage is the exported spelling of the closed-review refusal's
+// message, so the CLI's early check says exactly what the executor's refusal
+// would have said for the same response.
+func ReviewTooLateMessage(status types.StepStatus) string { return reviewTooLateMessage(status) }
+
+// reviewGateState reports the Review step result's status and findings payload
+// for this executor's run. closed is true once the review step can no longer
+// receive a response (completed, skipped, or failed); a run whose review has
+// not started, is running, or is parked is open for response purposes.
+func (e *Executor) reviewGateState() (status types.StepStatus, findingsJSON string, closed bool) {
+	if e.db == nil || e.runID == "" {
+		return "", "", false
+	}
+	steps, err := e.db.GetStepsByRun(e.runID)
+	if err != nil {
+		return "", "", false
+	}
+	for i := len(steps) - 1; i >= 0; i-- {
+		s := steps[i]
+		if s.StepName != types.StepReview {
+			continue
+		}
+		if s.FindingsJSON != nil {
+			findingsJSON = *s.FindingsJSON
+		}
+		switch s.Status {
+		case types.StepStatusCompleted, types.StepStatusSkipped, types.StepStatusFailed:
+			return s.Status, findingsJSON, true
+		}
+		return "", findingsJSON, false
+	}
+	return "", "", false
+}
+
+// reviewTooLateRefusal is the distinct refusal for a response that targets the
+// Review step after its gate has closed. It fires in two shapes: the response
+// names the Review step, or (sent at a later gate, which is where an unnamed
+// response would bind) it carries finding IDs the closed review showed. Every
+// other response keeps its generic refusal, and a run whose review has not
+// closed is never refused by this path - too early is not too late.
+func (e *Executor) reviewTooLateRefusal(step types.StepName, findingIDs, ignoreFindingIDs []string) *ReviewTooLateError {
+	if step == types.StepReview {
+		status, _, closed := e.reviewGateState()
+		if closed {
+			return &ReviewTooLateError{Message: reviewTooLateMessage(status), Help: ReviewTooLateHelp}
+		}
+		return nil
+	}
+	if len(findingIDs) == 0 && len(ignoreFindingIDs) == 0 {
+		return nil
+	}
+	status, findingsJSON, closed := e.reviewGateState()
+	if !closed || findingsJSON == "" {
+		return nil
+	}
+	shown, parsed := parseGateFindingIDs(findingsJSON)
+	if !parsed {
+		return nil
+	}
+	var late []string
+	for _, id := range append(append([]string{}, findingIDs...), ignoreFindingIDs...) {
+		id = strings.TrimSpace(id)
+		for _, shownID := range shown {
+			if shownID == id {
+				late = append(late, id)
+				break
+			}
+		}
+	}
+	if len(late) == 0 {
+		return nil
+	}
+	return &ReviewTooLateError{
+		Message: fmt.Sprintf("review has already closed (status %s): %s belongs to that closed review, so the response is too late and nothing was recorded", status, strings.Join(late, ",")),
+		Help:    ReviewTooLateHelp,
+	}
 }
 
 // Execute runs the pipeline steps sequentially for a given run.
@@ -713,6 +832,9 @@ func (e *Executor) prepareRestart(runID string, name types.StepName, currentInde
 }
 
 func (e *Executor) initializeRunScopes(runID string) {
+	e.mu.Lock()
+	e.runID = runID
+	e.mu.Unlock()
 	sessionsEnabled := e.config != nil && e.config.SessionReuse && e.agent != nil
 	e.sessions = NewRunSessions(e.db, runID, e.agent, sessionsEnabled)
 	e.shared = &RunShared{}

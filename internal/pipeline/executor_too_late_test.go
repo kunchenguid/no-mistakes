@@ -1,0 +1,248 @@
+package pipeline
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/kunchenguid/no-mistakes/internal/db"
+	"github.com/kunchenguid/no-mistakes/internal/types"
+)
+
+// lateReviewFix sends the fix response a driver records for a late accepted
+// Review finding: the selection names a finding the closed review gate showed.
+func lateReviewFix(exec *Executor, step types.StepName) error {
+	_, err := exec.RespondWithOverrides(step, types.ActionFix, []string{"journal-version-deduplication"}, nil, nil, nil, "")
+	return err
+}
+
+// testGateFindings parks the later gate with its own ask-user finding.
+const testGateFindings = `{"findings":[{"id":"regression-suite-drift","severity":"warning","file":"y.go","line":8,"description":"the tested head moved","action":"ask-user"}]}`
+
+// approveClosedReview runs a review gate to completion so a later step owns the
+// run, which is the state a late accepted Review finding arrives in.
+func approveClosedReview(t *testing.T, exec *Executor, database *db.DB, runID string, done chan error) {
+	t.Helper()
+	waitForStepStatus(t, database, runID, types.StepReview, types.StepStatusAwaitingApproval)
+	if _, err := exec.RespondWithOverrides(types.StepReview, types.ActionApprove, nil, nil, nil, nil, ""); err != nil {
+		t.Fatal(err)
+	}
+	waitForStepStatus(t, database, runID, types.StepReview, types.StepStatusCompleted)
+}
+
+// A fix response sent after the Review gate closed must be refused with the
+// distinct too-late wording even while a later gate is parked - the state where
+// an unnamed response would silently bind to that gate instead.
+func TestExecutor_LateReviewFixWhileALaterGateIsParkedIsRefusedAsTooLate(t *testing.T) {
+	database, p, run, repo := setupTest(t)
+	review := &adaptiveCallStep{
+		name: types.StepReview,
+		fn: func(*StepContext) (*StepOutcome, error) {
+			return &StepOutcome{NeedsApproval: true, Findings: declinedTestFindings}, nil
+		},
+	}
+	test := &adaptiveCallStep{
+		name: types.StepTest,
+		fn: func(*StepContext) (*StepOutcome, error) {
+			return &StepOutcome{NeedsApproval: true, Findings: testGateFindings}, nil
+		},
+	}
+	exec := NewExecutor(database, p, nil, nil, []Step{review, test}, nil)
+	done := make(chan error, 1)
+	go func() { done <- exec.Execute(context.Background(), run, repo, t.TempDir()) }()
+	approveClosedReview(t, exec, database, run.ID, done)
+	waitForStepStatus(t, database, run.ID, types.StepTest, types.StepStatusAwaitingApproval)
+
+	err := lateReviewFix(exec, types.StepReview)
+	if err == nil {
+		t.Fatal("a late review fix was accepted while a later gate was parked")
+	}
+	var refusal *ReviewTooLateError
+	if !errors.As(err, &refusal) {
+		t.Fatalf("late review fix = %v, want a structured too-late error", err)
+	}
+	if !strings.Contains(refusal.Message, "too late") || !strings.Contains(refusal.Message, string(types.StepReview)) {
+		t.Fatalf("refusal = %q, want the distinct too-late wording naming review", refusal.Message)
+	}
+	if !strings.Contains(refusal.Message, string(types.StepStatusCompleted)) {
+		t.Fatalf("refusal = %q, want the closed review status named", refusal.Message)
+	}
+	if strings.Contains(refusal.Message, "step mismatch") {
+		t.Fatalf("refusal = %q, want more than the generic step mismatch", refusal.Message)
+	}
+
+	steps, err := database.GetStepsByRun(run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range steps {
+		switch s.StepName {
+		case types.StepReview:
+			if s.Status != types.StepStatusCompleted {
+				t.Fatalf("review step = %s, want completed", s.Status)
+			}
+		case types.StepTest:
+			if s.Status != types.StepStatusAwaitingApproval {
+				t.Fatalf("later gate = %s, want still parked and untouched", s.Status)
+			}
+		}
+	}
+	// The run is still active and the gate it parked on still answers.
+	if _, err := exec.RespondWithOverrides(types.StepTest, types.ActionApprove, nil, nil, nil, nil, ""); err != nil {
+		t.Fatalf("the parked test gate no longer accepted a response: %v", err)
+	}
+	waitDone(t, done)
+}
+
+// With no gate parked at all, a late review fix is still refused with the
+// distinct too-late wording, not the generic no-step error a driver can read
+// as already resolved.
+func TestExecutor_LateReviewFixWithNoGateParkedIsRefusedAsTooLate(t *testing.T) {
+	database, p, run, repo := setupTest(t)
+	release := make(chan struct{})
+	review := &adaptiveCallStep{
+		name: types.StepReview,
+		fn: func(*StepContext) (*StepOutcome, error) {
+			return &StepOutcome{NeedsApproval: true, Findings: declinedTestFindings}, nil
+		},
+	}
+	test := &adaptiveCallStep{
+		name: types.StepTest,
+		fn: func(*StepContext) (*StepOutcome, error) {
+			<-release
+			return &StepOutcome{ExitCode: 0}, nil
+		},
+	}
+	exec := NewExecutor(database, p, nil, nil, []Step{review, test}, nil)
+	done := make(chan error, 1)
+	go func() { done <- exec.Execute(context.Background(), run, repo, t.TempDir()) }()
+	approveClosedReview(t, exec, database, run.ID, done)
+
+	err := lateReviewFix(exec, types.StepReview)
+	close(release)
+	if err == nil {
+		t.Fatal("a late review fix was accepted while no gate was parked")
+	}
+	var refusal *ReviewTooLateError
+	if !errors.As(err, &refusal) {
+		t.Fatalf("late review fix = %v, want a structured too-late error", err)
+	}
+	if !strings.Contains(refusal.Message, "too late") {
+		t.Fatalf("refusal = %q, want the distinct too-late wording", refusal.Message)
+	}
+	if strings.Contains(refusal.Message, "no step awaiting approval") {
+		t.Fatalf("refusal = %q, want more than the generic no-step error", refusal.Message)
+	}
+	if err := waitDone(t, done); err != nil {
+		t.Fatalf("run did not complete cleanly after the refused late fix: %v", err)
+	}
+}
+
+// A late fix naming a finding the closed review showed, sent at a later gate,
+// is refused as too late rather than as an unknown finding ID: the driver must
+// not read the generic unknown-ID wording as the finding being handled.
+func TestExecutor_LateReviewFindingIDsAtALaterGateAreRefusedAsTooLate(t *testing.T) {
+	database, p, run, repo := setupTest(t)
+	review := &adaptiveCallStep{
+		name: types.StepReview,
+		fn: func(*StepContext) (*StepOutcome, error) {
+			return &StepOutcome{NeedsApproval: true, Findings: declinedTestFindings}, nil
+		},
+	}
+	test := &adaptiveCallStep{
+		name: types.StepTest,
+		fn: func(*StepContext) (*StepOutcome, error) {
+			return &StepOutcome{NeedsApproval: true, Findings: testGateFindings}, nil
+		},
+	}
+	exec := NewExecutor(database, p, nil, nil, []Step{review, test}, nil)
+	done := make(chan error, 1)
+	go func() { done <- exec.Execute(context.Background(), run, repo, t.TempDir()) }()
+	approveClosedReview(t, exec, database, run.ID, done)
+	waitForStepStatus(t, database, run.ID, types.StepTest, types.StepStatusAwaitingApproval)
+
+	// No --step: the response binds to the parked test gate, and names a
+	// finding the closed review showed.
+	err := lateReviewFix(exec, types.StepTest)
+	if err == nil {
+		t.Fatal("a late review finding ID was accepted at a later gate")
+	}
+	var refusal *ReviewTooLateError
+	if !errors.As(err, &refusal) {
+		t.Fatalf("late review finding ID at the test gate = %v, want a structured too-late error", err)
+	}
+	if !strings.Contains(refusal.Message, "too late") {
+		t.Fatalf("refusal = %q, want the distinct too-late wording", refusal.Message)
+	}
+	if strings.Contains(refusal.Message, "not shown at this gate") {
+		t.Fatalf("refusal = %q, want more than the generic unknown-ID wording", refusal.Message)
+	}
+	if _, err := exec.RespondWithOverrides(types.StepTest, types.ActionApprove, nil, nil, nil, nil, ""); err != nil {
+		t.Fatalf("the parked test gate no longer accepted a response: %v", err)
+	}
+	waitDone(t, done)
+}
+
+// A response naming the Review step while review has not closed yet keeps the
+// generic step mismatch: too early is not too late.
+func TestExecutor_ReviewTargetedResponseBeforeReviewClosesKeepsTheStepMismatch(t *testing.T) {
+	database, p, run, repo := setupTest(t)
+	rebase := &adaptiveCallStep{
+		name: types.StepRebase,
+		fn: func(*StepContext) (*StepOutcome, error) {
+			return &StepOutcome{NeedsApproval: true, Findings: declinedTestFindings}, nil
+		},
+	}
+	review := &adaptiveCallStep{
+		name: types.StepReview,
+		fn: func(*StepContext) (*StepOutcome, error) {
+			return &StepOutcome{NeedsApproval: true, Findings: declinedTestFindings}, nil
+		},
+	}
+	exec := NewExecutor(database, p, nil, nil, []Step{rebase, review}, nil)
+	done := make(chan error, 1)
+	go func() { done <- exec.Execute(context.Background(), run, repo, t.TempDir()) }()
+	waitForStepStatus(t, database, run.ID, types.StepRebase, types.StepStatusAwaitingApproval)
+
+	if err := lateReviewFix(exec, types.StepReview); err == nil || !strings.Contains(err.Error(), "step mismatch") {
+		t.Fatalf("review-targeted fix while rebase is parked = %v, want the generic step mismatch", err)
+	}
+	if _, err := exec.RespondWithOverrides(types.StepRebase, types.ActionAbort, nil, nil, nil, nil, abortReason); err != nil {
+		t.Fatal(err)
+	}
+	waitDone(t, done)
+}
+
+// A finding ID the closed review showed that the bound gate also shows keeps
+// the bound gate's own validation: the too-late refusal never swallows a
+// response the parked gate can answer.
+func TestExecutor_ReviewPrefixedIDShownAtTheBoundGateKeepsItsOwnValidation(t *testing.T) {
+	database, p, run, repo := setupTest(t)
+	review := &adaptiveCallStep{
+		name: types.StepReview,
+		fn: func(*StepContext) (*StepOutcome, error) {
+			return &StepOutcome{NeedsApproval: true, Findings: declinedTestFindings}, nil
+		},
+	}
+	// The test gate's analyzer supplied an explicit ID that collides with the
+	// review gate's finding ID; the parked gate shows it, so the response is
+	// its own business.
+	testFindings := `{"findings":[{"id":"journal-version-deduplication","severity":"warning","file":"t.go","line":2,"description":"own test finding","action":"ask-user"}]}`
+	test := &adaptiveCallStep{
+		name: types.StepTest,
+		fn: func(*StepContext) (*StepOutcome, error) {
+			return &StepOutcome{NeedsApproval: true, Findings: testFindings}, nil
+		},
+	}
+	exec := NewExecutor(database, p, nil, nil, []Step{review, test}, nil)
+	done := make(chan error, 1)
+	go func() { done <- exec.Execute(context.Background(), run, repo, t.TempDir()) }()
+	approveClosedReview(t, exec, database, run.ID, done)
+	waitForStepStatus(t, database, run.ID, types.StepTest, types.StepStatusAwaitingApproval)
+
+	if _, err := exec.RespondWithOverrides(types.StepTest, types.ActionApprove, nil, nil, nil, nil, ""); err != nil {
+		t.Fatalf("a finding ID shared with the closed review must still be answerable at its own gate: %v", err)
+	}
+	waitDone(t, done)
+}

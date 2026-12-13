@@ -1994,6 +1994,12 @@ func runAxiRespond(cmd *cobra.Command, ra respondArgs) error {
 		return emitError(cmd, 1, fmt.Sprintf("load run: daemon returned run %s instead of the requested run %s", run.ID, runID))
 	}
 	rv := runViewFromIPC(run)
+	stepName := types.StepName(strings.TrimSpace(ra.step))
+	if stepName == types.StepReview {
+		if status, closed := closedReviewStepStatus(rv); closed {
+			return emitError(cmd, 2, pipeline.ReviewTooLateMessage(status), pipeline.ReviewTooLateHelp)
+		}
+	}
 	if ra.runID != "" {
 		if _, ok := rv.awaitingStep(); !ok {
 			return emitError(cmd, 1, fmt.Sprintf("run %s is not parked at a gate (status: %s)", runID, run.Status),
@@ -2001,7 +2007,6 @@ func runAxiRespond(cmd *cobra.Command, ra respondArgs) error {
 		}
 	}
 
-	stepName := types.StepName(strings.TrimSpace(ra.step))
 	if stepName == "" {
 		gate, ok := rv.awaitingStep()
 		if !ok {
