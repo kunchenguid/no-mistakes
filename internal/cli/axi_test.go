@@ -214,17 +214,17 @@ func TestRunObjectRendersActiveStepDiagnostics(t *testing.T) {
 		HeadSHA: "abcdef1234567890",
 		Steps: []stepView{
 			{
-				Name:             "review",
-				Status:           string(types.StepStatusFixing),
-				StartedAt:        &started,
-				RoundStartedAt:   &roundStarted,
-				LastActivityAt:   &last,
-				LastActivity:     "codex started pid=4242",
-				AgentPID:         &pid,
-				FixRoundCount:    0,
-				AutoFixLimit:     3,
-				PendingFixSource: db.RoundSelectionSourceAutoFix,
-				QuietWarning:     10 * time.Minute,
+				Name:              "review",
+				Status:            string(types.StepStatusFixing),
+				StartedAt:         &started,
+				RoundStartedAt:    &roundStarted,
+				LastActivityAt:    &last,
+				LastActivity:      "codex started pid=4242",
+				AgentPID:          &pid,
+				AutoFixRoundCount: 1,
+				AutoFixLimit:      3,
+				PendingFixSource:  db.RoundSelectionSourceAutoFix,
+				QuietWarning:      10 * time.Minute,
 			},
 		},
 	}
@@ -318,6 +318,56 @@ func TestStatusRendersCurrentAutoFixAttemptWithPersistedLimit(t *testing.T) {
 	}
 	if strings.Contains(out, `auto-fix 1/9`) {
 		t.Fatalf("status should not use the current global config limit, got:\n%s", out)
+	}
+}
+
+// An operator-started fix is stored with an auto_fix trigger, but the executor
+// spends the automatic budget only on rounds selected by auto-fix (issue #1907).
+func TestStatusAutoFixAttemptSkipsAnOperatorStartedFixRound(t *testing.T) {
+	database := openTestDB(t)
+	repo, err := database.InsertRepo(t.TempDir(), "origin", "main")
+	if err != nil {
+		t.Fatalf("insert repo: %v", err)
+	}
+	run, err := database.InsertRun(repo.ID, "feature/operator-fix", "abcdef1234567890", "base")
+	if err != nil {
+		t.Fatalf("insert run: %v", err)
+	}
+	step, err := database.InsertStepResult(run.ID, types.StepTest)
+	if err != nil {
+		t.Fatalf("insert step: %v", err)
+	}
+	if err := database.UpdateStepStatus(step.ID, types.StepStatusFixing); err != nil {
+		t.Fatalf("mark step fixing: %v", err)
+	}
+	if err := database.SetStepAutoFixLimit(step.ID, 3); err != nil {
+		t.Fatalf("set auto-fix limit: %v", err)
+	}
+	selected := `["test-2"]`
+	for i, trigger := range []string{"initial", "auto_fix", "auto_fix", "auto_fix"} {
+		round, err := database.InsertStepRound(step.ID, i+1, trigger, nil, nil, 10)
+		if err != nil {
+			t.Fatalf("insert round %d: %v", i+1, err)
+		}
+		if i == 1 {
+			err = database.SetStepRoundDeclined(round.ID)
+		} else {
+			err = database.SetStepRoundSelection(round.ID, &selected, db.RoundSelectionSourceAutoFix)
+		}
+		if err != nil {
+			t.Fatalf("select round %d: %v", i+1, err)
+		}
+	}
+
+	steps, err := database.GetStepsByRun(run.ID)
+	if err != nil {
+		t.Fatalf("load steps: %v", err)
+	}
+	rv := runViewFromDB(run, steps, database)
+	annotateRunView(&axiEnv{d: database, p: paths.WithRoot(t.TempDir()), cfg: &config.GlobalConfig{}}, &rv)
+	out := axiDoc(runObjectField(rv))
+	if !strings.Contains(out, `test,fixing`) || !strings.Contains(out, `auto-fix 3/3`) {
+		t.Fatalf("status should render the third automatic attempt as auto-fix 3/3, got:\n%s", out)
 	}
 }
 
