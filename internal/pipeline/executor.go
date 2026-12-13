@@ -569,6 +569,14 @@ func reviewTooLateMessage(status types.StepStatus) string {
 // would have said for the same response.
 func ReviewTooLateMessage(status types.StepStatus) string { return reviewTooLateMessage(status) }
 
+// ReviewTooLateFindingMessage is the exported spelling of the closed-review
+// finding-ID refusal's message, so the CLI's pre-check for an unnamed late fix
+// arriving with no gate parked says exactly what the executor's refusal would
+// have said for the same response.
+func ReviewTooLateFindingMessage(status types.StepStatus, ids []string) string {
+	return fmt.Sprintf("review has already closed (status %s): %s belongs to that closed review, so the response is too late and nothing was recorded", status, strings.Join(ids, ","))
+}
+
 // reviewGateState reports the Review step result's status and findings payload
 // for this executor's run. closed is true once the review step can no longer
 // receive a response (completed, skipped, or failed); a run whose review has
@@ -645,7 +653,7 @@ func (e *Executor) reviewTooLateRefusal(step types.StepName, findingIDs, ignoreF
 		return nil
 	}
 	return &ReviewTooLateError{
-		Message: fmt.Sprintf("review has already closed (status %s): %s belongs to that closed review, so the response is too late and nothing was recorded", status, strings.Join(late, ",")),
+		Message: ReviewTooLateFindingMessage(status, late),
 		Help:    ReviewTooLateHelp,
 	}
 }

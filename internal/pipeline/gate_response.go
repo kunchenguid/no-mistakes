@@ -330,6 +330,13 @@ func parseGateFindingIDs(raw string) ([]string, bool) {
 	return ids, true
 }
 
+// GateShownFindingIDs is the exported spelling of parseGateFindingIDs, so a
+// CLI-side pre-check matches a response against exactly the IDs the
+// executor's gate would have shown: in payload order, without duplicates,
+// skipping findings that carry no ID, and reporting a malformed payload as
+// undecodable rather than as an empty gate.
+func GateShownFindingIDs(raw string) ([]string, bool) { return parseGateFindingIDs(raw) }
+
 func uniqueNonEmpty(values []string) []string {
 	out := make([]string, 0, len(values))
 	seen := make(map[string]bool, len(values))
