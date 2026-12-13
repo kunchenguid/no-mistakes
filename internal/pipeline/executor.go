@@ -464,6 +464,17 @@ func (e *Executor) RespondWithOverrides(step types.StepName, action types.Approv
 		// under fixed and not also under kept.
 		var restoredGateIDs []string
 		response, restoredGateIDs = restorePendingDecision(response, previous, e.waitingFindings)
+		// Issue #1908: a Test fix round with nothing to fix still runs a fresh
+		// evidence turn, which re-raises the declined concern under a new id.
+		// Where approve is itself refused, that empty fix is the documented
+		// retry (approvalRefusal), so it stays accepted there.
+		if step == types.StepTest && e.waitingApprovalRefusal == "" && len(response.findingIDs) == 0 && len(response.addedFindings) == 0 && findingsCount(e.waitingFindings) > 0 {
+			e.mu.Unlock()
+			return RespondDispositions{}, &RespondRefusal{
+				Message: "the response selects no finding to fix",
+				Help:    testFixSelectsNothingHelp,
+			}
+		}
 		if err := e.persistResponseDecision(step, response, previous); err != nil {
 			e.mu.Unlock()
 			return RespondDispositions{}, err
@@ -942,7 +953,7 @@ func (e *Executor) Resume(ctx context.Context, run *db.Run, repo *db.Repo, workD
 	if agentName := e.telemetryAgentName(); agentName != "" {
 		approvalFields["agent"] = agentName
 	}
-	if selectedCount := selectedFindingCount(gate.findings, response.findingIDs); selectedCount > 0 {
+	if selectedCount := len(response.findingIDs); selectedCount > 0 {
 		approvalFields["selected_findings_count"] = selectedCount
 	}
 	telemetry.Track("approval", approvalFields)
@@ -1036,7 +1047,7 @@ func (e *Executor) Resume(ctx context.Context, run *db.Run, repo *db.Repo, workD
 			}
 			e.emitStepEvent(ipc.EventStepStarted, run, repo, gate.step.Name(), string(types.StepStatusRunning))
 		} else {
-			telemetry.Track("fix", e.fixTelemetryFields("user", gate.step.Name(), selectedFindingCount(gate.findings, response.findingIDs), 0))
+			telemetry.Track("fix", e.fixTelemetryFields("user", gate.step.Name(), len(response.findingIDs), 0))
 			selected, merged, outstandingFindings, selectedForPersistence := normalizeFixSelection(gate.findings, response, gate.step.Name() == types.StepReview)
 			selectedOutstandingIDs := gate.selectedOutstandingIDs
 			if gate.step.Name() == types.StepReview {
@@ -1942,7 +1953,7 @@ rounds:
 			if agentName := e.telemetryAgentName(); agentName != "" {
 				approvalFields["agent"] = agentName
 			}
-			if selectedCount := selectedFindingCount(effectiveFindings, response.findingIDs); selectedCount > 0 {
+			if selectedCount := len(response.findingIDs); selectedCount > 0 {
 				approvalFields["selected_findings_count"] = selectedCount
 			}
 			telemetry.Track("approval", approvalFields)
@@ -1977,10 +1988,10 @@ rounds:
 				return false, "", fmt.Errorf("step %s: %s", stepName, abortError)
 
 			case types.ActionFix:
-				telemetry.Track("fix", e.fixTelemetryFields("user", stepName, selectedFindingCount(effectiveFindings, response.findingIDs), 0))
+				telemetry.Track("fix", e.fixTelemetryFields("user", stepName, len(response.findingIDs), 0))
 				// Fix - mark step as fixing, resume execution timer, re-execute.
 				phaseStart = time.Now()
-				selectedCount := selectedFindingCount(effectiveFindings, response.findingIDs)
+				selectedCount := len(response.findingIDs)
 				writeLog(fmt.Sprintf("user-fix round starting after round %d (%d %s selected)", roundNum, selectedCount, pluralize(selectedCount, "finding", "findings")))
 				if dbErr := e.db.StartStepFixRound(sr.ID, autoFixLimit); dbErr != nil {
 					slog.Warn("failed to start step fix round in db", "step", stepName, "error", dbErr)
@@ -3000,13 +3011,6 @@ func findingsCount(raw string) int {
 		return 0
 	}
 	return len(findings.Items)
-}
-
-func selectedFindingCount(raw string, ids []string) int {
-	if len(ids) > 0 {
-		return len(ids)
-	}
-	return findingsCount(raw)
 }
 
 // ReviewConversationDir is where a run's review conversation files live, or

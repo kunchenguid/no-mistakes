@@ -54,6 +54,11 @@ func (r *RespondRefusal) Error() string {
 
 const fixResponseHelp = "List every finding the gate shows in --findings or --ignore; a finding an earlier round of this step already decided may be omitted to keep that decision."
 
+// testFixSelectsNothingHelp is the refusal help for a Test fix response whose
+// selection is empty: approve records the same declines without re-running
+// the step.
+const testFixSelectsNothingHelp = "Run `no-mistakes axi respond --action approve` to record the declines and accept the step, or list the findings to fix in --findings."
+
 // fixResponseRevertHelp is the refusal help for an --ignore that names a
 // finding an earlier round of the same step already chose to fix.
 const fixResponseRevertHelp = "Reverting an applied fix is out of scope for a gate response: leave those findings out of --ignore to keep the earlier decision, or list them in --findings to have the pipeline fix them again."

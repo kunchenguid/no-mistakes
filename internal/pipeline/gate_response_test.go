@@ -4,11 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/kunchenguid/no-mistakes/internal/db"
+	"github.com/kunchenguid/no-mistakes/internal/paths"
 	"github.com/kunchenguid/no-mistakes/internal/types"
 )
 
@@ -197,17 +200,100 @@ func TestSplitFixResponse_UnreadableGateRefusesTheResponse(t *testing.T) {
 // three-finding payload on every round.
 func respondFixStepFindings(t *testing.T) (*Executor, *db.DB, *db.Run, *db.Repo, <-chan error) {
 	t.Helper()
+	exec, database, _, run, repo, done := parkFixGate(t, types.StepReview)
+	return exec, database, run, repo, done
+}
+
+func parkFixGate(t *testing.T, stepName types.StepName) (*Executor, *db.DB, *paths.Paths, *db.Run, *db.Repo, <-chan error) {
+	t.Helper()
 	database, p, run, repo := setupTest(t)
 	step := &adaptiveCallStep{
-		name: types.StepReview,
+		name: stepName,
 		fn: func(*StepContext) (*StepOutcome, error) {
 			return &StepOutcome{NeedsApproval: true, Findings: gateFindingsThree}, nil
 		},
 	}
 	exec := NewExecutor(database, p, nil, nil, []Step{step}, nil)
 	done, _ := startExecutor(t, exec, run, repo, t.TempDir())
-	waitForStepStatus(t, database, run.ID, types.StepReview, types.StepStatusAwaitingApproval)
-	return exec, database, run, repo, done
+	waitForStepStatus(t, database, run.ID, stepName, types.StepStatusAwaitingApproval)
+	return exec, database, p, run, repo, done
+}
+
+// Issue #1908: at a Test gate a fix response that selects nothing would run a
+// repair turn with nothing to repair and then a fresh evidence turn, which
+// re-derives the declined concern under a new id. Approve records the same
+// declines without re-running the step, so the fix is refused, records
+// nothing, and points there.
+func TestExecutor_TestFixResponseSelectingNothingIsRefused(t *testing.T) {
+	exec, database, _, run, _, done := parkFixGate(t, types.StepTest)
+
+	_, err := exec.RespondWithOverrides(types.StepTest, types.ActionFix, nil, []string{"R1", "R2", "R3"}, nil, nil, "")
+	var refusal *RespondRefusal
+	if !errors.As(err, &refusal) {
+		t.Fatalf("err = %v, want a refusal", err)
+	}
+	if !strings.Contains(refusal.Help, "--action approve") {
+		t.Fatalf("help = %q, want it to point at --action approve", refusal.Help)
+	}
+
+	if err := exec.Respond(types.StepTest, types.ActionApprove, nil); err != nil {
+		t.Fatalf("the gate must stay parked for approval: %v", err)
+	}
+	waitExecutorDone(t, done)
+
+	steps, err := database.GetStepsByRun(run.ID)
+	if err != nil || len(steps) != 1 {
+		t.Fatalf("steps = %+v, %v", steps, err)
+	}
+	rounds, err := database.GetRoundsByStep(steps[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rounds) != 1 {
+		t.Fatalf("rounds = %d, want 1: the refused fix must not re-run the step", len(rounds))
+	}
+	if rounds[0].SelectionSource != nil && *rounds[0].SelectionSource != db.RoundSelectionSourceUserDeclined {
+		t.Fatalf("round source = %q, want only the approval's decline", *rounds[0].SelectionSource)
+	}
+}
+
+// A user-authored finding is a selection, so declining every gate finding
+// while adding one still starts the fix round.
+func TestExecutor_TestFixResponseWithOnlyAnAddedFindingIsAccepted(t *testing.T) {
+	exec, database, _, run, _, done := parkFixGate(t, types.StepTest)
+
+	added := []types.Finding{{Severity: "error", File: "c.go", Description: "operator concern", Action: types.ActionAutoFix}}
+	if _, err := exec.RespondWithOverrides(types.StepTest, types.ActionFix, nil, []string{"R1", "R2", "R3"}, nil, added, ""); err != nil {
+		t.Fatalf("an added finding must be accepted as the selection: %v", err)
+	}
+	waitForStepStatus(t, database, run.ID, types.StepTest, types.StepStatusFixReview)
+	if err := exec.Respond(types.StepTest, types.ActionApprove, nil); err != nil {
+		t.Fatal(err)
+	}
+	waitExecutorDone(t, done)
+}
+
+// The user-fix log line reports the selection the response made, not every
+// gate finding: an all-ignore Review fix used to log "3 findings selected".
+func TestExecutor_UserFixLogReportsTheRealSelection(t *testing.T) {
+	exec, database, p, run, _, done := parkFixGate(t, types.StepReview)
+
+	if _, err := exec.RespondWithOverrides(types.StepReview, types.ActionFix, nil, []string{"R1", "R2", "R3"}, nil, nil, ""); err != nil {
+		t.Fatal(err)
+	}
+	waitForStepStatus(t, database, run.ID, types.StepReview, types.StepStatusFixReview)
+	if err := exec.Respond(types.StepReview, types.ActionApprove, nil); err != nil {
+		t.Fatal(err)
+	}
+	waitExecutorDone(t, done)
+
+	data, err := os.ReadFile(filepath.Join(p.RunLogDir(run.ID), "review.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "(0 findings selected)") {
+		t.Fatalf("log does not report 0 findings selected:\n%s", data)
+	}
 }
 
 // The refusal happens before the gate is resolved, so the response can be
