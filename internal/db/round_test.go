@@ -219,6 +219,9 @@ func TestStepRoundStats(t *testing.T) {
 	if stats.FixRounds != 1 {
 		t.Fatalf("fix rounds = %d, want 1", stats.FixRounds)
 	}
+	if stats.AutoFixRounds != 1 {
+		t.Fatalf("auto-fix rounds = %d, want 1", stats.AutoFixRounds)
+	}
 	if stats.LatestRound != 2 || stats.LatestTrigger != "auto_fix" {
 		t.Fatalf("latest = round %d trigger %q, want round 2 auto_fix", stats.LatestRound, stats.LatestTrigger)
 	}
