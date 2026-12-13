@@ -1519,29 +1519,49 @@ func getRunInfo(ctx context.Context, socketPath, runID string) (*ipc.RunInfo, er
 	return (&ipcRunStateSource{socketPath: socketPath}).Reconcile(ctx, runID)
 }
 
+// maxReviewRetryChainHops bounds how far an unnamed late fix walks the retry
+// chain for the closed review's own findings payload. A chain is one link per
+// consecutive retry, far below the bound; the cap plus the visited set only
+// exist so a malformed cycle cannot walk forever.
+const maxReviewRetryChainHops = 32
+
 // closedReviewUnnamedTooLate reports whether an unnamed fix response names a
 // finding the run's closed Review step showed. With no gate parked the CLI has
 // no daemon adjudication to forward to, so it refuses here with the same
 // distinct too-late refusal the executor uses when a later gate is parked. A
 // continuation run carries the closed review row without its findings payload,
-// so the shown IDs are read from the source run the retry continues - the same
-// single-level resolution the executor performs through CarriedFrom. A source
-// run that cannot be read, or a payload that is empty or malformed, reports
-// false: the caller keeps the generic refusal, which still fails closed.
+// and EVERY intermediate run in a retry chain carries such a row, so the shown
+// IDs are read by following the retry chain to the original run whose Review
+// row has a payload - the walk is bounded with a visited set against a
+// malformed cycle. A source run that cannot be read, or a payload that is
+// empty or malformed after the chain ends, reports false: the caller keeps the
+// generic refusal, which still fails closed.
 func closedReviewUnnamedTooLate(ctx context.Context, socketPath string, rv runView, findingIDs, ignoreIDs []string) (status types.StepStatus, late []string, reported bool) {
 	step, status, closed := closedReviewStep(rv)
 	if !closed || (len(findingIDs) == 0 && len(ignoreIDs) == 0) {
 		return "", nil, false
 	}
 	payload := step.FindingsJSON
-	if strings.TrimSpace(payload) == "" && rv.RetryOf != nil && rv.RetryOf.RunID != "" {
-		if src, err := getRunInfo(ctx, socketPath, rv.RetryOf.RunID); err == nil && src != nil {
-			for _, s := range runViewFromIPC(src).Steps {
+	if strings.TrimSpace(payload) == "" {
+		visited := map[string]bool{rv.ID: true}
+		next := rv.RetryOf
+		for hop := 0; next != nil && next.RunID != "" && !visited[next.RunID] && hop < maxReviewRetryChainHops; hop++ {
+			visited[next.RunID] = true
+			src, err := getRunInfo(ctx, socketPath, next.RunID)
+			if err != nil || src == nil {
+				break
+			}
+			srcView := runViewFromIPC(src)
+			for _, s := range srcView.Steps {
 				if s.Name == string(types.StepReview) {
 					payload = s.FindingsJSON
 					break
 				}
 			}
+			if strings.TrimSpace(payload) != "" {
+				break
+			}
+			next = srcView.RetryOf
 		}
 	}
 	shown, parsed := pipeline.GateShownFindingIDs(payload)

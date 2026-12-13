@@ -323,3 +323,103 @@ func TestAxiRespond_RendersTheExecutorTooLateResult(t *testing.T) {
 		t.Fatalf("output missing the too-late refusal and its help:\n%s", out)
 	}
 }
+
+// retryChainRun builds one run in a retry chain: each continuation's Review
+// row is a carried row without its findings payload, and only the original
+// run's Review row has one.
+func retryChainRun(id string, status types.RunStatus, retryOf *ipc.RunRetryInfo, payload string) *ipc.RunInfo {
+	reviewFindings := (*string)(nil)
+	if payload != "" {
+		reviewFindings = &payload
+	}
+	run := &ipc.RunInfo{
+		ID:      id,
+		Branch:  "feature/timeout",
+		Status:  status,
+		RetryOf: retryOf,
+		Steps: []ipc.StepResultInfo{
+			{StepName: types.StepRebase, Status: types.StepStatusCompleted},
+			{StepName: types.StepReview, Status: types.StepStatusCompleted, FindingsJSON: reviewFindings},
+			{StepName: types.StepTest, Status: types.StepStatusRunning},
+		},
+	}
+	return run
+}
+
+// After TWO retries every intermediate Review row is a carried row without a
+// findings payload, so the unnamed late fix must follow the retry chain to the
+// original review row before refusing. A one-hop lookup stops at the first
+// carried row and degrades to the generic refusal the issue calls out.
+func TestAxiRespond_UnnamedLateFixAfterTwoRetriesIsRefusedAsTooLate(t *testing.T) {
+	var responded atomic.Bool
+	payload := `{"findings":[{"id":"journal-version-deduplication","severity":"error","file":"x.js","line":1,"description":"d","action":"ask-user"}]}`
+	r0 := retryChainRun("run-r0", types.RunFailed, nil, payload)
+	r1 := retryChainRun("run-r1", types.RunFailed, &ipc.RunRetryInfo{RunID: "run-r0"}, "")
+	r2 := retryChainRun("run-r2", types.RunRunning, &ipc.RunRetryInfo{RunID: "run-r1"}, "")
+	runs := map[string]*ipc.RunInfo{"run-r0": r0, "run-r1": r1, "run-r2": r2}
+	newAxiTimeoutFixture(t, axiTimeoutOpts{
+		respond: func(context.Context, json.RawMessage) (interface{}, error) {
+			responded.Store(true)
+			return &ipc.RespondResult{OK: true}, nil
+		},
+		getRunByID: func(id string) (*ipc.RunInfo, error) {
+			run, ok := runs[id]
+			if !ok {
+				return nil, errors.New("run not found: " + id)
+			}
+			return run, nil
+		},
+	})
+	chdir(t, t.TempDir())
+
+	out, err := executeCmd("axi", "respond", "--run", "run-r2", "--action", "fix", "--findings", "journal-version-deduplication", "--wait", "3s")
+	var ee *exitError
+	if !errors.As(err, &ee) || ee.code != 2 {
+		t.Fatalf("error = %v, want exit 2\n%s", err, out)
+	}
+	if !strings.Contains(out, "too late") {
+		t.Fatalf("output missing the distinct too-late refusal:\n%s", out)
+	}
+	if strings.Contains(out, "not parked at a gate") {
+		t.Fatalf("output still carries the generic not-parked refusal:\n%s", out)
+	}
+	if responded.Load() {
+		t.Fatal("a response targeting the closed review must not reach the daemon")
+	}
+}
+
+// A retry chain that cycles terminates at the hop bound and keeps the generic
+// refusal instead of hanging or refusing as too late.
+func TestAxiRespond_UnnamedLateFixOnACycledRetryChainKeepsTheGenericRefusal(t *testing.T) {
+	var responded atomic.Bool
+	r1 := retryChainRun("run-r1", types.RunFailed, nil, "")
+	r2 := retryChainRun("run-r2", types.RunRunning, &ipc.RunRetryInfo{RunID: "run-r1"}, "")
+	r1.RetryOf = &ipc.RunRetryInfo{RunID: "run-r2"}
+	runs := map[string]*ipc.RunInfo{"run-r1": r1, "run-r2": r2}
+	newAxiTimeoutFixture(t, axiTimeoutOpts{
+		respond: func(context.Context, json.RawMessage) (interface{}, error) {
+			responded.Store(true)
+			return &ipc.RespondResult{OK: true}, nil
+		},
+		getRunByID: func(id string) (*ipc.RunInfo, error) {
+			run, ok := runs[id]
+			if !ok {
+				return nil, errors.New("run not found: " + id)
+			}
+			return run, nil
+		},
+	})
+	chdir(t, t.TempDir())
+
+	out, err := executeCmd("axi", "respond", "--run", "run-r2", "--action", "fix", "--findings", "journal-version-deduplication", "--wait", "3s")
+	var ee *exitError
+	if !errors.As(err, &ee) || ee.code != 1 {
+		t.Fatalf("error = %v, want the generic exit 1 refusal\n%s", err, out)
+	}
+	if strings.Contains(out, "too late") {
+		t.Fatalf("a cycled chain must not refuse as too late:\n%s", out)
+	}
+	if responded.Load() {
+		t.Fatal("a response must not reach the daemon when the run is not parked")
+	}
+}
