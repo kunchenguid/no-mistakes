@@ -571,6 +571,93 @@ func TestExecutor_ReviewCarryForward_PositiveCoverageClearsFinding(t *testing.T)
 	}
 }
 
+// TestExecutor_ReviewCarryForward_ShiftedRestatementKeepsOnlyItsOwnFinding is
+// the gate-level form of the same-file proximity rule (issue #1250). Both
+// selected findings sit in one covered file. The rereview restates one of them
+// a few lines lower in new words, so it matches neither the exact key nor the
+// content fingerprint. That restatement must keep its own finding outstanding,
+// and it must not also hold back the other fixed finding far away in the file.
+func TestExecutor_ReviewCarryForward_ShiftedRestatementKeepsOnlyItsOwnFinding(t *testing.T) {
+	database, p, run, repo := setupTest(t)
+	workDir := t.TempDir()
+
+	const sameFileFindings = `{"findings":[` +
+		`{"id":"review-1","severity":"error","file":"service.go","line":30,"description":"nil deref on the error path","action":"ask-user"},` +
+		`{"id":"review-2","severity":"warning","file":"service.go","line":120,"description":"retry loop never backs off","action":"ask-user"}],` +
+		`"summary":"2 findings"}`
+	const shiftedRestatement = `{"findings":[` +
+		`{"id":"review-1","severity":"error","file":"service.go","line":34,"description":"handle may still be nil when the lookup fails","action":"ask-user"}],` +
+		`"summary":"1 finding"}`
+
+	round := 0
+	step := &adaptiveCallStep{
+		name: types.StepReview,
+		fn: func(sctx *StepContext) (*StepOutcome, error) {
+			round++
+			if round == 1 {
+				return &StepOutcome{
+					NeedsApproval:   true,
+					Findings:        sameFileFindings,
+					ReviewedPaths:   []string{"service.go"},
+					ReviewablePaths: []string{"service.go"},
+				}, nil
+			}
+			return &StepOutcome{
+				NeedsApproval:   true,
+				Findings:        shiftedRestatement,
+				ReviewedPaths:   []string{"service.go"},
+				ReviewablePaths: []string{"service.go"},
+			}, nil
+		},
+	}
+
+	exec := NewExecutor(database, p, nil, nil, []Step{step}, nil)
+	done, _ := startExecutor(t, exec, run, repo, workDir)
+
+	waitForStepStatus(t, database, run.ID, types.StepReview, types.StepStatusAwaitingApproval)
+	if err := exec.Respond(types.StepReview, types.ActionFix, []string{"review-1", "review-2"}); err != nil {
+		t.Fatal(err)
+	}
+	waitForStepStatus(t, database, run.ID, types.StepReview, types.StepStatusFixReview)
+
+	steps, err := database.GetStepsByRun(run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if steps[0].FindingsJSON == nil {
+		t.Fatal("the fix-review gate has no outstanding findings")
+	}
+	parsed, err := types.ParseFindingsJSON(*steps[0].FindingsJSON)
+	if err != nil {
+		t.Fatalf("parse outstanding findings: %v", err)
+	}
+	var restated, distant, restatement bool
+	for _, item := range parsed.Items {
+		switch item.Description {
+		case "nil deref on the error path":
+			restated = true
+		case "retry loop never backs off":
+			distant = true
+		case "handle may still be nil when the lookup fails":
+			restatement = true
+		}
+	}
+	if !restated {
+		t.Errorf("a shifted, reworded restatement cleared the finding it restates: %s", *steps[0].FindingsJSON)
+	}
+	if !restatement {
+		t.Errorf("the rereview's own restatement is missing from the gate: %s", *steps[0].FindingsJSON)
+	}
+	if distant {
+		t.Errorf("the restatement 90 lines away kept a verified fix outstanding: %s", *steps[0].FindingsJSON)
+	}
+
+	if err := exec.Respond(types.StepReview, types.ActionApprove, nil); err != nil {
+		t.Fatalf("approve: %v", err)
+	}
+	waitExecutorDone(t, done)
+}
+
 // TestExecutor_ReviewCarryForward_AnOpenQuestionDoesNotBlockVerification pins
 // the boundary between the two mechanisms. A review question is not a report
 // about the code, so it must not take part in verification: a question's file
