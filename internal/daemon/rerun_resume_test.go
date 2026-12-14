@@ -62,7 +62,7 @@ func (s *resumeStep) Execute(sctx *pipeline.StepContext) (*pipeline.StepOutcome,
 			return nil, err
 		}
 	}
-	return &pipeline.StepOutcome{}, nil
+	return &pipeline.StepOutcome{ReviewApprovedHeadSHA: sctx.Run.HeadSHA}, nil
 }
 
 func (s *resumeStep) arm(fail bool, block chan struct{}) {
