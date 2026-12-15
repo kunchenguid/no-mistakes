@@ -2654,7 +2654,15 @@ func (e *Executor) waitForApprovalOrReconcile(ctx context.Context, step Step, sc
 				return <-e.approvalCh, false, nil
 			}
 			if errors.Is(err, ErrFatalGateReconciliation) && ctx.Err() == nil {
-				return approvalResponse{}, false, err
+				claimed, deferred := e.claimGateReconciliationGuarded()
+				if claimed {
+					return approvalResponse{}, false, err
+				}
+				if deferred {
+					timer.Reset(e.gateReconcileInterval)
+					continue
+				}
+				return <-e.approvalCh, false, nil
 			}
 			if err != nil && ctx.Err() == nil {
 				if sctx != nil && sctx.Log != nil {
@@ -2681,7 +2689,15 @@ func (e *Executor) waitForApprovalOrReconcile(ctx context.Context, step Step, sc
 					return <-e.approvalCh, false, nil
 				}
 				if errors.Is(err, ErrFatalGateReconciliation) && ctx.Err() == nil {
-					return approvalResponse{}, false, err
+					claimed, deferred := e.claimGateReconciliationGuarded()
+					if claimed {
+						return approvalResponse{}, false, err
+					}
+					if deferred {
+						timer.Reset(e.gateReconcileInterval)
+						continue
+					}
+					return <-e.approvalCh, false, nil
 				}
 				if err != nil && ctx.Err() == nil {
 					if sctx != nil && sctx.Log != nil {

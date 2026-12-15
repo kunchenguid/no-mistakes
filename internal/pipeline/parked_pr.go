@@ -139,7 +139,16 @@ func (e *Executor) endRunOnTerminalPR(run *db.Run, repo *db.Repo, terminal *park
 	}
 	prState := strings.ToLower(string(terminal.observation.State))
 	if err := e.db.EndRunOnTerminalPR(run.ID, terminal.stepResultID, prState, status, reason, terminal.skipReason(), terminal.durationMS, terminal.parkedMS, verifiedHead); err != nil {
-		return e.failRun(run, repo, fmt.Errorf("end run after its PR was %s: %w", prState, err))
+		failure := fmt.Errorf("end run after its PR was %s: %w", prState, err)
+		if dbErr := e.db.CompleteRunAwaitingAgent(run.ID, terminal.parkedMS); dbErr != nil {
+			slog.Warn("failed to complete awaiting-agent state in db", "step", terminal.step, "run", run.ID, "error", dbErr)
+		}
+		if dbErr := e.db.FailStep(terminal.stepResultID, failure.Error(), terminal.durationMS); dbErr != nil {
+			slog.Warn("failed to mark step as failed in db", "step", terminal.step, "run", run.ID, "error", dbErr)
+		}
+		duration := terminal.durationMS
+		e.emitStepEventWithFindingsAndError(ipc.EventStepCompleted, run, repo, terminal.step, string(types.StepStatusFailed), "", failure.Error(), &duration)
+		return e.failRun(run, repo, failure)
 	}
 	duration := terminal.durationMS
 	e.emitStepEventWithFindingsAndError(ipc.EventStepCompleted, run, repo, terminal.step, string(types.StepStatusSkipped), "", "", &duration)

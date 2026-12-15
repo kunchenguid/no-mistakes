@@ -681,6 +681,9 @@ func TestGetMergedProof(t *testing.T) {
 		t.Fatalf("number mismatch = %v", err)
 	}
 	for _, body := range []string{
+		`{"number":7,"url":"` + url + `","head_sha":"abc123"}`,
+		`{"merged":null,"number":7,"url":"` + url + `","head_sha":"abc123"}`,
+		`{"merged":"true","number":7,"url":"` + url + `","head_sha":"abc123"}`,
 		`{"merged":true,"number":7,"url":"` + url + `","merge_commit_sha":"m1","merged_at":"2026-01-02T03:04:05Z"}`,
 		`{"merged":true,"number":7,"url":"` + url + `","head_sha":"other"}`,
 		`{"merged":true,"number":7,"url":"` + url + `","head_sha":"other","merge_commit_sha":"m1","merged_at":"invalid"}`,
@@ -691,6 +694,10 @@ func TestGetMergedProof(t *testing.T) {
 		}
 	}
 	transport.reply(`{"merged":false,"number":7,"url":"` + url + `","head_sha":"other"}`)
+	if _, err := host.GetMergedProof(ctx, testPR(), "abc123"); !errors.Is(err, scm.ErrHeadChanged) {
+		t.Fatalf("unmerged head mismatch = %v", err)
+	}
+	transport.reply(`{"merged":false,"number":7,"url":"` + url + `","head_sha":"abc123"}`)
 	if proof, err := host.GetMergedProof(ctx, testPR(), "abc123"); err != nil || proof.Merged {
 		t.Fatalf("unmerged proof = %+v, %v", proof, err)
 	}

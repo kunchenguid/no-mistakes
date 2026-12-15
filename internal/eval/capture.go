@@ -195,7 +195,7 @@ func Capture(ctx context.Context, store *Store, p *paths.Paths, database *db.DB,
 			continue
 		}
 		decision := decisionForRound(round, reviewStep)
-		labels := goldFromRound(round, decision, prState, selectedInRun)
+		labels := goldFromRound(round, decision, prState, selectedInRun, reviewStep)
 		if !labels.HasGold() && (reviewStep.Status == types.StepStatusAwaitingApproval || reviewStep.Status == types.StepStatusFixReview) {
 			return nil, fmt.Errorf("%w: review round %q has no recorded gate decision", ErrNoCapturableReview, round.ID)
 		}
@@ -585,8 +585,20 @@ func decisionForRound(round *db.StepRound, step *db.StepResult) Decision {
 //
 // A user-added finding is false-negative gold. Confirmed post-PR misses are
 // written later by IngestPostPRMiss, not here.
-func goldFromRound(round *db.StepRound, decision Decision, prState string, selectedInRun map[recordedFindingIdentity]bool) Labels {
+func goldFromRound(round *db.StepRound, decision Decision, prState string, selectedInRun map[recordedFindingIdentity]bool, step *db.StepResult) Labels {
 	labels := Labels{Version: labelsVersion}
+	unverified := map[recordedFindingIdentity]bool{}
+	if step != nil && step.Status == types.StepStatusSkipped && step.SkipReason != nil && strings.TrimSpace(*step.SkipReason) != "" {
+		if step.FindingsJSON == nil {
+			prState = "none"
+		} else if findings, err := types.ParseFindingsJSON(*step.FindingsJSON); err != nil {
+			prState = "none"
+		} else {
+			for _, finding := range findings.Items {
+				unverified[recordedIdentity(finding)] = true
+			}
+		}
+	}
 	byID := findingIndex(round)
 	seen := map[string]bool{}
 	selected := map[string]bool{}
@@ -620,7 +632,7 @@ func goldFromRound(round *db.StepRound, decision Decision, prState string, selec
 				continue
 			}
 			finding, ok := byID[id]
-			if !ok {
+			if !ok || unverified[recordedIdentity(finding)] {
 				continue
 			}
 			seen[id] = true
@@ -651,7 +663,7 @@ func goldFromRound(round *db.StepRound, decision Decision, prState string, selec
 			if finding.ActionOrDefault() == types.ActionNoOp {
 				continue
 			}
-			if selectedInRun[recordedIdentity(finding)] {
+			if selectedInRun[recordedIdentity(finding)] || unverified[recordedIdentity(finding)] {
 				continue
 			}
 			seen[id] = true
@@ -830,7 +842,7 @@ func relabelRunLocked(store *Store, database *db.DB, runID string) ([]Case, erro
 			continue
 		}
 		decision := decisionForRound(round, reviewStep)
-		computed := goldFromRound(round, decision, prState, selectedInRun)
+		computed := goldFromRound(round, decision, prState, selectedInRun, reviewStep)
 		updated, err := relabelExistingCase(store, c.Dir, computed)
 		if err != nil {
 			return nil, err

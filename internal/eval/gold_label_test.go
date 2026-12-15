@@ -757,7 +757,7 @@ func TestGoldFromRoundLabelsByRecordedDecision(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			round := &db.StepRound{Round: 1, FindingsJSON: strPtr(tc.findings)}
-			got := goldFromRound(round, tc.decision, tc.prState, nil)
+			got := goldFromRound(round, tc.decision, tc.prState, nil, nil)
 			if tc.wantKind == "" {
 				if got.HasGold() {
 					t.Fatalf("labels = %#v, want unlabeled", got)
@@ -879,6 +879,77 @@ func TestCaptureAndRelabelParkedTerminalPRLabels(t *testing.T) {
 			if err != nil || len(relabeled) != 1 || relabeled[0].Labels.HasGold() {
 				t.Fatalf("terminal relabel = %+v, %v, want obsolete labels removed", relabeled, err)
 			}
+		})
+	}
+}
+
+func TestCaptureAndRelabelTerminalReviewKeepsOutstandingFindingsUnlabeled(t *testing.T) {
+	const initial = `{"findings":[{"id":"real-bug","severity":"error","file":"main.go","line":3,"description":"bug","action":"auto-fix","review_scope":"source"},{"id":"sibling","severity":"warning","file":"main.go","line":4,"description":"unresolved sibling","action":"ask-user","review_scope":"source"}],"risk_level":"high","risk_rationale":"unresolved","risk_scope":"source-or-external"}`
+	const siblingOnly = `{"findings":[{"id":"sibling","severity":"warning","file":"main.go","line":4,"description":"unresolved sibling","action":"ask-user","review_scope":"source"}],"risk_level":"high","risk_rationale":"unresolved","risk_scope":"source-or-external"}`
+	for _, tc := range []struct {
+		name        string
+		source      string
+		outstanding string
+		wantSource  string
+	}{
+		{name: "no-op automatic fix", source: db.RoundSelectionSourceAutoFix, outstanding: initial},
+		{name: "human decision survives", source: db.RoundSelectionSourceUser, outstanding: initial, wantSource: goldSourceUserFix},
+		{name: "verified automatic fix survives", source: db.RoundSelectionSourceAutoFix, outstanding: siblingOnly, wantSource: goldSourceAutoFixMerged},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			p, database, run, _, first := setupCapturedRunWithFindings(t, ctx, initial)
+			defer database.Close()
+			if err := database.SetStepRoundSelection(first.ID, strPtr(`["real-bug"]`), tc.source); err != nil {
+				t.Fatal(err)
+			}
+			steps, err := database.GetStepsByRun(run.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := database.InsertReviewStepRoundWithProvenance(steps[0].ID, 2, "auto_fix", &tc.outstanding, nil, run.HeadSHA, stringValue(first.ReviewedHeadSHA), stringValue(first.TrustedConfigSHA), first.GlobalConfigYAML, first.RepoConfigYAML, 25); err != nil {
+				t.Fatal(err)
+			}
+			if err := database.UpdateRunStatus(run.ID, types.RunRunning); err != nil {
+				t.Fatal(err)
+			}
+			if err := database.ParkStepForApproval(run.ID, steps[0].ID, types.StepStatusFixReview, 0, 25, &tc.outstanding); err != nil {
+				t.Fatal(err)
+			}
+			if err := database.EndRunOnTerminalPR(run.ID, steps[0].ID, "merged", types.RunCompleted, "", "PR merged while review parked", 25, 100, ""); err != nil {
+				t.Fatal(err)
+			}
+			store := mustOpenEval(t, p)
+			check := func(cases []Case, err error) {
+				t.Helper()
+				if err != nil || len(cases) != 2 {
+					t.Fatalf("cases = %+v, %v", cases, err)
+				}
+				for _, c := range cases {
+					if c.SourceRoundID == first.ID && tc.wantSource != "" {
+						if len(c.Labels.Findings) != 1 || c.Labels.Findings[0].ID != "real-bug" || c.Labels.Findings[0].Source != tc.wantSource || c.Labels.Findings[0].Kind != GoldTruePositive {
+							t.Fatalf("preserved decision = %+v, want real-bug %s true positive", c.Labels, tc.wantSource)
+						}
+					} else if c.Labels.HasGold() {
+						t.Fatalf("outstanding findings gained merge gold: %+v", c.Labels)
+					}
+				}
+			}
+			cases, err := Capture(ctx, store, p, database, run.ID)
+			check(cases, err)
+			for _, c := range cases {
+				if c.SourceRoundID != first.ID {
+					continue
+				}
+				stale := Labels{Version: labelsVersion, Findings: []FindingGold{
+					{ID: "real-bug", File: "main.go", Line: 3, Description: "bug", Kind: GoldTruePositive, Source: goldSourceAutoFixMerged},
+					{ID: "sibling", File: "main.go", Line: 4, Description: "unresolved sibling", Kind: GoldFalsePositive, Source: goldSourceShippedUnfixed},
+				}}
+				if err := writeJSON(filepath.Join(c.Dir, "labels.json"), stale); err != nil {
+					t.Fatal(err)
+				}
+			}
+			check(RelabelRun(ctx, store, p, database, run.ID))
 		})
 	}
 }

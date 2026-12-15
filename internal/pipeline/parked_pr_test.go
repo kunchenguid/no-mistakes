@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/kunchenguid/no-mistakes/internal/git"
+	"github.com/kunchenguid/no-mistakes/internal/ipc"
 	"github.com/kunchenguid/no-mistakes/internal/scm"
 	"github.com/kunchenguid/no-mistakes/internal/types"
 )
@@ -235,5 +237,165 @@ func TestExecutor_ParkedPRFatalReadFailsTheGate(t *testing.T) {
 	persisted, err := database.GetRun(run.ID)
 	if err != nil || persisted.Status != types.RunFailed {
 		t.Fatalf("fatal read left run %+v, %v", persisted, err)
+	}
+}
+
+type blockingFatalGateStep struct {
+	parkOnlyStep
+	started chan struct{}
+	release chan struct{}
+	fixed   atomic.Bool
+}
+
+func (s *blockingFatalGateStep) Execute(sctx *StepContext) (*StepOutcome, error) {
+	if sctx.Fixing {
+		s.fixed.Store(true)
+		return &StepOutcome{}, nil
+	}
+	return s.parkOnlyStep.Execute(sctx)
+}
+
+func (s *blockingFatalGateStep) read(sctx *StepContext) error {
+	close(s.started)
+	select {
+	case <-s.release:
+	case <-sctx.Ctx.Done():
+		return sctx.Ctx.Err()
+	}
+	return fmt.Errorf("%w: malformed provider response", ErrFatalGateReconciliation)
+}
+
+type blockingFatalPRObserver struct{ *blockingFatalGateStep }
+
+func (s blockingFatalPRObserver) ObserveParkedGatePR(sctx *StepContext) (ParkedPRObservation, error) {
+	return ParkedPRObservation{}, s.read(sctx)
+}
+
+type blockingFatalReconciler struct{ *blockingFatalGateStep }
+
+func (s blockingFatalReconciler) ReconcileApprovalGate(sctx *StepContext) (bool, error) {
+	return false, s.read(sctx)
+}
+
+func TestExecutor_AcceptedFixWinsFatalGateRead(t *testing.T) {
+	for _, observer := range []bool{false, true} {
+		t.Run(fmt.Sprintf("observer=%v", observer), func(t *testing.T) {
+			database, p, run, repo := setupTest(t)
+			if err := database.UpdateRunPRURL(run.ID, "https://github.com/test/repo/pull/42"); err != nil {
+				t.Fatal(err)
+			}
+			run, err := database.GetRun(run.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			gate := &blockingFatalGateStep{parkOnlyStep: parkOnlyStep{name: types.StepTest}, started: make(chan struct{}), release: make(chan struct{})}
+			var step Step = blockingFatalReconciler{gate}
+			if observer {
+				step = blockingFatalPRObserver{gate}
+			}
+			executor := NewExecutor(database, p, nil, nil, []Step{step}, nil)
+			executor.SetGateReconcileTimings(time.Millisecond, 5*time.Second)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			done := make(chan error, 1)
+			go func() { done <- executor.Execute(ctx, run, repo, t.TempDir()) }()
+			select {
+			case <-gate.started:
+			case <-time.After(5 * time.Second):
+				t.Fatal("provider read did not start")
+			}
+			if err := executor.Respond(types.StepTest, types.ActionFix, []string{"review-1"}); err != nil {
+				t.Fatal(err)
+			}
+			close(gate.release)
+			select {
+			case err := <-done:
+				if err != nil || !gate.fixed.Load() {
+					t.Fatalf("accepted fix discarded: fixed=%v error=%v", gate.fixed.Load(), err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("accepted fix did not finish")
+			}
+		})
+	}
+}
+
+func TestExecutor_ParkedTerminalWriteFailureClearsGate(t *testing.T) {
+	for _, recovered := range []bool{false, true} {
+		t.Run(fmt.Sprintf("recovered=%v", recovered), func(t *testing.T) {
+			database, p, run, repo := setupTest(t)
+			installRunStatusFailureTrigger(t, p.DB(), string(types.RunCancelled))
+			if err := database.UpdateRunPRURL(run.ID, "https://github.com/test/repo/pull/42"); err != nil {
+				t.Fatal(err)
+			}
+			if recovered {
+				if err := database.UpdateRunStatus(run.ID, types.RunRunning); err != nil {
+					t.Fatal(err)
+				}
+				review, err := database.InsertStepResult(run.ID, types.StepReview)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := database.InsertStepResult(run.ID, types.StepCI); err != nil {
+					t.Fatal(err)
+				}
+				if err := database.StartStep(review.ID); err != nil {
+					t.Fatal(err)
+				}
+				outcome, _ := (parkOnlyStep{name: types.StepReview}).Execute(nil)
+				if _, err := database.InsertReviewStepRound(review.ID, 1, "initial", &outcome.Findings, nil, run.HeadSHA, 12); err != nil {
+					t.Fatal(err)
+				}
+				if err := database.ParkStepForApproval(run.ID, review.ID, types.StepStatusAwaitingApproval, 0, 12, &outcome.Findings); err != nil {
+					t.Fatal(err)
+				}
+			}
+			run, err := database.GetRun(run.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			observer := &prObserverStep{name: types.StepCI}
+			observer.observation.Store(&ParkedPRObservation{State: scm.PRStateClosed})
+			events := &eventCollector{}
+			executor := NewExecutor(database, p, nil, nil, []Step{parkOnlyStep{name: types.StepReview}, observer}, events.handler)
+			executor.SetGateReconcileTimings(10*time.Millisecond, time.Second)
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			workDir := t.TempDir()
+			if recovered {
+				err = executor.Resume(ctx, run, repo, workDir)
+			} else {
+				err = executor.Execute(ctx, run, repo, workDir)
+			}
+			if err == nil || !strings.Contains(err.Error(), "injected status write failure") {
+				t.Fatalf("terminal write failure = %v", err)
+			}
+			got, err := database.GetRun(run.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Status != types.RunFailed || got.AwaitingAgentSince != nil || got.ParkedMS <= 0 {
+				t.Fatalf("phantom parked run after write failure: %+v", got)
+			}
+			steps, err := database.GetStepsByRun(run.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if steps[0].Status != types.StepStatusFailed || steps[0].Error == nil {
+				t.Fatalf("phantom parked step: %+v", steps[0])
+			}
+			failedEvent := false
+			for _, event := range events.all() {
+				if event.Type == ipc.EventStepCompleted && event.StepName != nil && *event.StepName == types.StepReview && event.Status != nil && *event.Status == string(types.StepStatusFailed) {
+					failedEvent = true
+				}
+			}
+			if !failedEvent {
+				t.Fatal("no failed step event after terminal write rollback")
+			}
+			if err := executor.Respond(types.StepReview, types.ActionApprove, nil); err == nil {
+				t.Fatal("failed gate still accepts responses")
+			}
+		})
 	}
 }
