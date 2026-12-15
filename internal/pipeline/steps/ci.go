@@ -193,39 +193,50 @@ func (s *CIStep) ReconcileApprovalGate(sctx *pipeline.StepContext) (bool, error)
 // ObserveParkedGatePR reads the run's PR state for a gate parked at another
 // step (issue #1914). It reads the same PR, through the same host, as
 // ReconcileApprovalGate, never writes, and leaves the CI gate's own
-// reconciliation unchanged. Only a positively read open, merged, or closed
-// state is returned; anything else is an error that keeps the gate parked.
+// reconciliation unchanged. A host with a bound read (scm.BoundPRStateReader)
+// is read through it. Only a positively read open, merged, or closed state is
+// returned; anything else is a pipeline.ParkedPRReadError, which names the
+// operation and never carries provider text, and keeps the gate parked.
 func (s *CIStep) ObserveParkedGatePR(sctx *pipeline.StepContext) (scm.PRState, error) {
+	fail := func(op string, err error) (scm.PRState, error) {
+		return "", &pipeline.ParkedPRReadError{Op: op, Err: err}
+	}
 	if err := sctx.Ctx.Err(); err != nil {
-		return "", err
+		return fail("start PR read", err)
 	}
 	host, skipReason := buildHost(sctx, resolvedProvider(sctx))
 	if host == nil {
-		return "", fmt.Errorf("cannot check PR state: %s", skipReason)
+		return fail("select provider host", errors.New(skipReason))
 	}
 	if err := host.Available(sctx.Ctx); err != nil {
-		return "", err
+		return fail("check provider availability", err)
 	}
 	prURL := ""
 	if sctx.Run.PRURL != nil {
 		prURL = strings.TrimSpace(*sctx.Run.PRURL)
 	}
 	if prURL == "" {
-		return "", fmt.Errorf("run has no PR URL")
+		return fail("read PR URL", errors.New("run has no PR URL"))
 	}
 	prNumber, err := scm.ExtractPRNumber(prURL)
 	if err != nil {
-		return "", fmt.Errorf("extract PR number: %w", err)
+		return fail("parse PR URL", err)
 	}
-	state, err := host.GetPRState(sctx.Ctx, &scm.PR{Number: prNumber, URL: prURL})
+	pr := &scm.PR{Number: prNumber, URL: prURL}
+	var state scm.PRState
+	if bound, ok := host.(scm.BoundPRStateReader); ok {
+		state, err = bound.GetBoundPRState(sctx.Ctx, pr)
+	} else {
+		state, err = host.GetPRState(sctx.Ctx, pr)
+	}
 	if err != nil {
-		return "", err
+		return fail("read PR state", err)
 	}
 	switch state {
 	case scm.PRStateOpen, scm.PRStateMerged, scm.PRStateClosed:
 		return state, nil
 	default:
-		return "", fmt.Errorf("PR state is unresolved: %q", state)
+		return fail("read PR state", pipeline.ErrParkedPRStateUnresolved)
 	}
 }
 

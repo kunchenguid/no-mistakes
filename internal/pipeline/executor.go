@@ -145,6 +145,9 @@ type Executor struct {
 	ciWake                  func(runID string) <-chan struct{}
 	handoffPending          func(runID string) bool
 	gateClaimGuard          func() (release func(), ok bool)
+	// parkedPrepareHook is a test seam that runs at the start of the
+	// parked-gate work-preservation checks.
+	parkedPrepareHook func(context.Context)
 }
 
 // SetOnPRMerged registers a best-effort hook invoked after a merged PR state

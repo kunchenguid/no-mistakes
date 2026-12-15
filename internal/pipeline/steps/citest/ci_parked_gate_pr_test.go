@@ -2,6 +2,7 @@ package citest
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/kunchenguid/no-mistakes/internal/config"
@@ -24,6 +25,7 @@ func TestCIStep_ObserveParkedGatePR(t *testing.T) {
 		{"gitlab", "opened", scm.PRStateOpen},
 		{"gitlab", "merged", scm.PRStateMerged},
 		{"gitlab", "closed", scm.PRStateClosed},
+		{"gitlab", "locked", ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.provider+"/"+tc.state, func(t *testing.T) {
@@ -42,9 +44,38 @@ func TestCIStep_ObserveParkedGatePR(t *testing.T) {
 			sctx.Ctx = context.Background()
 
 			got, err := (&steps.CIStep{}).ObserveParkedGatePR(sctx)
+			if tc.want == "" {
+				// GitLab's transient locked state is not terminal for the
+				// observer, although the CI gate's read maps it to closed.
+				if err == nil || err.Error() != "read PR state: unresolved PR state" {
+					t.Fatalf("ObserveParkedGatePR() = %q, %v; want unresolved", got, err)
+				}
+				return
+			}
 			if err != nil || got != tc.want {
 				t.Fatalf("ObserveParkedGatePR() = %q, %v; want %q", got, err, tc.want)
 			}
 		})
+	}
+}
+
+// TestCIStep_ObserveParkedGatePRErrorNamesOnlyTheOperation: the provider's own
+// error text never leaves the observer.
+func TestCIStep_ObserveParkedGatePRErrorNamesOnlyTheOperation(t *testing.T) {
+	t.Parallel()
+	dir, baseSHA, headSHA := stepstest.SetupGitRepo(t)
+	sctx := stepstest.NewTestContext(t, &stepstest.MockAgent{AgentName: "test"}, dir, baseSHA, headSHA, config.Commands{})
+	sctx.Env = stepstest.FakeCIGlabMRReadFails(t, "opened", "[]", headSHA)
+	sctx.Repo.UpstreamURL = "https://gitlab.com/test/repo.git"
+	prURL := "https://gitlab.com/test/repo/-/merge_requests/42"
+	sctx.Run.PRURL = &prURL
+	sctx.Ctx = context.Background()
+
+	_, err := (&steps.CIStep{}).ObserveParkedGatePR(sctx)
+	if err == nil || err.Error() != "read PR state: provider error" {
+		t.Fatalf("ObserveParkedGatePR() error = %v, want only the operation and class", err)
+	}
+	if strings.Contains(err.Error(), "merge request read failed") {
+		t.Fatalf("provider text leaked: %v", err)
 	}
 }

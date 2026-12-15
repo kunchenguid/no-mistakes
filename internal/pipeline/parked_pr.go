@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"github.com/kunchenguid/no-mistakes/internal/git"
 	"github.com/kunchenguid/no-mistakes/internal/ipc"
 	"github.com/kunchenguid/no-mistakes/internal/scm"
+	"github.com/kunchenguid/no-mistakes/internal/scm/plugin"
 	"github.com/kunchenguid/no-mistakes/internal/types"
 )
 
@@ -41,6 +43,52 @@ func (t *parkedPRTerminal) Error() string {
 // unfinishedGitOperations are the state files Git leaves while a rebase,
 // merge, cherry-pick, revert, or bisect is in progress.
 var unfinishedGitOperations = []string{"rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG"}
+
+// ErrParkedPRStateUnresolved is the observer's answer for a PR state that is
+// neither open, merged, nor closed (for example GitLab's transient locked).
+var ErrParkedPRStateUnresolved = errors.New("unresolved PR state")
+
+// errParkedPrepareTimedOut keeps the gate parked when the work-preservation
+// checks do not finish within gate_reconcile_timeout.
+var errParkedPrepareTimedOut = errors.New("the work-preservation checks did not finish within gate_reconcile_timeout")
+
+// ParkedPRReadError is a failed parked-gate PR read. Its message is the
+// operation and an error class only, never the provider's own text: provider
+// output can carry credential-bearing URLs (a plugin's rejected PR URL), and
+// this message reaches the step log, the IPC log stream, and the daemon log.
+type ParkedPRReadError struct {
+	Op  string
+	Err error
+}
+
+func (e *ParkedPRReadError) Error() string { return e.Op + ": " + parkedPRErrorClass(e.Err) }
+func (e *ParkedPRReadError) Unwrap() error { return e.Err }
+
+func parkedPRErrorClass(err error) string {
+	switch {
+	case err == nil:
+		return "no error"
+	case errors.Is(err, ErrParkedPRStateUnresolved):
+		return "unresolved PR state"
+	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, plugin.ErrTimeout):
+		return "timed out"
+	case errors.Is(err, context.Canceled):
+		return "cancelled"
+	case errors.Is(err, plugin.ErrProtocol):
+		return "provider protocol violation"
+	default:
+		return "provider error"
+	}
+}
+
+// parkedPRLogText is the only text a parked-gate PR read failure logs.
+func parkedPRLogText(err error) string {
+	var read *ParkedPRReadError
+	if errors.As(err, &read) {
+		return read.Error()
+	}
+	return "read PR state: " + parkedPRErrorClass(err)
+}
 
 // parkedGatePRObserver returns the observer that watches the run's PR while
 // step's gate is parked, or nil when the gate keeps today's plain wait: the
@@ -77,21 +125,34 @@ func (e *Executor) parkedGatePRObserver(step Step, sctx *StepContext, findingsJS
 // `no-mistakes axi sync --recover` returns it when its custody checks pass;
 // blocked_recover_diverged leaves the commit on the ref for manual reconciliation.
 // If the pin cannot be written, the run stays parked too.
+//
+// Its errors are fixed messages that never wrap command output, because they
+// are logged.
 func (e *Executor) prepareParkedRunCancel(ctx context.Context, run *db.Run) (string, error) {
+	if e.parkedPrepareHook != nil {
+		e.parkedPrepareHook(ctx)
+	}
 	if strings.TrimSpace(e.workDir) == "" {
-		return "", fmt.Errorf("the run has no worktree to verify")
+		return "", errors.New("the run has no worktree to verify")
 	}
 	status, err := git.Run(ctx, e.workDir, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none")
 	if err != nil {
-		return "", fmt.Errorf("read worktree status: %w", err)
+		return "", errors.New("could not read the worktree status")
 	}
 	if strings.TrimSpace(status) != "" {
-		return "", fmt.Errorf("the worktree has uncommitted changes")
+		return "", errors.New("the worktree has uncommitted changes")
+	}
+	// The crash-retry check's predicate: ignored files can hold an agent's
+	// partial work, and the daemon removes the worktree once the run ends.
+	if dirty, err := worktreeHasPossibleAgentWork(ctx, e.workDir); err != nil {
+		return "", errors.New("could not read the worktree status")
+	} else if dirty {
+		return "", errors.New("the worktree has ignored files that may hold agent work")
 	}
 	for _, name := range unfinishedGitOperations {
 		path, err := git.Run(ctx, e.workDir, "rev-parse", "--git-path", name)
 		if err != nil {
-			return "", fmt.Errorf("locate %s: %w", name, err)
+			return "", fmt.Errorf("could not locate %s", name)
 		}
 		path = strings.TrimSpace(path)
 		if !filepath.IsAbs(path) {
@@ -100,7 +161,7 @@ func (e *Executor) prepareParkedRunCancel(ctx context.Context, run *db.Run) (str
 		if _, err := os.Stat(path); err == nil {
 			return "", fmt.Errorf("the worktree has an unfinished Git operation (%s)", name)
 		} else if !os.IsNotExist(err) {
-			return "", fmt.Errorf("inspect %s: %w", name, err)
+			return "", fmt.Errorf("could not inspect %s", name)
 		}
 	}
 	head, verified := e.reconcileTerminalRunHeadContext(ctx, run)
@@ -121,34 +182,36 @@ func (e *Executor) checkParkedGatePR(ctx context.Context, observer ParkedGatePRO
 	}
 	attemptCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	logWarning := func(message string, err error) {
+	// detail must be safe to log: parkedPRLogText for a read, or one of the
+	// fixed prepare messages.
+	logWarning := func(message, detail string) {
 		if ctx.Err() != nil {
 			return
 		}
 		if sctx.Log != nil {
-			sctx.Log(fmt.Sprintf("warning: %s parked %s gate; preserving it: %v", message, step.Name(), err))
+			sctx.Log(fmt.Sprintf("warning: %s parked %s gate; preserving it: %s", message, step.Name(), detail))
 		} else {
-			slog.Warn(message+" parked approval gate; preserving it", "step", step.Name(), "error", err)
+			slog.Warn(message+" parked approval gate; preserving it", "step", step.Name(), "error", detail)
 		}
 	}
 	copyCtx := *sctx
 	copyCtx.Ctx = attemptCtx
 	state, err := observer.ObserveParkedGatePR(&copyCtx)
 	if err != nil {
-		logWarning("could not check the PR of the", err)
+		logWarning("could not check the PR of the", parkedPRLogText(err))
 		return nil
 	}
 	if state != scm.PRStateMerged && state != scm.PRStateClosed {
 		return nil
 	}
 	terminal := &parkedPRTerminal{step: step.Name(), state: state}
-	claimed, err := e.claimGateForTerminalPR(func() error {
-		head, err := e.prepareParkedRunCancel(attemptCtx, sctx.Run)
+	claimed, err := e.claimGateForTerminalPR(attemptCtx, func(prepareCtx context.Context) error {
+		head, err := e.prepareParkedRunCancel(prepareCtx, sctx.Run)
 		terminal.verifiedHead = head
 		return err
 	})
 	if err != nil {
-		logWarning(fmt.Sprintf("PR is %s, but not cancelling the", strings.ToLower(string(state))), err)
+		logWarning(fmt.Sprintf("PR is %s, but not cancelling the", strings.ToLower(string(state))), err.Error())
 		return nil
 	}
 	if !claimed {
@@ -162,8 +225,13 @@ func (e *Executor) checkParkedGatePR(ctx context.Context, observer ParkedGatePRO
 
 // claimGateForTerminalPR claims the parked gate only if prepare succeeds while
 // the claim is held, so an operator response that arrives first always wins
-// and a refused prepare leaves the gate parked and answerable.
-func (e *Executor) claimGateForTerminalPR(prepare func() error) (claimed bool, err error) {
+// and a refused prepare leaves the gate parked and answerable. prepare runs
+// under ctx, and the claim gives up when ctx ends even if prepare is stalled in
+// a call that does not honor it (a file stat, a database read), so the
+// executor lock and the gate claim guard are never held past the reconcile
+// deadline. A prepare that finished by then still counts, so a recovery ref it
+// already wrote is never left behind by a refusal.
+func (e *Executor) claimGateForTerminalPR(ctx context.Context, prepare func(context.Context) error) (claimed bool, err error) {
 	if e.gateClaimGuard != nil {
 		release, ok := e.gateClaimGuard()
 		if !ok {
@@ -176,8 +244,22 @@ func (e *Executor) claimGateForTerminalPR(prepare func() error) (claimed bool, e
 	if !e.waiting {
 		return false, nil
 	}
-	if err := prepare(); err != nil {
-		return false, err
+	done := make(chan error, 1)
+	go func() { done <- prepare(ctx) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			return false, err
+		}
+	case <-ctx.Done():
+		select {
+		case err := <-done:
+			if err != nil {
+				return false, err
+			}
+		default:
+			return false, errParkedPrepareTimedOut
+		}
 	}
 	e.waiting = false
 	e.waitingStep = ""

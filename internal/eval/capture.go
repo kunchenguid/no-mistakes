@@ -689,8 +689,18 @@ func hasRecordedDecision(decision Decision) bool {
 	return false
 }
 
+// runPRState is the PR lifecycle state the merge-derived labels read. A run
+// cancelled because its PR merged while a gate was parked (issue #1914), and
+// that still held an unpublished local head, has no shipment evidence: the
+// forge merged an older head, so the merge says nothing about the findings of
+// the head this run held. Such a run reads as "none", which withholds the
+// merge-derived labels and keeps the human-backed ones. The observed pr_state
+// itself stays as recorded.
 func runPRState(run *db.Run) string {
 	if run == nil || run.PRState == nil || strings.TrimSpace(*run.PRState) == "" {
+		return "none"
+	}
+	if run.Error != nil && *run.Error == types.RunCancelReasonPRMergedWhileParked && (run.LastPushedSHA == nil || strings.TrimSpace(*run.LastPushedSHA) != strings.TrimSpace(run.HeadSHA)) {
 		return "none"
 	}
 	return strings.ToLower(strings.TrimSpace(*run.PRState))

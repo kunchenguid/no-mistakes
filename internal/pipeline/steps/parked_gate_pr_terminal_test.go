@@ -193,7 +193,7 @@ func TestParkedReviewGateStaysParkedWhileThePRIsOpenOrUnreadable(t *testing.T) {
 // worktree lets the next check settle, which proves the check ran.
 func TestParkedReviewGateKeepsUncommittedWorkParked(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"untracked", "unfinished merge"} {
+	for _, name := range []string{"untracked", "ignored", "unfinished merge"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			f := startParkedReviewRun(t)
@@ -201,6 +201,20 @@ func TestParkedReviewGateKeepsUncommittedWorkParked(t *testing.T) {
 			if name == "untracked" {
 				marker = filepath.Join(f.dir, "unsaved.txt")
 				if err := os.WriteFile(marker, []byte("work in progress\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			} else if name == "ignored" {
+				// The crash-retry predicate: an ignored file can hold an
+				// agent's partial work.
+				gitDir := strings.TrimSpace(gitCmd(t, f.dir, "rev-parse", "--absolute-git-dir"))
+				if err := os.MkdirAll(filepath.Join(gitDir, "info"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(gitDir, "info", "exclude"), []byte("scratch.txt\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				marker = filepath.Join(f.dir, "scratch.txt")
+				if err := os.WriteFile(marker, []byte("partial agent work\n"), 0o644); err != nil {
 					t.Fatal(err)
 				}
 			} else {

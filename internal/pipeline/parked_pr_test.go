@@ -2,9 +2,13 @@ package pipeline
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/kunchenguid/no-mistakes/internal/ipc"
 
 	"github.com/kunchenguid/no-mistakes/internal/db"
 	"github.com/kunchenguid/no-mistakes/internal/git"
@@ -17,12 +21,16 @@ import (
 type prObserverStep struct {
 	name  types.StepName
 	calls atomic.Int64
+	err   error
 }
 
 func (s *prObserverStep) Name() types.StepName                       { return s.name }
 func (s *prObserverStep) Execute(*StepContext) (*StepOutcome, error) { return &StepOutcome{}, nil }
 func (s *prObserverStep) ObserveParkedGatePR(*StepContext) (scm.PRState, error) {
 	s.calls.Add(1)
+	if s.err != nil {
+		return "", s.err
+	}
 	return scm.PRStateClosed, nil
 }
 
@@ -150,6 +158,116 @@ func TestExecutor_ParkedGatePRObservationScope(t *testing.T) {
 				t.Fatal(err)
 			}
 			<-done
+		})
+	}
+}
+
+// startObservedParkedRun parks an ordinary Review gate on a run that pushed to
+// its PR, with observer as the parked-gate PR observer.
+func startObservedParkedRun(t *testing.T, observer *prObserverStep, configure func(*Executor)) (*Executor, *eventCollector, *db.DB, *db.Run, chan error) {
+	t.Helper()
+	database, p, run, repo := setupTest(t)
+	if err := database.UpdateRunPRURL(run.ID, "https://github.com/test/repo/pull/42"); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.UpdateRunPublication(run.ID, db.PushBinding{HeadSHA: run.HeadSHA, TargetKind: "upstream", TargetFingerprint: "test", Ref: "refs/heads/feature"}); err != nil {
+		t.Fatal(err)
+	}
+	run, err := database.GetRun(run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	events := &eventCollector{}
+	exec := NewExecutor(database, p, nil, nil, []Step{findingsParkStep{name: types.StepReview, findings: ordinaryParkFindings}, observer}, events.handler)
+	exec.SetGateReconcileTimings(5*time.Millisecond, 50*time.Millisecond)
+	if configure != nil {
+		configure(exec)
+	}
+	done := make(chan error, 1)
+	go func() { done <- exec.Execute(context.Background(), run, repo, t.TempDir()) }()
+	waitForStepStatus(t, database, run.ID, types.StepReview, types.StepStatusAwaitingApproval)
+	return exec, events, database, run, done
+}
+
+// TestExecutor_ParkedGateStalledPreparationKeepsTheGateAnswerable: after a
+// terminal PR read, work-preservation checks that stall in a call that ignores
+// its context must not hold the gate past gate_reconcile_timeout.
+func TestExecutor_ParkedGateStalledPreparationKeepsTheGateAnswerable(t *testing.T) {
+	release := make(chan struct{})
+	defer close(release)
+	var stalls atomic.Int64
+	observer := &prObserverStep{name: types.StepCI}
+	exec, _, database, run, done := startObservedParkedRun(t, observer, func(e *Executor) {
+		e.parkedPrepareHook = func(context.Context) {
+			stalls.Add(1)
+			<-release
+		}
+	})
+	deadline := time.Now().Add(5 * time.Second)
+	for stalls.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if stalls.Load() == 0 {
+		t.Fatal("work-preservation checks never started after the terminal PR read")
+	}
+	responded := make(chan error, 1)
+	go func() { responded <- exec.Respond(types.StepReview, types.ActionAbort, nil) }()
+	select {
+	case err := <-responded:
+		if err != nil {
+			t.Fatalf("Respond() = %v; the gate must stay answerable", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("operator response blocked behind stalled work-preservation checks")
+	}
+	<-done
+	got, err := database.GetRun(run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status == types.RunCancelled {
+		t.Fatalf("run was cancelled although its work-preservation checks never finished: %v", got.Error)
+	}
+}
+
+// TestExecutor_ParkedGatePRReadErrorsNeverLogProviderText: a provider error can
+// carry a credential-bearing URL; the observer's warning names only the
+// operation and an error class.
+func TestExecutor_ParkedGatePRReadErrorsNeverLogProviderText(t *testing.T) {
+	const secret = "https://user:s3cr3t-token@forge.example/pull/42"
+	for _, tc := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"raw provider error", errors.New("pr view returned " + secret), "read PR state: provider error"},
+		{"named operation", &ParkedPRReadError{Op: "check provider availability", Err: errors.New(secret)}, "check provider availability: provider error"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			observer := &prObserverStep{name: types.StepCI, err: tc.err}
+			exec, events, _, _, done := startObservedParkedRun(t, observer, nil)
+			deadline := time.Now().Add(5 * time.Second)
+			var logged string
+			for time.Now().Before(deadline) && logged == "" {
+				for _, ev := range events.all() {
+					if ev.Type == ipc.EventLogChunk && ev.Content != nil && strings.Contains(*ev.Content, "could not check the PR") {
+						logged = *ev.Content
+					}
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+			if err := exec.Respond(types.StepReview, types.ActionAbort, nil); err != nil {
+				t.Fatal(err)
+			}
+			<-done
+			if !strings.Contains(logged, tc.want) {
+				t.Fatalf("warning = %q, want it to contain %q", logged, tc.want)
+			}
+			for _, ev := range events.all() {
+				if ev.Content != nil && strings.Contains(*ev.Content, "s3cr3t") {
+					t.Fatalf("provider text reached the event stream: %q", *ev.Content)
+				}
+			}
 		})
 	}
 }
