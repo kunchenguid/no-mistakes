@@ -62,6 +62,8 @@ The unit of truth is whether a review **finding** was a real issue, scored with 
 
 Capture derives gold from recorded gate decisions and the source run's merge state. A finding's disappearance from a later review round is insufficient evidence for a label.
 
+A run cancelled because its PR merged while a non-CI gate was parked retains the observed PR state but earns no merge-derived labels, even if it previously published its local head. That observation alone does not prove which head shipped. Human-backed labels remain.
+
 - A finding the human selected for Fix (`selected_finding_ids` with a user source) is **true-positive** gold: that finding is a true issue. Merge is not required.
 - A finding the human added (`user_findings_json`, source `user`) is **false-negative** gold: the original review missed a real issue.
 - A finding the pipeline selected for auto-fix on a run whose PR **merged** is **true-positive** gold (`recorded-auto-fix-merged`): the decision to fix it is the evidence, so a fix a later round re-raised or rewrote is still labeled. Closed-not-merged and still-open runs stay unlabeled until the merge is observed.

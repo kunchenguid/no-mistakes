@@ -210,6 +210,16 @@ func TestExecutor_ParkedGateStalledPreparationKeepsTheGateAnswerable(t *testing.
 	if stalls.Load() == 0 {
 		t.Fatal("work-preservation checks never started after the terminal PR read")
 	}
+	nextPolls := observer.calls.Load() + 5
+	for observer.calls.Load() < nextPolls && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if observer.calls.Load() < nextPolls {
+		t.Fatal("PR observation did not continue while preparation was stalled")
+	}
+	if got := stalls.Load(); got != 1 {
+		t.Fatalf("started %d preservation workers while the first was stalled, want 1", got)
+	}
 	responded := make(chan error, 1)
 	go func() { responded <- exec.Respond(types.StepReview, types.ActionAbort, nil) }()
 	select {

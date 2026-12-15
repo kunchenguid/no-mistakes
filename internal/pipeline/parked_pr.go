@@ -244,8 +244,14 @@ func (e *Executor) claimGateForTerminalPR(ctx context.Context, prepare func(cont
 	if !e.waiting {
 		return false, nil
 	}
+	if !e.parkedPrepareActive.CompareAndSwap(false, true) {
+		return false, nil
+	}
 	done := make(chan error, 1)
-	go func() { done <- prepare(ctx) }()
+	go func() {
+		defer e.parkedPrepareActive.Store(false)
+		done <- prepare(ctx)
+	}()
 	select {
 	case err := <-done:
 		if err != nil {

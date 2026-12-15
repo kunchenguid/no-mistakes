@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -147,7 +148,8 @@ type Executor struct {
 	gateClaimGuard          func() (release func(), ok bool)
 	// parkedPrepareHook is a test seam that runs at the start of the
 	// parked-gate work-preservation checks.
-	parkedPrepareHook func(context.Context)
+	parkedPrepareHook   func(context.Context)
+	parkedPrepareActive atomic.Bool
 }
 
 // SetOnPRMerged registers a best-effort hook invoked after a merged PR state
