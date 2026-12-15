@@ -44,13 +44,8 @@ jobs:
           - os: macos-latest
             name: test (macos-latest)
           - os: windows-latest
-            name: test (windows-core-1)
+            name: test (windows-core)
             shard: core
-            core_run: '^TestAxiSync'
-          - os: windows-latest
-            name: test (windows-core-2)
-            shard: core
-            core_skip: '^TestAxiSync'
           - os: windows-latest
             name: test (windows-git)
             shard: git
@@ -190,13 +185,10 @@ jobs:
         if: runner.os == 'Windows' && matrix.shard == 'core'
         shell: pwsh
         env:
-          # Sync's Git-backed CLI fixtures alone take several minutes on Windows.
-          NM_CI_WINDOWS_CORE_RUN: ${{ matrix.core_run }}
-          NM_CI_WINDOWS_CORE_SKIP: ${{ matrix.core_skip }}
           NM_CI_WINDOWS_GIT_EXCLUDE: '/internal/(git|branchsync|gate|evidence|pipeline/steps(/.*)?|daemon|eval)$'
         run: |
           $pkgs = go list ./... | Where-Object { $_ -notmatch $env:NM_CI_WINDOWS_GIT_EXCLUDE }
-          go test -v -timeout=15m "-run=$env:NM_CI_WINDOWS_CORE_RUN" "-skip=$env:NM_CI_WINDOWS_CORE_SKIP" @pkgs
+          go test -v -timeout=15m @pkgs
 
       - name: Build
         run: go build ./cmd/no-mistakes

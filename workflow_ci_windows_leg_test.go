@@ -511,32 +511,6 @@ type windowsNamedShardSpec struct {
 	skipKey string
 	runEnv  string
 	skipEnv string
-	// names may come from an executable test listing instead of source inventory.
-	names []string
-}
-
-// The workflow is a declarative contract: each executable CLI test must be
-// selected once. A missing skip filter would run the sync fixtures twice.
-func TestCIWorkflow_WindowsCoreShardsRunEveryTestExactlyOnce(t *testing.T) {
-	t.Parallel()
-	output, err := exec.Command("go", "test", "-list", ".", "./internal/cli").CombinedOutput()
-	if err != nil {
-		t.Fatalf("list executable CLI tests: %v\n%s", err, output)
-	}
-	var names []string
-	for _, line := range strings.Split(string(output), "\n") {
-		if strings.HasPrefix(line, "Test") {
-			names = append(names, strings.TrimSpace(line))
-		}
-	}
-	if len(names) == 0 {
-		t.Fatal("CLI test executable listed no tests")
-	}
-	assertWindowsNamedShardsCoverEveryTest(t, windowsNamedShardSpec{
-		kind: "core", runKey: "core_run", skipKey: "core_skip",
-		runEnv: "NM_CI_WINDOWS_CORE_RUN", skipEnv: "NM_CI_WINDOWS_CORE_SKIP",
-		names: names,
-	})
 }
 
 func TestCIWorkflow_WindowsStepsShardsRunEveryTestExactlyOnce(t *testing.T) {
@@ -621,11 +595,7 @@ func assertWindowsNamedShardsCoverEveryTest(t *testing.T, spec windowsNamedShard
 		}
 	}
 
-	names := spec.names
-	if names == nil {
-		names = declaredTestNames(t, spec.dir)
-	}
-	names = append(names, "Test", "Test_Probe")
+	names := append(declaredTestNames(t, spec.dir), "Test", "Test_Probe")
 	for c := 'A'; c <= 'Z'; c++ {
 		names = append(names, "Test"+string(c)+"Probe")
 	}
