@@ -70,19 +70,6 @@ func (e *Executor) parkedGatePRObserver(step Step, sctx *StepContext, findingsJS
 	return nil
 }
 
-// observeParkedGatePR runs one observation under the gate reconcile timeout.
-func (e *Executor) observeParkedGatePR(ctx context.Context, observer ParkedGatePRObserver, sctx *StepContext) (scm.PRState, error) {
-	timeout := e.gateReconcileTimeout
-	if timeout <= 0 {
-		timeout = defaultGateReconcileTimeout
-	}
-	observeCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	copyCtx := *sctx
-	copyCtx.Ctx = observeCtx
-	return observer.ObserveParkedGatePR(&copyCtx)
-}
-
 // prepareParkedRunCancel decides, while the gate claim is held, whether the run
 // can be cancelled without losing work. A dirty worktree or an unfinished Git
 // operation keeps the run parked. An unpublished head (for example the CI
@@ -115,11 +102,11 @@ func (e *Executor) prepareParkedRunCancel(ctx context.Context, run *db.Run) (str
 			return "", fmt.Errorf("inspect %s: %w", name, err)
 		}
 	}
-	head, verified := e.reconcileTerminalRunHead(run)
+	head, verified := e.reconcileTerminalRunHeadContext(ctx, run)
 	if !verified {
 		return "", fmt.Errorf("the run head could not be verified and preserved")
 	}
-	return head, nil
+	return head, ctx.Err()
 }
 
 // checkParkedGatePR reads the run's PR for a parked non-CI gate and claims the
@@ -127,6 +114,12 @@ func (e *Executor) prepareParkedRunCancel(ctx context.Context, run *db.Run) (str
 // work. Every other result - open, unreadable, or not safe to cancel - logs and
 // leaves the gate parked for the next interval.
 func (e *Executor) checkParkedGatePR(ctx context.Context, observer ParkedGatePRObserver, step Step, sctx *StepContext) *parkedPRTerminal {
+	timeout := e.gateReconcileTimeout
+	if timeout <= 0 {
+		timeout = defaultGateReconcileTimeout
+	}
+	attemptCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
 	logWarning := func(message string, err error) {
 		if ctx.Err() != nil {
 			return
@@ -137,7 +130,9 @@ func (e *Executor) checkParkedGatePR(ctx context.Context, observer ParkedGatePRO
 			slog.Warn(message+" parked approval gate; preserving it", "step", step.Name(), "error", err)
 		}
 	}
-	state, err := e.observeParkedGatePR(ctx, observer, sctx)
+	copyCtx := *sctx
+	copyCtx.Ctx = attemptCtx
+	state, err := observer.ObserveParkedGatePR(&copyCtx)
 	if err != nil {
 		logWarning("could not check the PR of the", err)
 		return nil
@@ -147,7 +142,7 @@ func (e *Executor) checkParkedGatePR(ctx context.Context, observer ParkedGatePRO
 	}
 	terminal := &parkedPRTerminal{step: step.Name(), state: state}
 	claimed, err := e.claimGateForTerminalPR(func() error {
-		head, err := e.prepareParkedRunCancel(ctx, sctx.Run)
+		head, err := e.prepareParkedRunCancel(attemptCtx, sctx.Run)
 		terminal.verifiedHead = head
 		return err
 	})

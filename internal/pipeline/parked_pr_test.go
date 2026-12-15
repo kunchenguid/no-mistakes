@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/kunchenguid/no-mistakes/internal/db"
+	"github.com/kunchenguid/no-mistakes/internal/git"
 	"github.com/kunchenguid/no-mistakes/internal/scm"
 	"github.com/kunchenguid/no-mistakes/internal/types"
 )
@@ -37,6 +38,55 @@ func (s findingsParkStep) Execute(*StepContext) (*StepOutcome, error) {
 }
 
 const ordinaryParkFindings = `{"findings":[{"id":"review-1","severity":"warning","description":"needs a decision","action":"ask-user"}],"summary":"waiting"}`
+
+type deadlinePRObserver struct{ expire bool }
+
+func (o deadlinePRObserver) ObserveParkedGatePR(sctx *StepContext) (scm.PRState, error) {
+	if o.expire {
+		<-sctx.Ctx.Done()
+	}
+	return scm.PRStateClosed, nil
+}
+
+func TestExecutor_ParkedGatePRCustodySharesObservationDeadline(t *testing.T) {
+	for _, expire := range []bool{false, true} {
+		name := "within deadline"
+		if expire {
+			name = "observation exhausted deadline"
+		}
+		t.Run(name, func(t *testing.T) {
+			database, p, run, _ := setupTest(t)
+			dir := t.TempDir()
+			initGitRepo(t, dir)
+			head, err := git.HeadSHA(context.Background(), dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := database.UpdateRunHeadSHA(run.ID, head); err != nil {
+				t.Fatal(err)
+			}
+			executor := NewExecutor(database, p, nil, nil, nil, nil)
+			executor.workDir = dir
+			executor.waiting = true
+			executor.waitingStep = types.StepReview
+			executor.SetGateReconcileTimings(time.Second, time.Second)
+			terminal := executor.checkParkedGatePR(context.Background(), deadlinePRObserver{expire: expire},
+				findingsParkStep{name: types.StepReview}, &StepContext{Run: run})
+			if expire {
+				if terminal != nil || !executor.waiting || executor.waitingStep != types.StepReview {
+					t.Fatal("an exhausted observation deadline must leave the gate parked")
+				}
+				ctx, cancel := context.WithCancel(context.Background())
+				cancel()
+				if _, verified := executor.reconcileTerminalRunHeadContext(ctx, run); verified {
+					t.Fatal("head verification must honor the custody context cancellation")
+				}
+			} else if terminal == nil || terminal.verifiedHead != head || executor.waiting {
+				t.Fatal("a clean preserved head within the deadline must allow cancellation")
+			}
+		})
+	}
+}
 
 // TestExecutor_ParkedGatePRObservationScope pins where the #1914 check does
 // not run, so those gates keep today's plain wait: a run with no PR, a PR URL

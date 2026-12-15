@@ -2869,6 +2869,12 @@ func (e *Executor) terminalRunStatus(run *db.Run) (types.RunStatus, error) {
 }
 
 func (e *Executor) reconcileTerminalRunHead(run *db.Run) (string, bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return e.reconcileTerminalRunHeadContext(ctx, run)
+}
+
+func (e *Executor) reconcileTerminalRunHeadContext(ctx context.Context, run *db.Run) (string, bool) {
 	if run == nil || strings.TrimSpace(e.workDir) == "" {
 		return "", false
 	}
@@ -2881,8 +2887,6 @@ func (e *Executor) reconcileTerminalRunHead(run *db.Run) (string, bool) {
 	if recorded == "" {
 		return "", false
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
 	observed, err := git.HeadSHA(ctx, e.workDir)
 	if err != nil {
 		slog.Warn("failed to resolve worktree head before terminalization", "run", run.ID, "error", err)
