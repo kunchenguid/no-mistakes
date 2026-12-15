@@ -26,6 +26,7 @@ import (
 	"github.com/kunchenguid/no-mistakes/internal/quotarouting"
 	"github.com/kunchenguid/no-mistakes/internal/reviewqa"
 	"github.com/kunchenguid/no-mistakes/internal/safeurl"
+	"github.com/kunchenguid/no-mistakes/internal/scm"
 	"github.com/kunchenguid/no-mistakes/internal/telemetry"
 	"github.com/kunchenguid/no-mistakes/internal/types"
 )
@@ -1006,14 +1007,15 @@ func (e *Executor) Resume(ctx context.Context, run *db.Run, repo *db.Repo, workD
 	if errors.Is(err, ErrDaemonShutdown) {
 		return ErrParkedAtShutdown
 	}
-	if dbErr := e.db.CompleteRunAwaitingAgent(run.ID, time.Since(parkStart).Milliseconds()); dbErr != nil {
-		slog.Warn("failed to complete awaiting-agent state in db", "step", gate.step.Name(), "run", run.ID, "error", dbErr)
-	}
 	var terminal *parkedPRTerminal
 	if errors.As(err, &terminal) {
 		terminal.stepResultID = gate.stepResult.ID
 		terminal.durationMS = duration
+		terminal.parkedMS = time.Since(parkStart).Milliseconds()
 		return e.failRun(run, repo, terminal, ctx)
+	}
+	if dbErr := e.db.CompleteRunAwaitingAgent(run.ID, time.Since(parkStart).Milliseconds()); dbErr != nil {
+		slog.Warn("failed to complete awaiting-agent state in db", "step", gate.step.Name(), "run", run.ID, "error", dbErr)
 	}
 	if err != nil {
 		if dbErr := e.db.FailStep(gate.stepResult.ID, err.Error(), duration); dbErr != nil {
@@ -2019,14 +2021,15 @@ rounds:
 			if errors.Is(err, ErrDaemonShutdown) {
 				return false, "", ErrParkedAtShutdown
 			}
-			if dbErr := e.db.CompleteRunAwaitingAgent(run.ID, time.Since(parkStart).Milliseconds()); dbErr != nil {
-				slog.Warn("failed to complete awaiting-agent state in db", "step", stepName, "run", run.ID, "error", dbErr)
-			}
 			var terminal *parkedPRTerminal
 			if errors.As(err, &terminal) {
 				terminal.stepResultID = sr.ID
 				terminal.durationMS = executionMS
+				terminal.parkedMS = time.Since(parkStart).Milliseconds()
 				return false, "", terminal
+			}
+			if dbErr := e.db.CompleteRunAwaitingAgent(run.ID, time.Since(parkStart).Milliseconds()); dbErr != nil {
+				slog.Warn("failed to complete awaiting-agent state in db", "step", stepName, "run", run.ID, "error", dbErr)
 			}
 			if err != nil {
 				if dbErr := e.db.FailStep(sr.ID, err.Error(), executionMS); dbErr != nil {
@@ -2662,7 +2665,7 @@ func (e *Executor) waitForApprovalOrReconcile(ctx context.Context, step Step, sc
 			}
 			if observer != nil {
 				observation, err := e.observeParkedGatePR(ctx, observer, sctx)
-				if err == nil && (observation.State == ParkedPRMerged || observation.State == ParkedPRClosed) {
+				if err == nil && (observation.State == scm.PRStateMerged || observation.State == scm.PRStateClosed) {
 					claimed, deferred := e.claimGateReconciliationGuarded()
 					if claimed {
 						terminal := &parkedPRTerminal{step: step.Name(), observation: observation}
@@ -2676,6 +2679,9 @@ func (e *Executor) waitForApprovalOrReconcile(ctx context.Context, step Step, sc
 						continue
 					}
 					return <-e.approvalCh, false, nil
+				}
+				if errors.Is(err, ErrFatalGateReconciliation) && ctx.Err() == nil {
+					return approvalResponse{}, false, err
 				}
 				if err != nil && ctx.Err() == nil {
 					if sctx != nil && sctx.Log != nil {

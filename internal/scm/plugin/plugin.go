@@ -480,9 +480,6 @@ func (h *Host) GetMergedProof(ctx context.Context, pr *scm.PR, expectedHead stri
 	if wantURL := strings.TrimSpace(pr.URL); result.URL != wantURL {
 		return scm.MergedProof{}, h.protocolf(CmdPRMerged, "proof identifies %q, expected %q", result.URL, wantURL)
 	}
-	if result.HeadSHA != expectedHead {
-		return scm.MergedProof{}, fmt.Errorf("provider plugin %q %s: %w: expected %s, got %q", h.opts.Name, CmdPRMerged, scm.ErrHeadChanged, expectedHead, result.HeadSHA)
-	}
 	proof := scm.MergedProof{
 		Merged:         result.Merged,
 		Number:         string(result.Number),
@@ -496,6 +493,12 @@ func (h *Host) GetMergedProof(ctx context.Context, pr *scm.PR, expectedHead stri
 	}
 	if proof.Merged && (proof.MergeCommitSHA == "" || proof.MergedAt.IsZero()) {
 		return scm.MergedProof{}, h.protocolf(CmdPRMerged, "a merged proof must include merge_commit_sha and merged_at")
+	}
+	if strings.TrimSpace(proof.HeadSHA) == "" {
+		return scm.MergedProof{}, h.protocolf(CmdPRMerged, "proof must include head_sha")
+	}
+	if proof.Merged && result.HeadSHA != expectedHead {
+		return scm.MergedProof{}, fmt.Errorf("provider plugin %q %s: %w: expected %s, got %q", h.opts.Name, CmdPRMerged, scm.ErrHeadChanged, expectedHead, result.HeadSHA)
 	}
 	return proof, nil
 }

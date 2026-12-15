@@ -546,7 +546,7 @@ func decisionForRound(round *db.StepRound, step *db.StepResult) Decision {
 	if step == nil {
 		return decision
 	}
-	if step.Status == types.StepStatusSkipped {
+	if step.Status == types.StepStatusSkipped && (step.SkipReason == nil || strings.TrimSpace(*step.SkipReason) == "") {
 		decision.Action = decisionSkip
 		return decision
 	}
@@ -690,7 +690,7 @@ func hasRecordedDecision(decision Decision) bool {
 }
 
 func runPRState(run *db.Run) string {
-	if run == nil || run.PRState == nil || strings.TrimSpace(*run.PRState) == "" {
+	if run == nil || run.PRState == nil || strings.TrimSpace(*run.PRState) == "" || (run.Error != nil && *run.Error == types.RunCancelReasonPRMergedUnvalidated) {
 		return "none"
 	}
 	return strings.ToLower(strings.TrimSpace(*run.PRState))

@@ -128,7 +128,12 @@ func (s *CIStep) Name() types.StepName { return types.StepCI }
 // recorded; either terminal state supersedes the stale gate just as it does in
 // the normal CI polling loop. Open, unknown, and provider-error states remain
 // parked so reconciliation never guesses success.
-func (s *CIStep) ReconcileApprovalGate(sctx *pipeline.StepContext) (bool, error) {
+func (s *CIStep) ReconcileApprovalGate(sctx *pipeline.StepContext) (resolved bool, err error) {
+	defer func() {
+		if pluginContractBroken(err) {
+			err = fmt.Errorf("%w: %w", pipeline.ErrFatalGateReconciliation, err)
+		}
+	}()
 	if err := assertPipelineHeadContinuity(sctx, s.Name()); err != nil {
 		return false, fmt.Errorf("%w: %w", pipeline.ErrFatalGateReconciliation, err)
 	}
@@ -205,8 +210,13 @@ func parkedGateHost(sctx *pipeline.StepContext) (scm.Host, string, string, error
 // run's head - the provider's merged proof when it declares one (checked by
 // verifyMergedProof, unchanged), otherwise the PR's live head read through
 // scm.PRHeadReader. A provider with neither cannot prove the head, so its merge
-// is reported as one this run did not validate rather than guessed a success.
-func (s *CIStep) ObserveParkedGatePR(sctx *pipeline.StepContext) (pipeline.ParkedPRObservation, error) {
+// keeps the gate parked.
+func (s *CIStep) ObserveParkedGatePR(sctx *pipeline.StepContext) (observation pipeline.ParkedPRObservation, err error) {
+	defer func() {
+		if pluginContractBroken(err) {
+			err = fmt.Errorf("%w: %w", pipeline.ErrFatalGateReconciliation, err)
+		}
+	}()
 	host, prNumber, prURL, err := parkedGateHost(sctx)
 	if err != nil {
 		return pipeline.ParkedPRObservation{}, err
@@ -217,18 +227,16 @@ func (s *CIStep) ObserveParkedGatePR(sctx *pipeline.StepContext) (pipeline.Parke
 		return pipeline.ParkedPRObservation{}, err
 	}
 	switch state {
-	case scm.PRStateOpen:
-		return pipeline.ParkedPRObservation{State: pipeline.ParkedPROpen}, nil
-	case scm.PRStateClosed:
-		return pipeline.ParkedPRObservation{State: pipeline.ParkedPRClosed}, nil
+	case scm.PRStateOpen, scm.PRStateClosed:
+		return pipeline.ParkedPRObservation{State: state}, nil
 	case scm.PRStateMerged:
 	default:
 		return pipeline.ParkedPRObservation{}, fmt.Errorf("PR state is unresolved: %q", state)
 	}
 	runHead := strings.TrimSpace(sctx.Run.HeadSHA)
-	merged := pipeline.ParkedPRObservation{State: pipeline.ParkedPRMerged}
+	merged := pipeline.ParkedPRObservation{State: scm.PRStateMerged}
 	if runHead == "" {
-		return merged, nil
+		return pipeline.ParkedPRObservation{}, fmt.Errorf("run head is unknown")
 	}
 	if host.Capabilities().MergedProof {
 		if err := verifyMergedProof(sctx.Ctx, host, pr, runHead); err != nil {
@@ -242,11 +250,14 @@ func (s *CIStep) ObserveParkedGatePR(sctx *pipeline.StepContext) (pipeline.Parke
 	}
 	reader, ok := host.(scm.PRHeadReader)
 	if !ok {
-		return merged, nil
+		return pipeline.ParkedPRObservation{}, fmt.Errorf("provider cannot read the merged PR head")
 	}
 	head, err := reader.GetPRHeadSHA(sctx.Ctx, pr)
 	if err != nil {
 		return pipeline.ParkedPRObservation{}, fmt.Errorf("read merged PR head: %w", err)
+	}
+	if strings.TrimSpace(head) == "" {
+		return pipeline.ParkedPRObservation{}, fmt.Errorf("merged PR head is unknown")
 	}
 	merged.MergedAtRunHead = strings.EqualFold(strings.TrimSpace(head), runHead)
 	return merged, nil

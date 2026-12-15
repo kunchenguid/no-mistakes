@@ -821,3 +821,64 @@ func mustOpenEval(t *testing.T, p *paths.Paths) *Store {
 	t.Cleanup(func() { _ = store.Close() })
 	return store
 }
+
+func TestCaptureAndRelabelParkedTerminalPRLabels(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		selected    bool
+		unvalidated bool
+	}{
+		{name: "unanswered review merged at the run head"},
+		{name: "automatic fix did not ship", selected: true, unvalidated: true},
+		{name: "unanswered review merged elsewhere", unvalidated: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			p, database, run, _, round := setupCapturedRun(t, ctx)
+			defer database.Close()
+			var selected *string
+			source := ""
+			if tc.selected {
+				selected = strPtr(`["real-bug"]`)
+				source = db.RoundSelectionSourceAutoFix
+			}
+			if err := database.SetStepRoundSelection(round.ID, selected, source); err != nil {
+				t.Fatal(err)
+			}
+			steps, err := database.GetStepsByRun(run.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := database.UpdateRunStatus(run.ID, types.RunRunning); err != nil {
+				t.Fatal(err)
+			}
+			if err := database.ParkStepForApproval(run.ID, steps[0].ID, types.StepStatusAwaitingApproval, 0, 50, round.FindingsJSON); err != nil {
+				t.Fatal(err)
+			}
+			status, reason := types.RunCompleted, ""
+			if tc.unvalidated {
+				status, reason = types.RunCancelled, types.RunCancelReasonPRMergedUnvalidated
+			}
+			if err := database.EndRunOnTerminalPR(run.ID, steps[0].ID, "merged", status, reason, "PR merged while review parked", 50, 100, ""); err != nil {
+				t.Fatal(err)
+			}
+			store := mustOpenEval(t, p)
+			cases, err := Capture(ctx, store, p, database, run.ID)
+			if err != nil || len(cases) != 1 || cases[0].Labels.HasGold() {
+				t.Fatalf("terminal capture = %+v, %v, want unlabeled", cases, err)
+			}
+			stale := cases[0].Labels
+			stale.Findings = []FindingGold{{ID: "real-bug", Kind: GoldFalsePositive, Source: goldSourceShippedUnfixed}}
+			if tc.selected {
+				stale.Findings[0].Kind, stale.Findings[0].Source = GoldTruePositive, goldSourceAutoFixMerged
+			}
+			if err := writeJSON(filepath.Join(cases[0].Dir, "labels.json"), stale); err != nil {
+				t.Fatal(err)
+			}
+			relabeled, err := RelabelRun(ctx, store, p, database, run.ID)
+			if err != nil || len(relabeled) != 1 || relabeled[0].Labels.HasGold() {
+				t.Fatalf("terminal relabel = %+v, %v, want obsolete labels removed", relabeled, err)
+			}
+		})
+	}
+}

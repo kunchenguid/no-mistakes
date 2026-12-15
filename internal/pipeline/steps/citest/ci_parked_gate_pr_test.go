@@ -2,12 +2,16 @@ package citest
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/kunchenguid/no-mistakes/internal/config"
 	"github.com/kunchenguid/no-mistakes/internal/pipeline"
 	"github.com/kunchenguid/no-mistakes/internal/pipeline/steps"
 	"github.com/kunchenguid/no-mistakes/internal/pipeline/steps/internal/stepstest"
+	"github.com/kunchenguid/no-mistakes/internal/scm"
+	"github.com/kunchenguid/no-mistakes/internal/scm/plugin"
+	"github.com/kunchenguid/no-mistakes/internal/scm/plugin/fakeplugin"
 )
 
 // TestCIStep_ObserveParkedGatePR covers the read the executor makes for a gate
@@ -25,15 +29,15 @@ func TestCIStep_ObserveParkedGatePR(t *testing.T) {
 		want     pipeline.ParkedPRObservation
 		wantErr  bool
 	}{
-		{name: "github merged at the run head", provider: "github", state: "MERGED", prHead: func(h string) string { return h }, want: pipeline.ParkedPRObservation{State: pipeline.ParkedPRMerged, MergedAtRunHead: true}},
-		{name: "github merged at another head", provider: "github", state: "MERGED", prHead: func(string) string { return otherHead }, want: pipeline.ParkedPRObservation{State: pipeline.ParkedPRMerged}},
-		{name: "github closed", provider: "github", state: "CLOSED", want: pipeline.ParkedPRObservation{State: pipeline.ParkedPRClosed}},
-		{name: "github open", provider: "github", state: "OPEN", want: pipeline.ParkedPRObservation{State: pipeline.ParkedPROpen}},
-		{name: "gitlab merged at the run head", provider: "gitlab", state: "merged", prHead: func(h string) string { return h }, want: pipeline.ParkedPRObservation{State: pipeline.ParkedPRMerged, MergedAtRunHead: true}},
-		{name: "gitlab merged at another head", provider: "gitlab", state: "merged", prHead: func(string) string { return otherHead }, want: pipeline.ParkedPRObservation{State: pipeline.ParkedPRMerged}},
+		{name: "github merged at the run head", provider: "github", state: "MERGED", prHead: func(h string) string { return h }, want: pipeline.ParkedPRObservation{State: scm.PRStateMerged, MergedAtRunHead: true}},
+		{name: "github merged at another head", provider: "github", state: "MERGED", prHead: func(string) string { return otherHead }, want: pipeline.ParkedPRObservation{State: scm.PRStateMerged}},
+		{name: "github closed", provider: "github", state: "CLOSED", want: pipeline.ParkedPRObservation{State: scm.PRStateClosed}},
+		{name: "github open", provider: "github", state: "OPEN", want: pipeline.ParkedPRObservation{State: scm.PRStateOpen}},
+		{name: "gitlab merged at the run head", provider: "gitlab", state: "merged", prHead: func(h string) string { return h }, want: pipeline.ParkedPRObservation{State: scm.PRStateMerged, MergedAtRunHead: true}},
+		{name: "gitlab merged at another head", provider: "gitlab", state: "merged", prHead: func(string) string { return otherHead }, want: pipeline.ParkedPRObservation{State: scm.PRStateMerged}},
 		{name: "gitlab merged with no readable head", provider: "gitlab", state: "merged", prHead: func(string) string { return "" }, wantErr: true},
-		{name: "gitlab closed", provider: "gitlab", state: "closed", want: pipeline.ParkedPRObservation{State: pipeline.ParkedPRClosed}},
-		{name: "gitlab open", provider: "gitlab", state: "opened", want: pipeline.ParkedPRObservation{State: pipeline.ParkedPROpen}},
+		{name: "gitlab closed", provider: "gitlab", state: "closed", want: pipeline.ParkedPRObservation{State: scm.PRStateClosed}},
+		{name: "gitlab open", provider: "gitlab", state: "opened", want: pipeline.ParkedPRObservation{State: scm.PRStateOpen}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -82,4 +86,31 @@ func withEnvValue(env []string, key, value string) []string {
 		}
 	}
 	return append(out, key+"="+value)
+}
+
+func TestCIStep_ParkedPRPluginContractFailuresAreFatal(t *testing.T) {
+	t.Parallel()
+	for _, state := range []fakeplugin.State{
+		{ProtocolVersion: 2},
+		{PRs: []fakeplugin.PR{{Number: "7", URL: "https://git.example.com/team/repo/pull/7", State: "open"}}},
+	} {
+		sctx, _ := pluginCIContext(t, state)
+		if _, err := (&steps.CIStep{}).ObserveParkedGatePR(sctx); !errors.Is(err, pipeline.ErrFatalGateReconciliation) || !errors.Is(err, plugin.ErrProtocol) {
+			t.Fatalf("parked plugin read = %v, want fatal protocol failure", err)
+		}
+	}
+}
+
+func TestCIStep_ParkedPRPluginMergeProof(t *testing.T) {
+	t.Parallel()
+	for _, mismatch := range []bool{false, true} {
+		sctx, _ := pluginCIContext(t, fakeplugin.State{PRs: []fakeplugin.PR{{Number: "7", URL: pluginPRURL, State: "merged"}}})
+		if mismatch {
+			sctx.Run.HeadSHA = "another-head"
+		}
+		observation, err := (&steps.CIStep{}).ObserveParkedGatePR(sctx)
+		if err != nil || observation.State != scm.PRStateMerged || observation.MergedAtRunHead == mismatch {
+			t.Fatalf("merge proof mismatch=%v: %+v, %v", mismatch, observation, err)
+		}
+	}
 }

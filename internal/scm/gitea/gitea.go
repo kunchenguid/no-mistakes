@@ -456,6 +456,22 @@ func (h *Host) viewPR(ctx context.Context, number string) (giteaPRView, error) {
 	return view, nil
 }
 
+func (h *Host) GetPRHeadSHA(ctx context.Context, pr *scm.PR) (string, error) {
+	number, err := giteaPRNumber(pr)
+	if err != nil {
+		return "", err
+	}
+	view, err := h.viewPR(ctx, number)
+	if err != nil {
+		return "", err
+	}
+	head := strings.TrimSpace(view.HeadSHA)
+	if head == "" {
+		return "", fmt.Errorf("tea PR view returned no head SHA")
+	}
+	return head, nil
+}
+
 func (h *Host) GetPRState(ctx context.Context, pr *scm.PR) (scm.PRState, error) {
 	view, err := h.viewPR(ctx, pr.Number)
 	if err != nil {

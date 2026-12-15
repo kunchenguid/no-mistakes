@@ -948,12 +948,16 @@ func (d *DB) UpdateRunPRState(id, state string) error {
 // One transaction records the PR state, marks the parked step and every step
 // that never ran as skipped with skipReason, and sets the run's terminal status
 // and error, so no restart can observe the PR state without the outcome.
-func (d *DB) EndRunOnTerminalPR(runID, stepResultID, prState string, status types.RunStatus, errMsg, skipReason string, durationMS int64) error {
+func (d *DB) EndRunOnTerminalPR(runID, stepResultID, prState string, status types.RunStatus, errMsg, skipReason string, durationMS, parkedMS int64, verifiedHead string) error {
 	prState = strings.ToLower(strings.TrimSpace(prState))
 	if !terminalPRState(prState) {
 		return fmt.Errorf("end run on terminal PR: %q is not a terminal PR state", prState)
 	}
 	ts := now()
+	var verifiedAt any
+	if verifiedHead != "" {
+		verifiedAt = ts
+	}
 	tx, err := d.sql.Begin()
 	if err != nil {
 		return fmt.Errorf("end run on terminal PR: begin transaction: %w", err)
@@ -985,9 +989,11 @@ func (d *DB) EndRunOnTerminalPR(runID, stepResultID, prState string, status type
 		return fmt.Errorf("end run on terminal PR: skip remaining steps: %w", err)
 	}
 	if _, err := tx.Exec(
-		`UPDATE runs SET status = ?, error = NULLIF(?, ''), push_active = 0, awaiting_agent_since = NULL, terminal_head_verified_at = NULL, updated_at = ?
+		`UPDATE runs SET status = ?, error = NULLIF(?, ''), push_active = 0,
+			parked_ms = COALESCE(parked_ms, 0) + CASE WHEN awaiting_agent_since IS NOT NULL THEN ? ELSE 0 END,
+			awaiting_agent_since = NULL, head_sha = COALESCE(NULLIF(?, ''), head_sha), terminal_head_verified_at = ?, updated_at = ?
 		 WHERE id = ? AND status IN (?, ?)`,
-		status, errMsg, ts, runID, types.RunPending, types.RunRunning,
+		status, errMsg, parkedMS, verifiedHead, verifiedAt, ts, runID, types.RunPending, types.RunRunning,
 	); err != nil {
 		return fmt.Errorf("end run on terminal PR: %w", err)
 	}

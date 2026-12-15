@@ -2136,3 +2136,61 @@ func TestVerifyTerminalRunUnmovedSubmittedHeadIsACompareAndSwap(t *testing.T) {
 		t.Fatalf("run with review authority CAS = %t, %v", updated, err)
 	}
 }
+
+func TestEndRunOnTerminalPRIsAtomic(t *testing.T) {
+	d := openTestDB(t)
+	repo, err := d.InsertRepo(t.TempDir(), "https://github.com/test/repo", "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := d.InsertRun(repo.ID, "feature", "repair", "base")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.UpdateRunStatus(run.ID, types.RunRunning); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.UpdateRunPRState(run.ID, "open"); err != nil {
+		t.Fatal(err)
+	}
+	review, err := d.InsertStepResult(run.ID, types.StepReview)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.ParkStepForApproval(run.ID, review.ID, types.StepStatusAwaitingApproval, 0, 12, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.sql.Exec(`CREATE TRIGGER reject_terminal BEFORE UPDATE OF status ON runs WHEN NEW.status = 'cancelled' BEGIN SELECT RAISE(FAIL, 'interrupted terminal write'); END`); err != nil {
+		t.Fatal(err)
+	}
+	finish := func() error {
+		return d.EndRunOnTerminalPR(run.ID, review.ID, "MERGED", types.RunCancelled, types.RunCancelReasonPRMergedUnvalidated, "PR merged while review parked", 12, 4321, "repair")
+	}
+	if err := finish(); err == nil {
+		t.Fatal("terminal write should fail")
+	}
+	persisted, err := d.GetRun(run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	step, err := d.GetStepResult(review.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if persisted.Status != types.RunRunning || persisted.AwaitingAgentSince == nil || persisted.ParkedMS != 0 || persisted.PRState == nil || *persisted.PRState != "open" || step.Status != types.StepStatusAwaitingApproval {
+		t.Fatalf("interrupted transaction lost recoverable park: run %+v step %+v", persisted, step)
+	}
+	if _, err := d.sql.Exec(`DROP TRIGGER reject_terminal`); err != nil {
+		t.Fatal(err)
+	}
+	if err := finish(); err != nil {
+		t.Fatal(err)
+	}
+	persisted, err = d.GetRun(run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if persisted.Status != types.RunCancelled || persisted.AwaitingAgentSince != nil || persisted.ParkedMS != 4321 || persisted.TerminalHeadVerifiedAt == nil || persisted.HeadSHA != "repair" || *persisted.PRState != "merged" {
+		t.Fatalf("terminal transaction missing outcome or custody: %+v", persisted)
+	}
+}

@@ -8,6 +8,7 @@ import (
 
 	"github.com/kunchenguid/no-mistakes/internal/db"
 	"github.com/kunchenguid/no-mistakes/internal/ipc"
+	"github.com/kunchenguid/no-mistakes/internal/scm"
 	"github.com/kunchenguid/no-mistakes/internal/types"
 )
 
@@ -20,6 +21,7 @@ type parkedPRTerminal struct {
 	step         types.StepName
 	stepResultID string
 	durationMS   int64
+	parkedMS     int64
 	observation  ParkedPRObservation
 }
 
@@ -34,7 +36,7 @@ func (t *parkedPRTerminal) Error() string {
 // own head; every other terminal PR ends the run cancelled, never completed.
 func (t *parkedPRTerminal) cancelReason() string {
 	switch {
-	case t.observation.State == ParkedPRClosed:
+	case t.observation.State == scm.PRStateClosed:
 		return types.RunCancelReasonPRClosed
 	case t.observation.MergedAtRunHead:
 		return ""
@@ -44,7 +46,7 @@ func (t *parkedPRTerminal) cancelReason() string {
 }
 
 func (t *parkedPRTerminal) skipReason() string {
-	return fmt.Sprintf("PR %s while the %s gate was parked", t.observation.State, t.step)
+	return fmt.Sprintf("PR %s while the %s gate was parked", strings.ToLower(string(t.observation.State)), t.step)
 }
 
 func (t *parkedPRTerminal) logLine() string {
@@ -87,7 +89,30 @@ func (e *Executor) observeParkedGatePR(ctx context.Context, observer ParkedGateP
 	defer cancel()
 	copyCtx := *sctx
 	copyCtx.Ctx = observeCtx
-	return observer.ObserveParkedGatePR(&copyCtx)
+	observation, err := observer.ObserveParkedGatePR(&copyCtx)
+	if err != nil || !observation.MergedAtRunHead {
+		return observation, err
+	}
+	recorded, err := e.db.GetRun(sctx.Run.ID)
+	if err != nil {
+		return ParkedPRObservation{}, err
+	}
+	if recorded == nil {
+		return ParkedPRObservation{}, fmt.Errorf("run no longer exists")
+	}
+	if len(recorded.ClosingIssueRefs) > 0 {
+		steps, err := e.db.GetStepsByRun(recorded.ID)
+		if err != nil {
+			return ParkedPRObservation{}, err
+		}
+		for _, step := range steps {
+			if step.StepName == types.StepPR && step.Status == types.StepStatusCompleted {
+				return observation, nil
+			}
+		}
+		return ParkedPRObservation{}, fmt.Errorf("--closes references have not been published by the PR step")
+	}
+	return observation, nil
 }
 
 // endRunOnTerminalPR ends a run whose PR merged or closed while it was parked.
@@ -108,14 +133,21 @@ func (e *Executor) endRunOnTerminalPR(run *db.Run, repo *db.Repo, terminal *park
 			}
 		}
 	}
-	prState := string(terminal.observation.State)
-	if err := e.db.EndRunOnTerminalPR(run.ID, terminal.stepResultID, prState, status, reason, terminal.skipReason(), terminal.durationMS); err != nil {
+	verifiedHead, verified := e.reconcileTerminalRunHead(run)
+	if !verified {
+		verifiedHead = ""
+	}
+	prState := strings.ToLower(string(terminal.observation.State))
+	if err := e.db.EndRunOnTerminalPR(run.ID, terminal.stepResultID, prState, status, reason, terminal.skipReason(), terminal.durationMS, terminal.parkedMS, verifiedHead); err != nil {
 		return e.failRun(run, repo, fmt.Errorf("end run after its PR was %s: %w", prState, err))
 	}
 	duration := terminal.durationMS
 	e.emitStepEventWithFindingsAndError(ipc.EventStepCompleted, run, repo, terminal.step, string(types.StepStatusSkipped), "", "", &duration)
 	for _, name := range pending {
 		e.emitStepEventWithFindingsAndError(ipc.EventStepCompleted, run, repo, name, string(types.StepStatusSkipped), "", "", nil)
+	}
+	if verified {
+		run.HeadSHA = verifiedHead
 	}
 	run.Status = status
 	run.PRState = &prState

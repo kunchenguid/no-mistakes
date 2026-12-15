@@ -10,16 +10,32 @@ import (
 	"github.com/kunchenguid/no-mistakes/internal/config"
 	"github.com/kunchenguid/no-mistakes/internal/db"
 	"github.com/kunchenguid/no-mistakes/internal/pipeline"
+	"github.com/kunchenguid/no-mistakes/internal/scm"
 	"github.com/kunchenguid/no-mistakes/internal/types"
 )
 
 // parkedObserverEnvStep is reconcileEnvStep that also forwards the CI step's
 // parked-gate PR observer with the fake CLI environment.
-type parkedObserverEnvStep struct{ reconcileEnvStep }
+type parkedObserverEnvStep struct {
+	reconcileEnvStep
+	observed chan parkedObserverResult
+}
+
+type parkedObserverResult struct {
+	observation pipeline.ParkedPRObservation
+	err         error
+}
 
 func (s parkedObserverEnvStep) ObserveParkedGatePR(ctx *pipeline.StepContext) (pipeline.ParkedPRObservation, error) {
 	ctx.Env = s.env
-	return s.step.(pipeline.ParkedGatePRObserver).ObserveParkedGatePR(ctx)
+	observation, err := s.step.(pipeline.ParkedGatePRObserver).ObserveParkedGatePR(ctx)
+	if s.observed != nil {
+		select {
+		case s.observed <- parkedObserverResult{observation, err}:
+		case <-ctx.Ctx.Done():
+		}
+	}
+	return observation, err
 }
 
 // parkingReviewStep stands in for a Review (or Test) pass that a CI conflict
@@ -64,7 +80,7 @@ func TestParkedNonCIGateEndsWhenThePRBecomesTerminal(t *testing.T) {
 			exec := pipeline.NewExecutor(database, p, &config.Config{Agent: types.AgentClaude, CITimeout: 80 * time.Millisecond}, &mockAgent{name: "test"}, []pipeline.Step{
 				reconcileEnvStep{step: &PRStep{}, env: env},
 				parkingReviewStep{name: types.StepReview},
-				parkedObserverEnvStep{reconcileEnvStep{step: &CIStep{pollIntervalOverride: 10 * time.Millisecond}, env: env}},
+				parkedObserverEnvStep{reconcileEnvStep: reconcileEnvStep{step: &CIStep{pollIntervalOverride: 10 * time.Millisecond}, env: env}},
 			}, nil)
 			exec.SetGateReconcileTimings(20*time.Millisecond, 5*time.Second)
 
@@ -95,6 +111,9 @@ func TestParkedNonCIGateEndsWhenThePRBecomesTerminal(t *testing.T) {
 			if persisted.Status != tc.wantStatus || gotError != tc.wantError || gotPR != tc.wantPR || persisted.AwaitingAgentSince != nil {
 				t.Fatalf("run = status %s error %q pr_state %q awaiting %v, want status %s error %q pr_state %q", persisted.Status, gotError, gotPR, persisted.AwaitingAgentSince, tc.wantStatus, tc.wantError, tc.wantPR)
 			}
+			if persisted.TerminalHeadVerifiedAt == nil || persisted.HeadSHA != run.HeadSHA || persisted.ParkedMS <= 0 {
+				t.Fatalf("terminal custody or parked duration missing: %+v", persisted)
+			}
 			steps, err := database.GetStepsByRun(run.ID)
 			if err != nil {
 				t.Fatal(err)
@@ -116,20 +135,37 @@ func TestParkedNonCIGateStaysParkedWhileThePRIsOpenOrUnreadable(t *testing.T) {
 		t.Run(state, func(t *testing.T) {
 			t.Parallel()
 			database, p, run, repo, dir, statePath, env := setupCIGateReconcileTest(t)
+			observed := make(chan parkedObserverResult, 4)
 			exec := pipeline.NewExecutor(database, p, &config.Config{Agent: types.AgentClaude, CITimeout: 80 * time.Millisecond}, &mockAgent{name: "test"}, []pipeline.Step{
 				reconcileEnvStep{step: &PRStep{}, env: env},
 				parkingReviewStep{name: types.StepReview},
-				parkedObserverEnvStep{reconcileEnvStep{step: &CIStep{pollIntervalOverride: 10 * time.Millisecond}, env: env}},
+				parkedObserverEnvStep{reconcileEnvStep: reconcileEnvStep{step: &CIStep{pollIntervalOverride: 10 * time.Millisecond}, env: env}, observed: observed},
 			}, nil)
 			exec.SetGateReconcileTimings(20*time.Millisecond, 5*time.Second)
 
-			done := make(chan error, 1)
-			go func() { done <- exec.Execute(context.Background(), run, repo, dir) }()
-			waitForStepNamed(t, database, run.ID, types.StepReview, types.StepStatusAwaitingApproval)
 			if err := os.WriteFile(statePath, []byte(state+"\n"), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			time.Sleep(120 * time.Millisecond)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			done := make(chan error, 1)
+			go func() { done <- exec.Execute(ctx, run, repo, dir) }()
+			waitForStepNamed(t, database, run.ID, types.StepReview, types.StepStatusAwaitingApproval)
+			deadline := time.NewTimer(5 * time.Second)
+			defer deadline.Stop()
+			for reads := 0; reads < 2; {
+				select {
+				case result := <-observed:
+					matches := state == "ERROR" && result.err != nil && strings.Contains(result.err.Error(), "gh pr view: exit status 1") ||
+						state == "UNKNOWN" && result.err != nil && strings.Contains(result.err.Error(), "UNKNOWN") ||
+						state == "OPEN" && result.err == nil && result.observation.State == scm.PRStateOpen
+					if matches {
+						reads++
+					}
+				case <-deadline.C:
+					t.Fatalf("observer did not finish reading PR state %s", state)
+				}
+			}
 
 			persisted, err := database.GetRun(run.ID)
 			if err != nil {

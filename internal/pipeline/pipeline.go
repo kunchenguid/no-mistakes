@@ -8,6 +8,7 @@ import (
 	"github.com/kunchenguid/no-mistakes/internal/config"
 	"github.com/kunchenguid/no-mistakes/internal/db"
 	"github.com/kunchenguid/no-mistakes/internal/forgecontext"
+	"github.com/kunchenguid/no-mistakes/internal/scm"
 	"github.com/kunchenguid/no-mistakes/internal/types"
 )
 
@@ -271,21 +272,11 @@ type ApprovalGateResumer interface {
 	ResumeApprovalGate(sctx *StepContext, findingsJSON string) (action types.ApprovalAction, resume bool, err error)
 }
 
-// ParkedPRState is a parked gate's read of the run's PR lifecycle.
-type ParkedPRState string
-
-const (
-	ParkedPROpen   ParkedPRState = "open"
-	ParkedPRMerged ParkedPRState = "merged"
-	ParkedPRClosed ParkedPRState = "closed"
-)
-
 // ParkedPRObservation is what a ParkedGatePRObserver read from the forge.
 // MergedAtRunHead is true only when the provider positively proved that the
-// merge delivered the run's own head; anything less is a merge this run did
-// not validate.
+// merge delivered the run's own head.
 type ParkedPRObservation struct {
-	State           ParkedPRState
+	State           scm.PRState
 	MergedAtRunHead bool
 }
 
