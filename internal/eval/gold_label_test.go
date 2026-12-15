@@ -894,7 +894,7 @@ func TestCaptureAndRelabelTerminalReviewKeepsOutstandingFindingsUnlabeled(t *tes
 	}{
 		{name: "no-op automatic fix", source: db.RoundSelectionSourceAutoFix, outstanding: initial},
 		{name: "human decision survives", source: db.RoundSelectionSourceUser, outstanding: initial, wantSource: goldSourceUserFix},
-		{name: "verified automatic fix survives", source: db.RoundSelectionSourceAutoFix, outstanding: siblingOnly, wantSource: goldSourceAutoFixMerged},
+		{name: "withdrawal does not verify an automatic fix", source: db.RoundSelectionSourceAutoFix, outstanding: siblingOnly},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()

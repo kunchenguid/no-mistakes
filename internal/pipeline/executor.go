@@ -2701,9 +2701,9 @@ func (e *Executor) waitForApprovalOrReconcile(ctx context.Context, step Step, sc
 				}
 				if err != nil && ctx.Err() == nil {
 					if sctx != nil && sctx.Log != nil {
-						sctx.Log(fmt.Sprintf("warning: could not check the PR of parked %s gate; preserving it: %v", step.Name(), err))
+						sctx.Log(fmt.Sprintf("warning: could not check the PR of parked %s gate; preserving it (error type %T)", step.Name(), err))
 					} else {
-						slog.Warn("could not check the PR of a parked approval gate; preserving it", "step", step.Name(), "error", err)
+						slog.Warn("could not check the PR of a parked approval gate; preserving it", "step", step.Name(), "error_type", fmt.Sprintf("%T", err))
 					}
 				}
 			}

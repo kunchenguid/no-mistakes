@@ -587,17 +587,8 @@ func decisionForRound(round *db.StepRound, step *db.StepResult) Decision {
 // written later by IngestPostPRMiss, not here.
 func goldFromRound(round *db.StepRound, decision Decision, prState string, selectedInRun map[recordedFindingIdentity]bool, step *db.StepResult) Labels {
 	labels := Labels{Version: labelsVersion}
-	unverified := map[recordedFindingIdentity]bool{}
 	if step != nil && step.Status == types.StepStatusSkipped && step.SkipReason != nil && strings.TrimSpace(*step.SkipReason) != "" {
-		if step.FindingsJSON == nil {
-			prState = "none"
-		} else if findings, err := types.ParseFindingsJSON(*step.FindingsJSON); err != nil {
-			prState = "none"
-		} else {
-			for _, finding := range findings.Items {
-				unverified[recordedIdentity(finding)] = true
-			}
-		}
+		prState = "none"
 	}
 	byID := findingIndex(round)
 	seen := map[string]bool{}
@@ -632,7 +623,7 @@ func goldFromRound(round *db.StepRound, decision Decision, prState string, selec
 				continue
 			}
 			finding, ok := byID[id]
-			if !ok || unverified[recordedIdentity(finding)] {
+			if !ok {
 				continue
 			}
 			seen[id] = true
@@ -663,7 +654,7 @@ func goldFromRound(round *db.StepRound, decision Decision, prState string, selec
 			if finding.ActionOrDefault() == types.ActionNoOp {
 				continue
 			}
-			if selectedInRun[recordedIdentity(finding)] || unverified[recordedIdentity(finding)] {
+			if selectedInRun[recordedIdentity(finding)] {
 				continue
 			}
 			seen[id] = true

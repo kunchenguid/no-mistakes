@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"sort"
 	"strings"
 	"time"
@@ -128,12 +129,7 @@ func (s *CIStep) Name() types.StepName { return types.StepCI }
 // recorded; either terminal state supersedes the stale gate just as it does in
 // the normal CI polling loop. Open, unknown, and provider-error states remain
 // parked so reconciliation never guesses success.
-func (s *CIStep) ReconcileApprovalGate(sctx *pipeline.StepContext) (resolved bool, err error) {
-	defer func() {
-		if pluginContractBroken(err) {
-			err = fmt.Errorf("%w: %w", pipeline.ErrFatalGateReconciliation, err)
-		}
-	}()
+func (s *CIStep) ReconcileApprovalGate(sctx *pipeline.StepContext) (bool, error) {
 	if err := assertPipelineHeadContinuity(sctx, s.Name()); err != nil {
 		return false, fmt.Errorf("%w: %w", pipeline.ErrFatalGateReconciliation, err)
 	}
@@ -221,6 +217,21 @@ func (s *CIStep) ObserveParkedGatePR(sctx *pipeline.StepContext) (observation pi
 	if err != nil {
 		return pipeline.ParkedPRObservation{}, err
 	}
+	held, parseErr := url.Parse(prURL)
+	remote := sctx.Repo.UpstreamURL
+	repoPath := scm.RepoPath(remote)
+	prRepoPath := ""
+	if parseErr == nil {
+		for _, suffix := range []string{"/pull/", "/-/merge_requests/", "/pulls/", "/pull-requests/", "/pullrequest/"} {
+			if strings.HasSuffix(held.Path, suffix+prNumber) {
+				prRepoPath = strings.TrimPrefix(strings.TrimSuffix(held.Path, suffix+prNumber), "/")
+				break
+			}
+		}
+	}
+	if parseErr != nil || (held.Scheme != "https" && held.Scheme != "http") || held.User != nil || held.RawQuery != "" || held.Fragment != "" || held.Host != resolvedHost(sctx, remote) || repoPath == "" || prRepoPath != repoPath {
+		return pipeline.ParkedPRObservation{}, fmt.Errorf("recorded PR does not match the resolved repository")
+	}
 	pr := &scm.PR{Number: prNumber, URL: prURL}
 	state, err := host.GetPRState(sctx.Ctx, pr)
 	if err != nil {
@@ -240,9 +251,6 @@ func (s *CIStep) ObserveParkedGatePR(sctx *pipeline.StepContext) (observation pi
 	}
 	if host.Capabilities().MergedProof {
 		if err := verifyMergedProof(sctx.Ctx, host, pr, runHead); err != nil {
-			if errors.Is(err, scm.ErrHeadChanged) {
-				return merged, nil
-			}
 			return pipeline.ParkedPRObservation{}, err
 		}
 		merged.MergedAtRunHead = true

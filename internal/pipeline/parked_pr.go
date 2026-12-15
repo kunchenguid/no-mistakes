@@ -2,11 +2,13 @@ package pipeline
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
 
 	"github.com/kunchenguid/no-mistakes/internal/db"
+	"github.com/kunchenguid/no-mistakes/internal/git"
 	"github.com/kunchenguid/no-mistakes/internal/ipc"
 	"github.com/kunchenguid/no-mistakes/internal/scm"
 	"github.com/kunchenguid/no-mistakes/internal/types"
@@ -67,7 +69,7 @@ func (e *Executor) parkedGatePRObserver(step Step, sctx *StepContext, findingsJS
 	if sctx == nil || sctx.Run == nil || sctx.Run.PRURL == nil || strings.TrimSpace(*sctx.Run.PRURL) == "" {
 		return nil
 	}
-	if HasProtectedPathRefusal(findingsJSON) {
+	if HasProtectedPathRefusal(findingsJSON) || HasUnansweredReviewQuestion(findingsJSON) || HasUnreadableReviewQuestionHistory(findingsJSON) {
 		return nil
 	}
 	for _, candidate := range e.steps {
@@ -90,6 +92,12 @@ func (e *Executor) observeParkedGatePR(ctx context.Context, observer ParkedGateP
 	copyCtx := *sctx
 	copyCtx.Ctx = observeCtx
 	observation, err := observer.ObserveParkedGatePR(&copyCtx)
+	if errors.Is(err, ErrFatalGateReconciliation) || err == nil && (observation.State == scm.PRStateClosed || observation.State == scm.PRStateMerged) {
+		status, statusErr := git.Run(observeCtx, sctx.WorkDir, "status", "--porcelain", "--untracked-files=all")
+		if statusErr != nil || status != "" {
+			return ParkedPRObservation{}, fmt.Errorf("worktree cleanliness could not be established")
+		}
+	}
 	if err != nil || !observation.MergedAtRunHead {
 		return observation, err
 	}

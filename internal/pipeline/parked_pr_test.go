@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -20,6 +22,7 @@ type prObserverStep struct {
 	name        types.StepName
 	observation atomic.Pointer[ParkedPRObservation]
 	calls       atomic.Int64
+	readErr     error
 }
 
 func (s *prObserverStep) Name() types.StepName { return s.name }
@@ -30,6 +33,9 @@ func (s *prObserverStep) ObserveParkedGatePR(*StepContext) (ParkedPRObservation,
 	s.calls.Add(1)
 	if got := s.observation.Load(); got != nil {
 		return *got, nil
+	}
+	if s.readErr != nil {
+		return ParkedPRObservation{}, s.readErr
 	}
 	return ParkedPRObservation{}, errors.New("provider unavailable")
 }
@@ -196,7 +202,9 @@ func TestExecutor_ParkedMergeRequiresPublishedClosingReferences(t *testing.T) {
 	observer := &prObserverStep{name: types.StepCI}
 	observer.observation.Store(&ParkedPRObservation{State: scm.PRStateMerged, MergedAtRunHead: true})
 	executor := NewExecutor(database, p, nil, nil, []Step{observer}, nil)
-	sctx := &StepContext{Ctx: context.Background(), Run: run}
+	dir := t.TempDir()
+	initGitRepo(t, dir)
+	sctx := &StepContext{Ctx: context.Background(), Run: run, WorkDir: dir}
 	if observation, err := executor.observeParkedGatePR(context.Background(), observer, sctx); err == nil {
 		t.Fatalf("unpublished --closes may not complete: %+v", observation)
 	}
@@ -231,7 +239,9 @@ func TestExecutor_ParkedPRFatalReadFailsTheGate(t *testing.T) {
 	executor.SetGateReconcileTimings(time.Millisecond, time.Second)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	if err := executor.Execute(ctx, run, repo, t.TempDir()); !errors.Is(err, ErrFatalGateReconciliation) {
+	dir := t.TempDir()
+	initGitRepo(t, dir)
+	if err := executor.Execute(ctx, run, repo, dir); !errors.Is(err, ErrFatalGateReconciliation) {
 		t.Fatalf("fatal read = %v", err)
 	}
 	persisted, err := database.GetRun(run.ID)
@@ -297,8 +307,10 @@ func TestExecutor_AcceptedFixWinsFatalGateRead(t *testing.T) {
 			executor.SetGateReconcileTimings(time.Millisecond, 5*time.Second)
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
+			dir := t.TempDir()
+			initGitRepo(t, dir)
 			done := make(chan error, 1)
-			go func() { done <- executor.Execute(ctx, run, repo, t.TempDir()) }()
+			go func() { done <- executor.Execute(ctx, run, repo, dir) }()
 			select {
 			case <-gate.started:
 			case <-time.After(5 * time.Second):
@@ -362,6 +374,7 @@ func TestExecutor_ParkedTerminalWriteFailureClearsGate(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			workDir := t.TempDir()
+			initGitRepo(t, workDir)
 			if recovered {
 				err = executor.Resume(ctx, run, repo, workDir)
 			} else {
@@ -397,5 +410,95 @@ func TestExecutor_ParkedTerminalWriteFailureClearsGate(t *testing.T) {
 				t.Fatal("failed gate still accepts responses")
 			}
 		})
+	}
+}
+
+func TestExecutor_ParkedPRPreservesDirtyWorktrees(t *testing.T) {
+	for _, change := range []string{"staged", "unstaged", "untracked"} {
+		for _, result := range []string{"closed", "merged", "fatal"} {
+			t.Run(change+"/"+result, func(t *testing.T) {
+				database, p, run, _ := setupTest(t)
+				dir := t.TempDir()
+				initGitRepo(t, dir)
+				observer := &prObserverStep{name: types.StepCI}
+				observation := ParkedPRObservation{State: scm.PRStateClosed}
+				if result == "merged" {
+					observation = ParkedPRObservation{State: scm.PRStateMerged, MergedAtRunHead: true}
+				}
+				if result == "fatal" {
+					observer.readErr = fmt.Errorf("%w: malformed response", ErrFatalGateReconciliation)
+				} else {
+					observer.observation.Store(&observation)
+				}
+				path := filepath.Join(dir, "README.md")
+				if change == "untracked" {
+					path = filepath.Join(dir, "test-repair.txt")
+				}
+				if err := os.WriteFile(path, []byte("uncommitted repair\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				if change == "staged" {
+					execGit(t, dir, "add", "README.md")
+				}
+				executor := NewExecutor(database, p, nil, nil, []Step{observer}, nil)
+				got, err := executor.observeParkedGatePR(context.Background(), observer, &StepContext{Ctx: context.Background(), Run: run, WorkDir: dir})
+				if err == nil || errors.Is(err, ErrFatalGateReconciliation) || got.State != "" {
+					t.Fatalf("dirty worktree may not settle the gate: %+v, %v", got, err)
+				}
+				if contents, err := os.ReadFile(path); err != nil || string(contents) != "uncommitted repair\n" {
+					t.Fatalf("repair contents = %q, %v", contents, err)
+				}
+			})
+		}
+	}
+}
+
+func TestExecutor_ParkedPRRespectsReviewQuestions(t *testing.T) {
+	for _, findings := range []string{
+		fmt.Sprintf(`{"findings":[{"id":"q1","category":%q,"description":"question","action":"ask-user"}]}`, types.FindingCategoryReviewQuestion),
+		`{"findings":[{"id":"review-questions-unreadable","description":"history incomplete","action":"ask-user"}]}`,
+	} {
+		database, p, run, _ := setupTest(t)
+		prURL := "https://github.com/test/repo/pull/42"
+		run.PRURL = &prURL
+		observer := &prObserverStep{name: types.StepCI}
+		observer.observation.Store(&ParkedPRObservation{State: scm.PRStateMerged, MergedAtRunHead: true})
+		executor := NewExecutor(database, p, nil, nil, []Step{observer}, nil)
+		if got := executor.parkedGatePRObserver(parkOnlyStep{name: types.StepReview}, &StepContext{Run: run}, findings); got != nil {
+			t.Fatalf("question gate admitted terminal observation: %s", findings)
+		}
+	}
+}
+
+func TestExecutor_ParkedPRWarningOmitsProviderPayload(t *testing.T) {
+	database, p, run, _ := setupTest(t)
+	prURL := "https://github.com/test/repo/pull/42"
+	run.PRURL = &prURL
+	observer := &prObserverStep{name: types.StepCI, readErr: errors.New("private MR title and description")}
+	executor := NewExecutor(database, p, nil, nil, []Step{observer}, nil)
+	executor.waiting = true
+	executor.waitingStep = types.StepReview
+	logs := make(chan string, 1)
+	sctx := &StepContext{Run: run, Log: func(line string) { logs <- line }}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, _, err := executor.waitForApprovalOrReconcile(ctx, parkOnlyStep{name: types.StepReview}, sctx, "", true)
+		done <- err
+	}()
+	select {
+	case line := <-logs:
+		if strings.Contains(line, "private") || !strings.Contains(line, "error type") || !strings.Contains(line, "could not check the PR") {
+			t.Fatalf("unsafe or uninformative warning: %q", line)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no warning from completed provider read")
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("parked gate did not stop")
 	}
 }
