@@ -38,9 +38,15 @@ const (
 	// ": " (see UserAbortStepError).
 	StepErrorAbortedByUser = "aborted by user"
 
-	RunCancelReasonAbortedByUser  = "cancelled: aborted by user"
-	RunCancelReasonSuperseded     = "cancelled: superseded by new push"
-	RunCIMonitorInterruptedReason = "ci monitor interrupted by daemon restart; PR remains open"
+	RunCancelReasonAbortedByUser = "cancelled: aborted by user"
+	RunCancelReasonSuperseded    = "cancelled: superseded by new push"
+	// RunCancelReasonPRMergedWhileParked and RunCancelReasonPRClosedWhileParked
+	// end a run whose PR merged or closed outside it while a gate of a step
+	// other than CI was parked (issue #1914). Neither claims that the parked
+	// step's validation passed, even for a merge at the run's own head.
+	RunCancelReasonPRMergedWhileParked = "cancelled: PR merged outside the run while a gate was parked"
+	RunCancelReasonPRClosedWhileParked = "cancelled: PR closed outside the run while a gate was parked"
+	RunCIMonitorInterruptedReason      = "ci monitor interrupted by daemon restart; PR remains open"
 )
 
 // UserAbortStepError returns the error recorded on a step an operator aborted

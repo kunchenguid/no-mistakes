@@ -524,6 +524,15 @@ type PRBaseBranchReader interface {
 	GetPRBaseBranch(ctx context.Context, pr *PR) (string, error)
 }
 
+// BoundPRStateReader is an optional interface for the parked-gate PR observer
+// (issue #1914). It reads the state of exactly the PR that pr.URL names,
+// verifies that the response names that PR, and reports a transient provider
+// state as an unresolved PRState rather than a terminal one. GetPRState, which
+// the CI gate's reconciler uses, keeps its own behavior.
+type BoundPRStateReader interface {
+	GetBoundPRState(ctx context.Context, pr *PR) (PRState, error)
+}
+
 // PRHeadVerifier proves from a fresh provider read that the exact review object
 // is open in the configured repository and has the configured source repository,
 // owner, branch and pushed head.

@@ -943,6 +943,66 @@ func (d *DB) UpdateRunPRState(id, state string) error {
 	return nil
 }
 
+// CancelParkedRunOnTerminalPR ends an active run whose PR merged or closed
+// outside it while a gate of a step other than CI was parked (issue #1914).
+// One transaction records the PR state, fails the parked step with reason,
+// closes the parked interval, and cancels the run with reason, so no restart
+// can observe the terminal PR state without the outcome. verifiedHead, when
+// set, is the custody-verified worktree head, as UpdateRunErrorStatusWithVerifiedHead
+// records it.
+func (d *DB) CancelParkedRunOnTerminalPR(runID, stepResultID, prState, reason string, durationMS, parkedMS int64, verifiedHead string) error {
+	prState = strings.ToLower(strings.TrimSpace(prState))
+	if !terminalPRState(prState) {
+		return fmt.Errorf("cancel parked run: %q is not a terminal PR state", prState)
+	}
+	if parkedMS < 0 {
+		parkedMS = 0
+	}
+	ts := now()
+	tx, err := d.sql.Begin()
+	if err != nil {
+		return fmt.Errorf("cancel parked run: begin transaction: %w", err)
+	}
+	defer tx.Rollback()
+
+	var current sql.NullString
+	if err := tx.QueryRow(`SELECT pr_state FROM runs WHERE id = ?`, runID).Scan(&current); err != nil {
+		return fmt.Errorf("cancel parked run: read PR state: %w", err)
+	}
+	prState = monotonicPRState(current.String, prState)
+	if _, err := tx.Exec(
+		`UPDATE step_results SET status = ?, error = ?, duration_ms = ?, completed_at = ?, last_activity_at = ?, last_activity = ?, agent_pid = NULL
+		 WHERE id = ? AND run_id = ? AND status IN (?, ?)`,
+		types.StepStatusFailed, reason, durationMS, ts, ts, "step failed: "+reason,
+		stepResultID, runID, types.StepStatusAwaitingApproval, types.StepStatusFixReview,
+	); err != nil {
+		return fmt.Errorf("cancel parked run: fail parked step: %w", err)
+	}
+	result, err := tx.Exec(
+		`UPDATE runs SET status = ?, error = ?, pr_state = ?, pr_state_observed_at = ?,
+			head_sha = CASE WHEN ? != '' THEN ? ELSE head_sha END,
+			terminal_head_verified_at = CASE WHEN ? != '' THEN ? ELSE NULL END,
+			push_active = 0,
+			parked_ms = COALESCE(parked_ms, 0) + CASE WHEN awaiting_agent_since IS NOT NULL THEN ? ELSE 0 END,
+			awaiting_agent_since = NULL, updated_at = ?
+		 WHERE id = ? AND status IN (?, ?)`,
+		types.RunCancelled, reason, prState, ts, verifiedHead, verifiedHead, verifiedHead, ts, parkedMS, ts,
+		runID, types.RunPending, types.RunRunning,
+	)
+	if err != nil {
+		return fmt.Errorf("cancel parked run: %w", err)
+	}
+	if n, err := result.RowsAffected(); err != nil {
+		return fmt.Errorf("cancel parked run: %w", err)
+	} else if n == 0 {
+		return fmt.Errorf("cancel parked run: run %s is no longer active", runID)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("cancel parked run: commit: %w", err)
+	}
+	return nil
+}
+
 // ReconcileTerminalPRRuns repairs active rows written by an older or
 // interrupted daemon after terminal PR truth became durable but before the
 // separate run completion write. It is called during exclusive daemon startup

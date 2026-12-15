@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -145,6 +146,10 @@ type Executor struct {
 	ciWake                  func(runID string) <-chan struct{}
 	handoffPending          func(runID string) bool
 	gateClaimGuard          func() (release func(), ok bool)
+	// parkedPrepareHook is a test seam that runs at the start of the
+	// parked-gate work-preservation checks.
+	parkedPrepareHook   func(context.Context)
+	parkedPrepareActive atomic.Bool
 }
 
 // SetOnPRMerged registers a best-effort hook invoked after a merged PR state
@@ -1005,6 +1010,13 @@ func (e *Executor) Resume(ctx context.Context, run *db.Run, repo *db.Repo, workD
 	response, reconciled, err := e.waitForApprovalOrReconcile(ctx, gate.step, reconcileCtx, gate.findings, false)
 	if errors.Is(err, ErrDaemonShutdown) {
 		return ErrParkedAtShutdown
+	}
+	var terminal *parkedPRTerminal
+	if errors.As(err, &terminal) {
+		terminal.stepResultID = gate.stepResult.ID
+		terminal.durationMS = duration
+		terminal.parkedMS = time.Since(parkStart).Milliseconds()
+		return e.failRun(run, repo, terminal, ctx)
 	}
 	if dbErr := e.db.CompleteRunAwaitingAgent(run.ID, time.Since(parkStart).Milliseconds()); dbErr != nil {
 		slog.Warn("failed to complete awaiting-agent state in db", "step", gate.step.Name(), "run", run.ID, "error", dbErr)
@@ -2013,6 +2025,13 @@ rounds:
 			if errors.Is(err, ErrDaemonShutdown) {
 				return false, "", ErrParkedAtShutdown
 			}
+			var terminal *parkedPRTerminal
+			if errors.As(err, &terminal) {
+				terminal.stepResultID = sr.ID
+				terminal.durationMS = executionMS
+				terminal.parkedMS = time.Since(parkStart).Milliseconds()
+				return false, "", terminal
+			}
 			if dbErr := e.db.CompleteRunAwaitingAgent(run.ID, time.Since(parkStart).Milliseconds()); dbErr != nil {
 				slog.Warn("failed to complete awaiting-agent state in db", "step", stepName, "run", run.ID, "error", dbErr)
 			}
@@ -2581,7 +2600,8 @@ func (e *Executor) waitForApprovalOrReconcile(ctx context.Context, step Step, sc
 
 	_, reconciles := step.(ApprovalGateReconciler)
 	_, resumes := step.(ApprovalGateResumer)
-	if !reconciles && !resumes {
+	observer := e.parkedGatePRObserver(step, sctx, findings)
+	if !reconciles && !resumes && observer == nil {
 		select {
 		case response := <-e.approvalCh:
 			return response, false, nil
@@ -2645,6 +2665,11 @@ func (e *Executor) waitForApprovalOrReconcile(ctx context.Context, step Step, sc
 					sctx.Log(fmt.Sprintf("warning: could not reconcile parked %s gate; preserving it: %v", step.Name(), err))
 				} else {
 					slog.Warn("could not reconcile parked approval gate; preserving it", "step", step.Name(), "error", err)
+				}
+			}
+			if observer != nil {
+				if terminal := e.checkParkedGatePR(ctx, observer, step, sctx); terminal != nil {
+					return approvalResponse{}, false, terminal
 				}
 			}
 			timer.Reset(e.gateReconcileInterval)
@@ -2726,6 +2751,10 @@ func (e *Executor) reconcileApprovalGate(ctx context.Context, step Step, sctx *S
 func (e *Executor) failRun(run *db.Run, repo *db.Repo, err error, ctxs ...context.Context) error {
 	if errors.Is(err, ErrParkedAtShutdown) {
 		return err
+	}
+	var terminal *parkedPRTerminal
+	if errors.As(err, &terminal) {
+		return e.cancelParkedRunOnTerminalPR(run, repo, terminal)
 	}
 	causesHandoff := errors.Is(err, ErrHandoff)
 	for _, ctx := range ctxs {
@@ -2845,6 +2874,12 @@ func (e *Executor) terminalRunStatus(run *db.Run) (types.RunStatus, error) {
 }
 
 func (e *Executor) reconcileTerminalRunHead(run *db.Run) (string, bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return e.reconcileTerminalRunHeadContext(ctx, run)
+}
+
+func (e *Executor) reconcileTerminalRunHeadContext(ctx context.Context, run *db.Run) (string, bool) {
 	if run == nil || strings.TrimSpace(e.workDir) == "" {
 		return "", false
 	}
@@ -2857,8 +2892,6 @@ func (e *Executor) reconcileTerminalRunHead(run *db.Run) (string, bool) {
 	if recorded == "" {
 		return "", false
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
 	observed, err := git.HeadSHA(ctx, e.workDir)
 	if err != nil {
 		slog.Warn("failed to resolve worktree head before terminalization", "run", run.ID, "error", err)

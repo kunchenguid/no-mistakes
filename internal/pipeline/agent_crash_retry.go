@@ -75,6 +75,18 @@ func crashRetryStep(name types.StepName) bool {
 // Hashes are compared, never logged or persisted as a second source of truth.
 type crashRetryProof [sha256.Size]byte
 
+// worktreeHasPossibleAgentWork reports any tracked, untracked, or ignored
+// change in dir. Ignored files count: a crashed or stopped agent can leave its
+// partial work there too. The crash retry and the parked-gate cancel for a
+// terminal PR share it.
+func worktreeHasPossibleAgentWork(ctx context.Context, dir string) (bool, error) {
+	status, err := git.Run(ctx, dir, "status", "--porcelain=v1", "--untracked-files=all", "--ignored")
+	if err != nil {
+		return false, err
+	}
+	return status != "", nil
+}
+
 func (e *Executor) crashRetryProof(sctx *StepContext) (crashRetryProof, error) {
 	var zero crashRetryProof
 	ctx := sctx.Ctx
@@ -101,12 +113,9 @@ func (e *Executor) crashRetryProof(sctx *StepContext) (crashRetryProof, error) {
 			return zero, err
 		}
 	}
-	// Include ignored files: a crashed agent can leave partial work there too.
-	status, err := git.Run(ctx, sctx.WorkDir, "status", "--porcelain=v1", "--untracked-files=all", "--ignored")
-	if err != nil {
+	if dirty, err := worktreeHasPossibleAgentWork(ctx, sctx.WorkDir); err != nil {
 		return zero, err
-	}
-	if status != "" {
+	} else if dirty {
 		return zero, errors.New("worktree is not clean (including ignored files)")
 	}
 	hash := sha256.New()

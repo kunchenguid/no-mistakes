@@ -8,6 +8,7 @@ import (
 	"github.com/kunchenguid/no-mistakes/internal/config"
 	"github.com/kunchenguid/no-mistakes/internal/db"
 	"github.com/kunchenguid/no-mistakes/internal/forgecontext"
+	"github.com/kunchenguid/no-mistakes/internal/scm"
 	"github.com/kunchenguid/no-mistakes/internal/types"
 )
 
@@ -269,6 +270,17 @@ type ApprovalGateReconciler interface {
 // parked on something the action does not answer must be left alone.
 type ApprovalGateResumer interface {
 	ResumeApprovalGate(sctx *StepContext, findingsJSON string) (action types.ApprovalAction, resume bool, err error)
+}
+
+// ParkedGatePRObserver reads the run's PR lifecycle state for a gate parked at
+// a step that has no reconciler of its own (issue #1914): a CI conflict repair
+// restarts validation at Review, so Review or Test can park after the PR
+// exists, and the PR can then merge or close outside the run. The CI step
+// implements it because it owns the forge host. The executor never routes the
+// result through the parked step's success path: a terminal PR cancels the run.
+// Implementations must be read-only; an error keeps the gate parked.
+type ParkedGatePRObserver interface {
+	ObserveParkedGatePR(sctx *StepContext) (scm.PRState, error)
 }
 
 // ApprovalOverrideVerifier preserves unresolved conditions when ActionApprove
