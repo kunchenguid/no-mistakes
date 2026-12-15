@@ -322,6 +322,16 @@ func renderOutcomeBanner(run *ipc.RunInfo, steps []ipc.StepResultInfo) string {
 
 	switch run.Status {
 	case types.RunCompleted:
+		for _, step := range steps {
+			if step.Status == types.StepStatusSkipped && step.SkipReason == types.StepSkipReasonPRMergedWhileParked {
+				message := "⚠ PR merged; validation steps skipped"
+				if reason := singleLineReason(run.TestOverrideReason + "\n" + run.CIOverrideReason); reason != "" {
+					message += "; override: " + reason
+				}
+				style := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(ansiYellow))
+				return style.Render(message) + elapsed
+			}
+		}
 		// Keep Test exceptions and CI overrides visible together.
 		if reason := singleLineReason(run.TestOverrideReason + "\n" + run.CIOverrideReason); reason != "" {
 			style := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(ansiYellow))

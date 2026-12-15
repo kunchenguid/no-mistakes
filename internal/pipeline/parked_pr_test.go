@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kunchenguid/no-mistakes/internal/db"
 	"github.com/kunchenguid/no-mistakes/internal/git"
 	"github.com/kunchenguid/no-mistakes/internal/ipc"
 	"github.com/kunchenguid/no-mistakes/internal/scm"
@@ -73,6 +74,7 @@ func TestExecutor_RecoveredNonCIGateEndsWhenThePRMergedElsewhere(t *testing.T) {
 	if err := database.UpdateRunPRURL(run.ID, "https://gitlab.com/test/repo/-/merge_requests/42"); err != nil {
 		t.Fatal(err)
 	}
+	recordParkedPRRound(t, database, run.ID)
 	review, err := database.InsertStepResult(run.ID, types.StepReview)
 	if err != nil {
 		t.Fatal(err)
@@ -104,7 +106,7 @@ func TestExecutor_RecoveredNonCIGateEndsWhenThePRMergedElsewhere(t *testing.T) {
 
 	observer := &prObserverStep{name: types.StepCI}
 	observer.observation.Store(&ParkedPRObservation{State: scm.PRStateMerged})
-	exec := NewExecutor(database, p, nil, nil, []Step{parkOnlyStep{name: types.StepReview}, observer}, nil)
+	exec := NewExecutor(database, p, nil, nil, []Step{parkOnlyStep{name: types.StepReview}, newPassStep(types.StepPR), observer}, nil)
 	exec.SetGateReconcileTimings(10*time.Millisecond, time.Second)
 
 	done := make(chan error, 1)
@@ -204,6 +206,7 @@ func TestExecutor_ParkedMergeRequiresPublishedClosingReferences(t *testing.T) {
 	executor := NewExecutor(database, p, nil, nil, []Step{observer}, nil)
 	dir := t.TempDir()
 	initGitRepo(t, dir)
+	bindParkedTestHead(t, executor, run, dir)
 	sctx := &StepContext{Ctx: context.Background(), Run: run, WorkDir: dir}
 	if observation, err := executor.observeParkedGatePR(context.Background(), observer, sctx); err == nil {
 		t.Fatalf("unpublished --closes may not complete: %+v", observation)
@@ -235,12 +238,13 @@ func TestExecutor_ParkedPRFatalReadFailsTheGate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	executor := NewExecutor(database, p, nil, nil, []Step{fatalPRObserver{parkOnlyStep{name: types.StepReview}}}, nil)
+	executor := NewExecutor(database, p, nil, nil, []Step{newPassStep(types.StepPR), fatalPRObserver{parkOnlyStep{name: types.StepReview}}}, nil)
 	executor.SetGateReconcileTimings(time.Millisecond, time.Second)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	dir := t.TempDir()
 	initGitRepo(t, dir)
+	bindParkedTestHead(t, executor, run, dir)
 	if err := executor.Execute(ctx, run, repo, dir); !errors.Is(err, ErrFatalGateReconciliation) {
 		t.Fatalf("fatal read = %v", err)
 	}
@@ -303,12 +307,13 @@ func TestExecutor_AcceptedFixWinsFatalGateRead(t *testing.T) {
 			if observer {
 				step = blockingFatalPRObserver{gate}
 			}
-			executor := NewExecutor(database, p, nil, nil, []Step{step}, nil)
+			executor := NewExecutor(database, p, nil, nil, []Step{newPassStep(types.StepPR), step}, nil)
 			executor.SetGateReconcileTimings(time.Millisecond, 5*time.Second)
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			dir := t.TempDir()
 			initGitRepo(t, dir)
+			bindParkedTestHead(t, executor, run, dir)
 			done := make(chan error, 1)
 			go func() { done <- executor.Execute(ctx, run, repo, dir) }()
 			select {
@@ -344,6 +349,7 @@ func TestExecutor_ParkedTerminalWriteFailureClearsGate(t *testing.T) {
 				if err := database.UpdateRunStatus(run.ID, types.RunRunning); err != nil {
 					t.Fatal(err)
 				}
+				recordParkedPRRound(t, database, run.ID)
 				review, err := database.InsertStepResult(run.ID, types.StepReview)
 				if err != nil {
 					t.Fatal(err)
@@ -369,12 +375,17 @@ func TestExecutor_ParkedTerminalWriteFailureClearsGate(t *testing.T) {
 			observer := &prObserverStep{name: types.StepCI}
 			observer.observation.Store(&ParkedPRObservation{State: scm.PRStateClosed})
 			events := &eventCollector{}
-			executor := NewExecutor(database, p, nil, nil, []Step{parkOnlyStep{name: types.StepReview}, observer}, events.handler)
+			executionSteps := []Step{newPassStep(types.StepPR), parkOnlyStep{name: types.StepReview}, observer}
+			if recovered {
+				executionSteps = []Step{parkOnlyStep{name: types.StepReview}, newPassStep(types.StepPR), observer}
+			}
+			executor := NewExecutor(database, p, nil, nil, executionSteps, events.handler)
 			executor.SetGateReconcileTimings(10*time.Millisecond, time.Second)
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			workDir := t.TempDir()
 			initGitRepo(t, workDir)
+			bindParkedTestHead(t, executor, run, workDir)
 			if recovered {
 				err = executor.Resume(ctx, run, repo, workDir)
 			} else {
@@ -414,7 +425,7 @@ func TestExecutor_ParkedTerminalWriteFailureClearsGate(t *testing.T) {
 }
 
 func TestExecutor_ParkedPRPreservesDirtyWorktrees(t *testing.T) {
-	for _, change := range []string{"staged", "unstaged", "untracked"} {
+	for _, change := range []string{"staged", "unstaged", "untracked", "ignored-submodule"} {
 		for _, result := range []string{"closed", "merged", "fatal"} {
 			t.Run(change+"/"+result, func(t *testing.T) {
 				database, p, run, _ := setupTest(t)
@@ -433,6 +444,14 @@ func TestExecutor_ParkedPRPreservesDirtyWorktrees(t *testing.T) {
 				path := filepath.Join(dir, "README.md")
 				if change == "untracked" {
 					path = filepath.Join(dir, "test-repair.txt")
+				}
+				if change == "ignored-submodule" {
+					submodule := t.TempDir()
+					initGitRepo(t, submodule)
+					execGit(t, dir, "-c", "protocol.file.allow=always", "submodule", "add", submodule, "dependency")
+					execGit(t, dir, "commit", "-am", "add dependency")
+					execGit(t, dir, "config", "submodule.dependency.ignore", "all")
+					path = filepath.Join(dir, "dependency", "README.md")
 				}
 				if err := os.WriteFile(path, []byte("uncommitted repair\n"), 0o644); err != nil {
 					t.Fatal(err)
@@ -459,6 +478,7 @@ func TestExecutor_ParkedPRRespectsReviewQuestions(t *testing.T) {
 		`{"findings":[{"id":"review-questions-unreadable","description":"history incomplete","action":"ask-user"}]}`,
 	} {
 		database, p, run, _ := setupTest(t)
+		recordParkedPRRound(t, database, run.ID)
 		prURL := "https://github.com/test/repo/pull/42"
 		run.PRURL = &prURL
 		observer := &prObserverStep{name: types.StepCI}
@@ -472,6 +492,7 @@ func TestExecutor_ParkedPRRespectsReviewQuestions(t *testing.T) {
 
 func TestExecutor_ParkedPRWarningOmitsProviderPayload(t *testing.T) {
 	database, p, run, _ := setupTest(t)
+	recordParkedPRRound(t, database, run.ID)
 	prURL := "https://github.com/test/repo/pull/42"
 	run.PRURL = &prURL
 	observer := &prObserverStep{name: types.StepCI, readErr: errors.New("private MR title and description")}
@@ -500,5 +521,119 @@ func TestExecutor_ParkedPRWarningOmitsProviderPayload(t *testing.T) {
 	case <-done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("parked gate did not stop")
+	}
+}
+
+func recordParkedPRRound(t *testing.T, database *db.DB, runID string) {
+	t.Helper()
+	pr, err := database.InsertStepResult(runID, types.StepPR)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.InsertStepRound(pr.ID, 1, "initial", nil, nil, 1); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func bindParkedTestHead(t *testing.T, executor *Executor, run *db.Run, dir string) {
+	t.Helper()
+	head, err := git.HeadSHA(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := executor.db.UpdateRunHeadSHA(run.ID, head); err != nil {
+		t.Fatal(err)
+	}
+	run.HeadSHA = head
+	executor.workDir = dir
+}
+
+func TestExecutor_ParkedPRRequiresThisRunsBinding(t *testing.T) {
+	database, p, run, _ := setupTest(t)
+	prURL := "https://github.com/test/repo/pull/42"
+	run.PRURL = &prURL
+	observer := &prObserverStep{name: types.StepCI}
+	executor := NewExecutor(database, p, nil, nil, []Step{observer}, nil)
+	sctx := &StepContext{Run: run}
+	step := parkOnlyStep{name: types.StepReview}
+	if executor.parkedGatePRObserver(step, sctx, "") != nil {
+		t.Fatal("an inherited URL admitted a new run")
+	}
+	recordParkedPRRound(t, database, run.ID)
+	if executor.parkedGatePRObserver(step, sctx, "") == nil {
+		t.Fatal("this run's completed PR round did not admit its observer")
+	}
+	if err := database.ResetStepsFrom(run.ID, types.StepReview.Order()); err != nil {
+		t.Fatal(err)
+	}
+	if executor.parkedGatePRObserver(step, sctx, "") == nil {
+		t.Fatal("CI restart discarded the run's PR binding")
+	}
+}
+
+func TestExecutor_ParkedPRCustodyFailurePreservesTheGate(t *testing.T) {
+	for _, fatal := range []bool{false, true} {
+		t.Run(fmt.Sprintf("fatal=%v", fatal), func(t *testing.T) {
+			database, p, run, _ := setupTest(t)
+			dir := t.TempDir()
+			initGitRepo(t, dir)
+			execGit(t, dir, "update-ref", "refs/no-mistakes/recover/"+run.ID, "HEAD")
+			execGit(t, dir, "commit", "--allow-empty", "-m", "unpublished repair")
+			observer := &prObserverStep{name: types.StepCI}
+			if fatal {
+				observer.readErr = fmt.Errorf("%w: provider failed", ErrFatalGateReconciliation)
+			} else {
+				observer.observation.Store(&ParkedPRObservation{State: scm.PRStateClosed})
+			}
+			executor := NewExecutor(database, p, nil, nil, []Step{observer}, nil)
+			bindParkedTestHead(t, executor, run, dir)
+			observation, err := executor.observeParkedGatePR(context.Background(), observer, &StepContext{Ctx: context.Background(), Run: run, WorkDir: dir})
+			if err == nil || errors.Is(err, ErrFatalGateReconciliation) || observation.State != "" {
+				t.Fatalf("failed custody allowed cleanup: %+v, %v", observation, err)
+			}
+		})
+	}
+}
+
+func TestExecutor_ParkedPRFatalErrorOmitsProviderPayload(t *testing.T) {
+	database, p, run, _ := setupTest(t)
+	dir := t.TempDir()
+	initGitRepo(t, dir)
+	observer := &prObserverStep{name: types.StepCI, readErr: fmt.Errorf("%w: private credential and provider response", ErrFatalGateReconciliation)}
+	executor := NewExecutor(database, p, nil, nil, []Step{observer}, nil)
+	bindParkedTestHead(t, executor, run, dir)
+	_, err := executor.observeParkedGatePR(context.Background(), observer, &StepContext{Ctx: context.Background(), Run: run, WorkDir: dir})
+	if !errors.Is(err, ErrFatalGateReconciliation) || strings.Contains(err.Error(), "private") || !strings.Contains(err.Error(), "observe parked PR") {
+		t.Fatalf("unsafe fatal error: %v", err)
+	}
+}
+
+func TestExecutor_ParkedMergeSkipReasonReachesEvents(t *testing.T) {
+	database, p, run, repo := setupTest(t)
+	dir := t.TempDir()
+	initGitRepo(t, dir)
+	events := &eventCollector{}
+	executor := NewExecutor(database, p, nil, nil, nil, events.handler)
+	bindParkedTestHead(t, executor, run, dir)
+	if err := database.UpdateRunStatus(run.ID, types.RunRunning); err != nil {
+		t.Fatal(err)
+	}
+	review, err := database.InsertStepResult(run.ID, types.StepReview)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := database.ParkStepForApproval(run.ID, review.ID, types.StepStatusAwaitingApproval, 0, 1, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := executor.endRunOnTerminalPR(run, repo, &parkedPRTerminal{step: types.StepReview, stepResultID: review.ID, observation: ParkedPRObservation{State: scm.PRStateMerged, MergedAtRunHead: true}}); err != nil {
+		t.Fatal(err)
+	}
+	event := events.find(ipc.EventStepCompleted, types.StepReview)
+	if event == nil || event.SkipReason == nil || *event.SkipReason != types.StepSkipReasonPRMergedWhileParked {
+		t.Fatalf("merge skip reason missing from live event: %+v", event)
+	}
+	step, err := database.GetStepResult(review.ID)
+	if err != nil || step.SkipReason == nil || *step.SkipReason != types.StepSkipReasonPRMergedWhileParked {
+		t.Fatalf("merge skip reason missing from snapshot: %+v, %v", step, err)
 	}
 }

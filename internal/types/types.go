@@ -38,6 +38,8 @@ const (
 	// ": " (see UserAbortStepError).
 	StepErrorAbortedByUser = "aborted by user"
 
+	StepSkipReasonPRMergedWhileParked = "PR merged while approval gate was parked"
+
 	RunCancelReasonAbortedByUser = "cancelled: aborted by user"
 	RunCancelReasonSuperseded    = "cancelled: superseded by new push"
 	// RunCancelReasonPRMergedUnvalidated and RunCancelReasonPRClosed end a run

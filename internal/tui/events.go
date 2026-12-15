@@ -105,6 +105,13 @@ func (m *Model) applyEvent(event ipc.Event) bool {
 		if event.StepName != nil && event.Status != nil {
 			m.updateStepStatus(*event.StepName, types.StepStatus(*event.Status))
 		}
+		if event.StepName != nil && event.SkipReason != nil {
+			for i := range m.steps {
+				if m.steps[i].StepName == *event.StepName {
+					m.steps[i].SkipReason = *event.SkipReason
+				}
+			}
+		}
 		if event.StepName != nil && event.Error != nil {
 			m.setStepError(*event.StepName, event.Error)
 		}

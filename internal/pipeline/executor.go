@@ -3047,6 +3047,16 @@ func (e *Executor) emitStepEventWithFindingsAndError(eventType ipc.EventType, ru
 		Status:     &status,
 		DurationMS: durationMS,
 	}
+	if status == string(types.StepStatusSkipped) {
+		if steps, err := e.db.GetStepsByRun(run.ID); err == nil {
+			for _, step := range steps {
+				if step.StepName == stepName {
+					event.SkipReason = step.SkipReason
+					break
+				}
+			}
+		}
+	}
 	// The combined housekeeping invocation is recorded under Document because
 	// that is where it executes. Carry its broader scope on completion so an
 	// attached TUI does not temporarily present the shared wall time as

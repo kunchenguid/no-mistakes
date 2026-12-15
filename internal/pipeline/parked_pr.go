@@ -48,6 +48,9 @@ func (t *parkedPRTerminal) cancelReason() string {
 }
 
 func (t *parkedPRTerminal) skipReason() string {
+	if t.observation.State == scm.PRStateMerged {
+		return types.StepSkipReasonPRMergedWhileParked
+	}
 	return fmt.Sprintf("PR %s while the %s gate was parked", strings.ToLower(string(t.observation.State)), t.step)
 }
 
@@ -72,6 +75,27 @@ func (e *Executor) parkedGatePRObserver(step Step, sctx *StepContext, findingsJS
 	if HasProtectedPathRefusal(findingsJSON) || HasUnansweredReviewQuestion(findingsJSON) || HasUnreadableReviewQuestionHistory(findingsJSON) {
 		return nil
 	}
+	steps, err := e.db.GetStepsByRun(sctx.Run.ID)
+	if err != nil {
+		return nil
+	}
+	bound := false
+	for _, result := range steps {
+		if result.StepName != types.StepPR || result.CarriedFrom != nil || result.Status == types.StepStatusSkipped {
+			continue
+		}
+		if result.Status == types.StepStatusCompleted {
+			bound = true
+			break
+		}
+		rounds, err := e.db.GetRoundsByStep(result.ID)
+		if err == nil && len(rounds) > 0 {
+			bound = true
+		}
+	}
+	if !bound {
+		return nil
+	}
 	for _, candidate := range e.steps {
 		if observer, ok := candidate.(ParkedGatePRObserver); ok {
 			return observer
@@ -93,10 +117,16 @@ func (e *Executor) observeParkedGatePR(ctx context.Context, observer ParkedGateP
 	copyCtx.Ctx = observeCtx
 	observation, err := observer.ObserveParkedGatePR(&copyCtx)
 	if errors.Is(err, ErrFatalGateReconciliation) || err == nil && (observation.State == scm.PRStateClosed || observation.State == scm.PRStateMerged) {
-		status, statusErr := git.Run(observeCtx, sctx.WorkDir, "status", "--porcelain", "--untracked-files=all")
+		status, statusErr := git.Run(observeCtx, sctx.WorkDir, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none")
 		if statusErr != nil || status != "" {
 			return ParkedPRObservation{}, fmt.Errorf("worktree cleanliness could not be established")
 		}
+		if _, verified := e.reconcileTerminalRunHead(sctx.Run); !verified {
+			return ParkedPRObservation{}, fmt.Errorf("worktree custody could not be established")
+		}
+	}
+	if errors.Is(err, ErrFatalGateReconciliation) {
+		return ParkedPRObservation{}, fmt.Errorf("%w: observe parked PR: provider contract violation", ErrFatalGateReconciliation)
 	}
 	if err != nil || !observation.MergedAtRunHead {
 		return observation, err

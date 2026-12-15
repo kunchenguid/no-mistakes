@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/url"
 	"sort"
 	"strings"
 	"time"
@@ -216,21 +215,6 @@ func (s *CIStep) ObserveParkedGatePR(sctx *pipeline.StepContext) (observation pi
 	host, prNumber, prURL, err := parkedGateHost(sctx)
 	if err != nil {
 		return pipeline.ParkedPRObservation{}, err
-	}
-	held, parseErr := url.Parse(prURL)
-	remote := sctx.Repo.UpstreamURL
-	repoPath := scm.RepoPath(remote)
-	prRepoPath := ""
-	if parseErr == nil {
-		for _, suffix := range []string{"/pull/", "/-/merge_requests/", "/pulls/", "/pull-requests/", "/pullrequest/"} {
-			if strings.HasSuffix(held.Path, suffix+prNumber) {
-				prRepoPath = strings.TrimPrefix(strings.TrimSuffix(held.Path, suffix+prNumber), "/")
-				break
-			}
-		}
-	}
-	if parseErr != nil || (held.Scheme != "https" && held.Scheme != "http") || held.User != nil || held.RawQuery != "" || held.Fragment != "" || held.Host != resolvedHost(sctx, remote) || repoPath == "" || prRepoPath != repoPath {
-		return pipeline.ParkedPRObservation{}, fmt.Errorf("recorded PR does not match the resolved repository")
 	}
 	pr := &scm.PR{Number: prNumber, URL: prURL}
 	state, err := host.GetPRState(sctx.Ctx, pr)

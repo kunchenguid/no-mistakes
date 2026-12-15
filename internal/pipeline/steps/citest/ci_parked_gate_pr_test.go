@@ -3,7 +3,6 @@ package citest
 import (
 	"context"
 	"errors"
-	"strings"
 	"testing"
 
 	"github.com/kunchenguid/no-mistakes/internal/config"
@@ -122,36 +121,5 @@ func TestCIStep_ParkedPRPluginMergeProof(t *testing.T) {
 		if err != nil || observation.State != scm.PRStateMerged || observation.MergedAtRunHead == mismatch {
 			t.Fatalf("merge proof mismatch=%v: %+v, %v", mismatch, observation, err)
 		}
-	}
-}
-
-func TestCIStep_ParkedPRRefusesAnotherRepository(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name   string
-		remote string
-		prURL  string
-	}{
-		{name: "github repository changed", remote: "https://github.com/other/repo.git", prURL: "https://github.com/test/repo/pull/42"},
-		{name: "github host changed", remote: "https://github.com/test/repo.git", prURL: "https://other.example/test/repo/pull/42"},
-		{name: "gitlab repository changed", remote: "https://gitlab.com/group/other.git", prURL: "https://gitlab.com/group/test/-/merge_requests/42"},
-		{name: "gitlab host changed", remote: "https://gitlab.com/group/test.git", prURL: "https://other.example/group/test/-/merge_requests/42"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			dir, base, head := stepstest.SetupGitRepo(t)
-			sctx := stepstest.NewTestContext(t, &stepstest.MockAgent{AgentName: "test"}, dir, base, head, config.Commands{})
-			sctx.Repo.UpstreamURL = tc.remote
-			sctx.Run.PRURL = &tc.prURL
-			if strings.Contains(tc.name, "gitlab") {
-				sctx.Env = stepstest.FakeCIGlab(t, "closed", "[]", head)
-			} else {
-				sctx.Env = stepstest.FakeCIGH(t, "CLOSED", "[]")
-			}
-			observation, err := (&steps.CIStep{}).ObserveParkedGatePR(sctx)
-			if err == nil || errors.Is(err, pipeline.ErrFatalGateReconciliation) || observation.State != "" {
-				t.Fatalf("unrelated PR settled the gate: %+v, %v", observation, err)
-			}
-		})
 	}
 }

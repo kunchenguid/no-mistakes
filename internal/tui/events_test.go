@@ -340,3 +340,25 @@ func TestModel_WindowSize(t *testing.T) {
 }
 
 // --- Review/Findings tests ---
+
+func TestOutcomeBanner_ParkedPRMergeReportsSkippedValidation(t *testing.T) {
+	for _, live := range []bool{false, true} {
+		t.Run(fmt.Sprintf("live=%v", live), func(t *testing.T) {
+			run := testRun()
+			run.Status = types.RunCompleted
+			run.Steps = []ipc.StepResultInfo{{StepName: types.StepReview, Status: types.StepStatusSkipped, SkipReason: types.StepSkipReasonPRMergedWhileParked}}
+			m := NewModel("", nil, run)
+			if live {
+				run.Status = types.RunRunning
+				m.steps[0].Status = types.StepStatusAwaitingApproval
+				m.steps[0].SkipReason = ""
+				m.applyEvent(ipc.Event{Type: ipc.EventStepCompleted, RunID: run.ID, StepName: ptr(types.StepReview), Status: ptr(string(types.StepStatusSkipped)), SkipReason: ptr(types.StepSkipReasonPRMergedWhileParked)})
+				m.applyEvent(ipc.Event{Type: ipc.EventRunCompleted, RunID: run.ID, Status: ptr(string(types.RunCompleted))})
+			}
+			banner := stripANSI(renderOutcomeBanner(m.run, m.steps))
+			if !strings.Contains(banner, "PR merged") || !strings.Contains(banner, "validation steps skipped") || strings.Contains(banner, "Pipeline passed") {
+				t.Fatalf("misleading merge outcome: %q", banner)
+			}
+		})
+	}
+}
