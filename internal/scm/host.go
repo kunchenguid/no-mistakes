@@ -531,6 +531,16 @@ type PRHeadVerifier interface {
 	VerifyPRHead(ctx context.Context, pr *PR, branch, pushedHead string) error
 }
 
+// PRHeadReader is implemented by providers that can read the current head
+// commit of an existing PR by its durable identity, whatever its lifecycle
+// state. A merged PR keeps the head it merged at, so the executor uses this to
+// tell a merge of the head a run validated from a merge of some other head when
+// the provider declares no MergedProof (issue #1914). It must return an error,
+// never an empty head, when the read fails or the payload names no commit.
+type PRHeadReader interface {
+	GetPRHeadSHA(ctx context.Context, pr *PR) (string, error)
+}
+
 type PRHeadChangedError struct {
 	HeadSHA string
 }

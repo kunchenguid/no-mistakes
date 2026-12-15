@@ -1009,6 +1009,12 @@ func (e *Executor) Resume(ctx context.Context, run *db.Run, repo *db.Repo, workD
 	if dbErr := e.db.CompleteRunAwaitingAgent(run.ID, time.Since(parkStart).Milliseconds()); dbErr != nil {
 		slog.Warn("failed to complete awaiting-agent state in db", "step", gate.step.Name(), "run", run.ID, "error", dbErr)
 	}
+	var terminal *parkedPRTerminal
+	if errors.As(err, &terminal) {
+		terminal.stepResultID = gate.stepResult.ID
+		terminal.durationMS = duration
+		return e.failRun(run, repo, terminal, ctx)
+	}
 	if err != nil {
 		if dbErr := e.db.FailStep(gate.stepResult.ID, err.Error(), duration); dbErr != nil {
 			slog.Warn("failed to mark recovered step as failed in db", "step", gate.step.Name(), "error", dbErr)
@@ -2016,6 +2022,12 @@ rounds:
 			if dbErr := e.db.CompleteRunAwaitingAgent(run.ID, time.Since(parkStart).Milliseconds()); dbErr != nil {
 				slog.Warn("failed to complete awaiting-agent state in db", "step", stepName, "run", run.ID, "error", dbErr)
 			}
+			var terminal *parkedPRTerminal
+			if errors.As(err, &terminal) {
+				terminal.stepResultID = sr.ID
+				terminal.durationMS = executionMS
+				return false, "", terminal
+			}
 			if err != nil {
 				if dbErr := e.db.FailStep(sr.ID, err.Error(), executionMS); dbErr != nil {
 					slog.Warn("failed to mark step as failed in db", "step", stepName, "error", dbErr)
@@ -2581,7 +2593,8 @@ func (e *Executor) waitForApprovalOrReconcile(ctx context.Context, step Step, sc
 
 	_, reconciles := step.(ApprovalGateReconciler)
 	_, resumes := step.(ApprovalGateResumer)
-	if !reconciles && !resumes {
+	observer := e.parkedGatePRObserver(step, sctx, findings)
+	if !reconciles && !resumes && observer == nil {
 		select {
 		case response := <-e.approvalCh:
 			return response, false, nil
@@ -2645,6 +2658,31 @@ func (e *Executor) waitForApprovalOrReconcile(ctx context.Context, step Step, sc
 					sctx.Log(fmt.Sprintf("warning: could not reconcile parked %s gate; preserving it: %v", step.Name(), err))
 				} else {
 					slog.Warn("could not reconcile parked approval gate; preserving it", "step", step.Name(), "error", err)
+				}
+			}
+			if observer != nil {
+				observation, err := e.observeParkedGatePR(ctx, observer, sctx)
+				if err == nil && (observation.State == ParkedPRMerged || observation.State == ParkedPRClosed) {
+					claimed, deferred := e.claimGateReconciliationGuarded()
+					if claimed {
+						terminal := &parkedPRTerminal{step: step.Name(), observation: observation}
+						if sctx != nil && sctx.Log != nil {
+							sctx.Log(terminal.logLine())
+						}
+						return approvalResponse{}, false, terminal
+					}
+					if deferred {
+						timer.Reset(e.gateReconcileInterval)
+						continue
+					}
+					return <-e.approvalCh, false, nil
+				}
+				if err != nil && ctx.Err() == nil {
+					if sctx != nil && sctx.Log != nil {
+						sctx.Log(fmt.Sprintf("warning: could not check the PR of parked %s gate; preserving it: %v", step.Name(), err))
+					} else {
+						slog.Warn("could not check the PR of a parked approval gate; preserving it", "step", step.Name(), "error", err)
+					}
 				}
 			}
 			timer.Reset(e.gateReconcileInterval)
@@ -2726,6 +2764,10 @@ func (e *Executor) reconcileApprovalGate(ctx context.Context, step Step, sctx *S
 func (e *Executor) failRun(run *db.Run, repo *db.Repo, err error, ctxs ...context.Context) error {
 	if errors.Is(err, ErrParkedAtShutdown) {
 		return err
+	}
+	var terminal *parkedPRTerminal
+	if errors.As(err, &terminal) {
+		return e.endRunOnTerminalPR(run, repo, terminal)
 	}
 	causesHandoff := errors.Is(err, ErrHandoff)
 	for _, ctx := range ctxs {

@@ -947,7 +947,7 @@ Raise this if your environment's Git credential helper (for example `gh auth git
 
 ### gate_reconcile_interval
 
-How often the daemon rechecks a parked approval gate while waiting for user approval. Today this applies to the CI step's parked gate, which re-probes provider availability (including `gh auth status`) and clears the gate when the PR was merged or closed, and to a [review gate parked on its reviewer's own questions](/no-mistakes/concepts/review-conversation/), which resumes the reviewer once none are open.
+How often the daemon rechecks a parked approval gate while waiting for user approval. Today this applies to the CI step's parked gate, which re-probes provider availability (including `gh auth status`) and clears the gate when the PR was merged or closed; to a [review gate parked on its reviewer's own questions](/no-mistakes/concepts/review-conversation/), which resumes the reviewer once none are open; and to a gate of any other step parked after the run's PR exists (for example a Review that a CI conflict repair restarted), which ends the run when the PR merged or closed outside it. A merge that the provider proves delivered the run's own head completes the run; a close, or a merge at any other head, cancels it with `cancelled: PR closed outside the run` or `cancelled: PR merged at a head this run did not validate`. Either way the parked step and the steps that never ran are recorded as skipped. An open, unknown, or unreadable PR keeps the gate parked.
 
 |         |                        |
 | ------- | ---------------------- |

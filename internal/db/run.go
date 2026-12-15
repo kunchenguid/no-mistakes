@@ -943,6 +943,60 @@ func (d *DB) UpdateRunPRState(id, state string) error {
 	return nil
 }
 
+// EndRunOnTerminalPR ends an active run whose PR merged or closed while the
+// run was parked at an approval gate of a step other than CI (issue #1914).
+// One transaction records the PR state, marks the parked step and every step
+// that never ran as skipped with skipReason, and sets the run's terminal status
+// and error, so no restart can observe the PR state without the outcome.
+func (d *DB) EndRunOnTerminalPR(runID, stepResultID, prState string, status types.RunStatus, errMsg, skipReason string, durationMS int64) error {
+	prState = strings.ToLower(strings.TrimSpace(prState))
+	if !terminalPRState(prState) {
+		return fmt.Errorf("end run on terminal PR: %q is not a terminal PR state", prState)
+	}
+	ts := now()
+	tx, err := d.sql.Begin()
+	if err != nil {
+		return fmt.Errorf("end run on terminal PR: begin transaction: %w", err)
+	}
+	defer tx.Rollback()
+
+	var current sql.NullString
+	if err := tx.QueryRow(`SELECT pr_state FROM runs WHERE id = ?`, runID).Scan(&current); err != nil {
+		return fmt.Errorf("end run on terminal PR: read current state: %w", err)
+	}
+	prState = monotonicPRState(current.String, prState)
+	if _, err := tx.Exec(`UPDATE runs SET pr_state = ?, pr_state_observed_at = ?, updated_at = ? WHERE id = ?`, prState, ts, ts, runID); err != nil {
+		return fmt.Errorf("end run on terminal PR: record PR state: %w", err)
+	}
+	lastActivity := fmt.Sprintf("status: %s", types.StepStatusSkipped)
+	if _, err := tx.Exec(
+		`UPDATE step_results SET status = ?, skip_reason = NULLIF(?, ''), duration_ms = ?, completed_at = ?, last_activity_at = ?, last_activity = ?, agent_pid = NULL
+		 WHERE id = ? AND run_id = ? AND status IN (?, ?)`,
+		types.StepStatusSkipped, skipReason, durationMS, ts, ts, lastActivity,
+		stepResultID, runID, types.StepStatusAwaitingApproval, types.StepStatusFixReview,
+	); err != nil {
+		return fmt.Errorf("end run on terminal PR: skip parked step: %w", err)
+	}
+	if _, err := tx.Exec(
+		`UPDATE step_results SET status = ?, skip_reason = NULLIF(?, ''), completed_at = ?, last_activity_at = ?, last_activity = ?, agent_pid = NULL
+		 WHERE run_id = ? AND status = ?`,
+		types.StepStatusSkipped, skipReason, ts, ts, lastActivity, runID, types.StepStatusPending,
+	); err != nil {
+		return fmt.Errorf("end run on terminal PR: skip remaining steps: %w", err)
+	}
+	if _, err := tx.Exec(
+		`UPDATE runs SET status = ?, error = NULLIF(?, ''), push_active = 0, awaiting_agent_since = NULL, terminal_head_verified_at = NULL, updated_at = ?
+		 WHERE id = ? AND status IN (?, ?)`,
+		status, errMsg, ts, runID, types.RunPending, types.RunRunning,
+	); err != nil {
+		return fmt.Errorf("end run on terminal PR: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("end run on terminal PR: commit: %w", err)
+	}
+	return nil
+}
+
 // ReconcileTerminalPRRuns repairs active rows written by an older or
 // interrupted daemon after terminal PR truth became durable but before the
 // separate run completion write. It is called during exclusive daemon startup

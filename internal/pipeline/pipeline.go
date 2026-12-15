@@ -271,6 +271,36 @@ type ApprovalGateResumer interface {
 	ResumeApprovalGate(sctx *StepContext, findingsJSON string) (action types.ApprovalAction, resume bool, err error)
 }
 
+// ParkedPRState is a parked gate's read of the run's PR lifecycle.
+type ParkedPRState string
+
+const (
+	ParkedPROpen   ParkedPRState = "open"
+	ParkedPRMerged ParkedPRState = "merged"
+	ParkedPRClosed ParkedPRState = "closed"
+)
+
+// ParkedPRObservation is what a ParkedGatePRObserver read from the forge.
+// MergedAtRunHead is true only when the provider positively proved that the
+// merge delivered the run's own head; anything less is a merge this run did
+// not validate.
+type ParkedPRObservation struct {
+	State           ParkedPRState
+	MergedAtRunHead bool
+}
+
+// ParkedGatePRObserver reads the run's PR lifecycle for a gate parked at a
+// step that has no reconciler of its own (issue #1914). A run can reach such a
+// gate after its PR exists - a CI conflict repair restarts validation at
+// Review - and the PR can then merge or close outside the run. The CI step
+// implements it because it owns the forge host; the executor consults it for
+// every other step's parked gate while the run has a PR URL. Implementations
+// must be read-only and fail closed: an error or an unresolved state keeps the
+// gate parked.
+type ParkedGatePRObserver interface {
+	ObserveParkedGatePR(sctx *StepContext) (ParkedPRObservation, error)
+}
+
 // ApprovalOverrideVerifier preserves unresolved conditions when ActionApprove
 // completes a step. CI reads live checks; Test reads persisted command evidence.
 // The executor calls it when an approve response arrives at a parked gate (live
