@@ -958,7 +958,7 @@ Accepts any positive Go `time.ParseDuration` string. Global-only: there is no ma
 
 ### gate_reconcile_timeout
 
-Maximum wall time one parked approval-gate reconcile attempt may spend before the attempt stops, the gate stays parked, and the next interval wait begins. Covers host probes such as `gh auth status` that can hang without returning. The same bound applies to the live verification an approve response runs at a parked CI gate; a verification that times out counts as unverifiable, so it is refused while a [`ci.required_reviews`](/no-mistakes/reference/repo-config/#cirequired_reviews) requirement applies and otherwise recorded as an explicit override.
+Maximum wall time spent waiting for one parked approval-gate reconcile attempt before giving up, leaving the gate parked, and beginning the next interval wait. Covers host probes such as `gh auth status` that can hang without returning. For the [non-CI cancellation checks](#gate_reconcile_interval), a work-preservation check stalled in a call that ignores cancellation may finish later; the gate remains answerable after the deadline, and only one preservation worker per executor may remain outstanding. Later polls can still read PR state but cannot start another preservation worker until the first exits. The same bound applies to the live verification an approve response runs at a parked CI gate; a verification that times out counts as unverifiable, so it is refused while a [`ci.required_reviews`](/no-mistakes/reference/repo-config/#cirequired_reviews) requirement applies and otherwise recorded as an explicit override.
 
 |         |                        |
 | ------- | ---------------------- |
