@@ -73,9 +73,10 @@ func (e *Executor) parkedGatePRObserver(step Step, sctx *StepContext, findingsJS
 // prepareParkedRunCancel decides, while the gate claim is held, whether the run
 // can be cancelled without losing work. A dirty worktree or an unfinished Git
 // operation keeps the run parked. An unpublished head (for example the CI
-// conflict repair that restarted Review) is pinned under the run's recovery
-// ref, from which `no-mistakes axi sync --recover` returns it; if that pin
-// cannot be written, the run stays parked too.
+// conflict repair that restarted Review) is kept on the run's recovery ref.
+// `no-mistakes axi sync --recover` returns it when its custody checks pass;
+// blocked_recover_diverged leaves the commit on the ref for manual reconciliation.
+// If the pin cannot be written, the run stays parked too.
 func (e *Executor) prepareParkedRunCancel(ctx context.Context, run *db.Run) (string, error) {
 	if strings.TrimSpace(e.workDir) == "" {
 		return "", fmt.Errorf("the run has no worktree to verify")
@@ -106,7 +107,7 @@ func (e *Executor) prepareParkedRunCancel(ctx context.Context, run *db.Run) (str
 	if !verified {
 		return "", fmt.Errorf("the run head could not be verified and preserved")
 	}
-	return head, ctx.Err()
+	return head, nil
 }
 
 // checkParkedGatePR reads the run's PR for a parked non-CI gate and claims the

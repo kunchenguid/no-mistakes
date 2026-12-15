@@ -223,8 +223,9 @@ func TestParkedReviewGateKeepsUncommittedWorkParked(t *testing.T) {
 
 // TestParkedReviewGatePreservesAnUnpublishedRepair covers the issue's own
 // case: a CI conflict repair committed locally and restarted Review before any
-// push. Cancelling must leave that commit on the run's recovery ref, where
-// `no-mistakes axi sync --recover` returns it.
+// push. Cancelling must keep that commit on the run's recovery ref.
+// `no-mistakes axi sync --recover` returns it when its custody checks pass;
+// blocked_recover_diverged leaves it on the ref for manual reconciliation.
 func TestParkedReviewGatePreservesAnUnpublishedRepair(t *testing.T) {
 	t.Parallel()
 	f := startParkedReviewRun(t)
