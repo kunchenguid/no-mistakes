@@ -195,7 +195,7 @@ func Capture(ctx context.Context, store *Store, p *paths.Paths, database *db.DB,
 			continue
 		}
 		decision := decisionForRound(round, reviewStep)
-		labels := goldFromRound(round, decision, prState, selectedInRun, reviewStep)
+		labels := goldFromRound(round, decision, prState, selectedInRun)
 		if !labels.HasGold() && (reviewStep.Status == types.StepStatusAwaitingApproval || reviewStep.Status == types.StepStatusFixReview) {
 			return nil, fmt.Errorf("%w: review round %q has no recorded gate decision", ErrNoCapturableReview, round.ID)
 		}
@@ -546,7 +546,7 @@ func decisionForRound(round *db.StepRound, step *db.StepResult) Decision {
 	if step == nil {
 		return decision
 	}
-	if step.Status == types.StepStatusSkipped && (step.SkipReason == nil || strings.TrimSpace(*step.SkipReason) == "") {
+	if step.Status == types.StepStatusSkipped {
 		decision.Action = decisionSkip
 		return decision
 	}
@@ -585,11 +585,8 @@ func decisionForRound(round *db.StepRound, step *db.StepResult) Decision {
 //
 // A user-added finding is false-negative gold. Confirmed post-PR misses are
 // written later by IngestPostPRMiss, not here.
-func goldFromRound(round *db.StepRound, decision Decision, prState string, selectedInRun map[recordedFindingIdentity]bool, step *db.StepResult) Labels {
+func goldFromRound(round *db.StepRound, decision Decision, prState string, selectedInRun map[recordedFindingIdentity]bool) Labels {
 	labels := Labels{Version: labelsVersion}
-	if step != nil && step.Status == types.StepStatusSkipped && step.SkipReason != nil && strings.TrimSpace(*step.SkipReason) != "" {
-		prState = "none"
-	}
 	byID := findingIndex(round)
 	seen := map[string]bool{}
 	selected := map[string]bool{}
@@ -693,7 +690,7 @@ func hasRecordedDecision(decision Decision) bool {
 }
 
 func runPRState(run *db.Run) string {
-	if run == nil || run.PRState == nil || strings.TrimSpace(*run.PRState) == "" || (run.Error != nil && *run.Error == types.RunCancelReasonPRMergedUnvalidated) {
+	if run == nil || run.PRState == nil || strings.TrimSpace(*run.PRState) == "" {
 		return "none"
 	}
 	return strings.ToLower(strings.TrimSpace(*run.PRState))
@@ -833,7 +830,7 @@ func relabelRunLocked(store *Store, database *db.DB, runID string) ([]Case, erro
 			continue
 		}
 		decision := decisionForRound(round, reviewStep)
-		computed := goldFromRound(round, decision, prState, selectedInRun, reviewStep)
+		computed := goldFromRound(round, decision, prState, selectedInRun)
 		updated, err := relabelExistingCase(store, c.Dir, computed)
 		if err != nil {
 			return nil, err

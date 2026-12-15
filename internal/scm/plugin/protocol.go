@@ -178,7 +178,7 @@ type checkLogsResult struct {
 }
 
 type mergedResult struct {
-	Merged         *bool    `json:"merged"`
+	Merged         bool     `json:"merged"`
 	Number         prNumber `json:"number"`
 	URL            string   `json:"url"`
 	HeadSHA        string   `json:"head_sha"`

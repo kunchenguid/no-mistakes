@@ -26,7 +26,6 @@ import (
 	"github.com/kunchenguid/no-mistakes/internal/quotarouting"
 	"github.com/kunchenguid/no-mistakes/internal/reviewqa"
 	"github.com/kunchenguid/no-mistakes/internal/safeurl"
-	"github.com/kunchenguid/no-mistakes/internal/scm"
 	"github.com/kunchenguid/no-mistakes/internal/telemetry"
 	"github.com/kunchenguid/no-mistakes/internal/types"
 )
@@ -2654,15 +2653,7 @@ func (e *Executor) waitForApprovalOrReconcile(ctx context.Context, step Step, sc
 				return <-e.approvalCh, false, nil
 			}
 			if errors.Is(err, ErrFatalGateReconciliation) && ctx.Err() == nil {
-				claimed, deferred := e.claimGateReconciliationGuarded()
-				if claimed {
-					return approvalResponse{}, false, err
-				}
-				if deferred {
-					timer.Reset(e.gateReconcileInterval)
-					continue
-				}
-				return <-e.approvalCh, false, nil
+				return approvalResponse{}, false, err
 			}
 			if err != nil && ctx.Err() == nil {
 				if sctx != nil && sctx.Log != nil {
@@ -2672,39 +2663,8 @@ func (e *Executor) waitForApprovalOrReconcile(ctx context.Context, step Step, sc
 				}
 			}
 			if observer != nil {
-				observation, err := e.observeParkedGatePR(ctx, observer, sctx)
-				if err == nil && (observation.State == scm.PRStateMerged || observation.State == scm.PRStateClosed) {
-					claimed, deferred := e.claimGateReconciliationGuarded()
-					if claimed {
-						terminal := &parkedPRTerminal{step: step.Name(), observation: observation}
-						if sctx != nil && sctx.Log != nil {
-							sctx.Log(terminal.logLine())
-						}
-						return approvalResponse{}, false, terminal
-					}
-					if deferred {
-						timer.Reset(e.gateReconcileInterval)
-						continue
-					}
-					return <-e.approvalCh, false, nil
-				}
-				if errors.Is(err, ErrFatalGateReconciliation) && ctx.Err() == nil {
-					claimed, deferred := e.claimGateReconciliationGuarded()
-					if claimed {
-						return approvalResponse{}, false, err
-					}
-					if deferred {
-						timer.Reset(e.gateReconcileInterval)
-						continue
-					}
-					return <-e.approvalCh, false, nil
-				}
-				if err != nil && ctx.Err() == nil {
-					if sctx != nil && sctx.Log != nil {
-						sctx.Log(fmt.Sprintf("warning: could not check the PR of parked %s gate; preserving it (error type %T)", step.Name(), err))
-					} else {
-						slog.Warn("could not check the PR of a parked approval gate; preserving it", "step", step.Name(), "error_type", fmt.Sprintf("%T", err))
-					}
+				if terminal := e.checkParkedGatePR(ctx, observer, step, sctx); terminal != nil {
+					return approvalResponse{}, false, terminal
 				}
 			}
 			timer.Reset(e.gateReconcileInterval)
@@ -2789,7 +2749,7 @@ func (e *Executor) failRun(run *db.Run, repo *db.Repo, err error, ctxs ...contex
 	}
 	var terminal *parkedPRTerminal
 	if errors.As(err, &terminal) {
-		return e.endRunOnTerminalPR(run, repo, terminal)
+		return e.cancelParkedRunOnTerminalPR(run, repo, terminal)
 	}
 	causesHandoff := errors.Is(err, ErrHandoff)
 	for _, ctx := range ctxs {
@@ -3046,16 +3006,6 @@ func (e *Executor) emitStepEventWithFindingsAndError(eventType ipc.EventType, ru
 		StepName:   &stepName,
 		Status:     &status,
 		DurationMS: durationMS,
-	}
-	if status == string(types.StepStatusSkipped) {
-		if steps, err := e.db.GetStepsByRun(run.ID); err == nil {
-			for _, step := range steps {
-				if step.StepName == stepName {
-					event.SkipReason = step.SkipReason
-					break
-				}
-			}
-		}
 	}
 	// The combined housekeeping invocation is recorded under Document because
 	// that is where it executes. Carry its broader scope on completion so an

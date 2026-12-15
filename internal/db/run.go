@@ -943,62 +943,62 @@ func (d *DB) UpdateRunPRState(id, state string) error {
 	return nil
 }
 
-// EndRunOnTerminalPR ends an active run whose PR merged or closed while the
-// run was parked at an approval gate of a step other than CI (issue #1914).
-// One transaction records the PR state, marks the parked step and every step
-// that never ran as skipped with skipReason, and sets the run's terminal status
-// and error, so no restart can observe the PR state without the outcome.
-func (d *DB) EndRunOnTerminalPR(runID, stepResultID, prState string, status types.RunStatus, errMsg, skipReason string, durationMS, parkedMS int64, verifiedHead string) error {
+// CancelParkedRunOnTerminalPR ends an active run whose PR merged or closed
+// outside it while a gate of a step other than CI was parked (issue #1914).
+// One transaction records the PR state, fails the parked step with reason,
+// closes the parked interval, and cancels the run with reason, so no restart
+// can observe the terminal PR state without the outcome. verifiedHead, when
+// set, is the custody-verified worktree head, as UpdateRunErrorStatusWithVerifiedHead
+// records it.
+func (d *DB) CancelParkedRunOnTerminalPR(runID, stepResultID, prState, reason string, durationMS, parkedMS int64, verifiedHead string) error {
 	prState = strings.ToLower(strings.TrimSpace(prState))
 	if !terminalPRState(prState) {
-		return fmt.Errorf("end run on terminal PR: %q is not a terminal PR state", prState)
+		return fmt.Errorf("cancel parked run: %q is not a terminal PR state", prState)
+	}
+	if parkedMS < 0 {
+		parkedMS = 0
 	}
 	ts := now()
-	var verifiedAt any
-	if verifiedHead != "" {
-		verifiedAt = ts
-	}
 	tx, err := d.sql.Begin()
 	if err != nil {
-		return fmt.Errorf("end run on terminal PR: begin transaction: %w", err)
+		return fmt.Errorf("cancel parked run: begin transaction: %w", err)
 	}
 	defer tx.Rollback()
 
 	var current sql.NullString
 	if err := tx.QueryRow(`SELECT pr_state FROM runs WHERE id = ?`, runID).Scan(&current); err != nil {
-		return fmt.Errorf("end run on terminal PR: read current state: %w", err)
+		return fmt.Errorf("cancel parked run: read PR state: %w", err)
 	}
 	prState = monotonicPRState(current.String, prState)
-	if _, err := tx.Exec(`UPDATE runs SET pr_state = ?, pr_state_observed_at = ?, updated_at = ? WHERE id = ?`, prState, ts, ts, runID); err != nil {
-		return fmt.Errorf("end run on terminal PR: record PR state: %w", err)
-	}
-	lastActivity := fmt.Sprintf("status: %s", types.StepStatusSkipped)
 	if _, err := tx.Exec(
-		`UPDATE step_results SET status = ?, skip_reason = NULLIF(?, ''), duration_ms = ?, completed_at = ?, last_activity_at = ?, last_activity = ?, agent_pid = NULL
+		`UPDATE step_results SET status = ?, error = ?, duration_ms = ?, completed_at = ?, last_activity_at = ?, last_activity = ?, agent_pid = NULL
 		 WHERE id = ? AND run_id = ? AND status IN (?, ?)`,
-		types.StepStatusSkipped, skipReason, durationMS, ts, ts, lastActivity,
+		types.StepStatusFailed, reason, durationMS, ts, ts, "step failed: "+reason,
 		stepResultID, runID, types.StepStatusAwaitingApproval, types.StepStatusFixReview,
 	); err != nil {
-		return fmt.Errorf("end run on terminal PR: skip parked step: %w", err)
+		return fmt.Errorf("cancel parked run: fail parked step: %w", err)
 	}
-	if _, err := tx.Exec(
-		`UPDATE step_results SET status = ?, skip_reason = NULLIF(?, ''), completed_at = ?, last_activity_at = ?, last_activity = ?, agent_pid = NULL
-		 WHERE run_id = ? AND status = ?`,
-		types.StepStatusSkipped, skipReason, ts, ts, lastActivity, runID, types.StepStatusPending,
-	); err != nil {
-		return fmt.Errorf("end run on terminal PR: skip remaining steps: %w", err)
-	}
-	if _, err := tx.Exec(
-		`UPDATE runs SET status = ?, error = NULLIF(?, ''), push_active = 0,
+	result, err := tx.Exec(
+		`UPDATE runs SET status = ?, error = ?, pr_state = ?, pr_state_observed_at = ?,
+			head_sha = CASE WHEN ? != '' THEN ? ELSE head_sha END,
+			terminal_head_verified_at = CASE WHEN ? != '' THEN ? ELSE NULL END,
+			push_active = 0,
 			parked_ms = COALESCE(parked_ms, 0) + CASE WHEN awaiting_agent_since IS NOT NULL THEN ? ELSE 0 END,
-			awaiting_agent_since = NULL, head_sha = COALESCE(NULLIF(?, ''), head_sha), terminal_head_verified_at = ?, updated_at = ?
+			awaiting_agent_since = NULL, updated_at = ?
 		 WHERE id = ? AND status IN (?, ?)`,
-		status, errMsg, parkedMS, verifiedHead, verifiedAt, ts, runID, types.RunPending, types.RunRunning,
-	); err != nil {
-		return fmt.Errorf("end run on terminal PR: %w", err)
+		types.RunCancelled, reason, prState, ts, verifiedHead, verifiedHead, verifiedHead, ts, parkedMS, ts,
+		runID, types.RunPending, types.RunRunning,
+	)
+	if err != nil {
+		return fmt.Errorf("cancel parked run: %w", err)
+	}
+	if n, err := result.RowsAffected(); err != nil {
+		return fmt.Errorf("cancel parked run: %w", err)
+	} else if n == 0 {
+		return fmt.Errorf("cancel parked run: run %s is no longer active", runID)
 	}
 	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("end run on terminal PR: commit: %w", err)
+		return fmt.Errorf("cancel parked run: commit: %w", err)
 	}
 	return nil
 }

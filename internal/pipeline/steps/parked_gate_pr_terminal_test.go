@@ -2,13 +2,17 @@ package steps
 
 import (
 	"context"
+	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/kunchenguid/no-mistakes/internal/config"
+	"github.com/kunchenguid/no-mistakes/internal/custody"
 	"github.com/kunchenguid/no-mistakes/internal/db"
+	"github.com/kunchenguid/no-mistakes/internal/paths"
 	"github.com/kunchenguid/no-mistakes/internal/pipeline"
 	"github.com/kunchenguid/no-mistakes/internal/scm"
 	"github.com/kunchenguid/no-mistakes/internal/types"
@@ -16,173 +20,232 @@ import (
 
 // parkedObserverEnvStep is reconcileEnvStep that also forwards the CI step's
 // parked-gate PR observer with the fake CLI environment.
-type parkedObserverEnvStep struct {
-	reconcileEnvStep
-	observed chan parkedObserverResult
-}
+type parkedObserverEnvStep struct{ reconcileEnvStep }
 
-type parkedObserverResult struct {
-	observation pipeline.ParkedPRObservation
-	err         error
-}
-
-func (s parkedObserverEnvStep) ObserveParkedGatePR(ctx *pipeline.StepContext) (pipeline.ParkedPRObservation, error) {
+func (s parkedObserverEnvStep) ObserveParkedGatePR(ctx *pipeline.StepContext) (scm.PRState, error) {
 	ctx.Env = s.env
-	observation, err := s.step.(pipeline.ParkedGatePRObserver).ObserveParkedGatePR(ctx)
-	if s.observed != nil {
-		select {
-		case s.observed <- parkedObserverResult{observation, err}:
-		case <-ctx.Ctx.Done():
-		}
-	}
-	return observation, err
+	return s.step.(pipeline.ParkedGatePRObserver).ObserveParkedGatePR(ctx)
 }
 
-// parkingReviewStep stands in for a Review (or Test) pass that a CI conflict
-// repair restarted: it parks at an ordinary approval gate that nobody answers.
-// It implements neither ApprovalGateReconciler nor ApprovalGateResumer, which
-// is exactly the shape issue #1914 left without any PR lifecycle check.
-type parkingReviewStep struct{ name types.StepName }
+// parkingReviewStep stands in for the Review pass a CI conflict repair
+// restarted: it parks at an ordinary approval gate that nobody answers.
+type parkingReviewStep struct{}
 
-func (s parkingReviewStep) Name() types.StepName { return s.name }
-func (s parkingReviewStep) Execute(*pipeline.StepContext) (*pipeline.StepOutcome, error) {
+func (parkingReviewStep) Name() types.StepName { return types.StepReview }
+func (parkingReviewStep) Execute(*pipeline.StepContext) (*pipeline.StepOutcome, error) {
 	return &pipeline.StepOutcome{
 		NeedsApproval: true,
 		Findings:      `{"findings":[{"id":"review-1","severity":"warning","description":"needs a decision","action":"ask-user"}],"summary":"waiting"}`,
 	}, nil
 }
 
-// TestParkedNonCIGateEndsWhenThePRBecomesTerminal is the #1914 regression: a
-// run that already has a PR and parks at a gate of a step other than CI must
-// end when the PR merges or closes outside the run, instead of staying running
-// with pr_state=open forever.
-func TestParkedNonCIGateEndsWhenThePRBecomesTerminal(t *testing.T) {
-	t.Parallel()
-	cases := []struct {
-		name       string
-		state      string
-		mergedHead func(runHead string) string
-		wantStatus types.RunStatus
-		wantError  string
-		wantPR     string
-	}{
-		{name: "merged at the run head", state: "MERGED", mergedHead: func(h string) string { return h }, wantStatus: types.RunCompleted, wantPR: "merged"},
-		{name: "merged at another head", state: "MERGED", mergedHead: func(string) string { return "0123456789abcdef0123456789abcdef01234567" }, wantStatus: types.RunCancelled, wantError: types.RunCancelReasonPRMergedUnvalidated, wantPR: "merged"},
-		{name: "closed", state: "CLOSED", wantStatus: types.RunCancelled, wantError: types.RunCancelReasonPRClosed, wantPR: "closed"},
+type parkedPRFixture struct {
+	database  *db.DB
+	run       *db.Run
+	repo      *db.Repo
+	dir       string
+	statePath string
+	exec      *pipeline.Executor
+	done      chan error
+	steps     []pipeline.Step
+	p         *paths.Paths
+}
+
+func startParkedReviewRun(t *testing.T) *parkedPRFixture {
+	t.Helper()
+	return startParkedReviewRunWithContext(t, context.Background())
+}
+
+func startParkedReviewRunWithContext(t *testing.T, ctx context.Context) *parkedPRFixture {
+	t.Helper()
+	database, p, run, repo, dir, statePath, env := setupCIGateReconcileTest(t)
+	// The order and state of a run that a CI conflict repair sent back to
+	// Review: the PR already exists and this run already pushed to it.
+	prURL := "https://github.com/test/repo/pull/42"
+	if err := database.UpdateRunPRURL(run.ID, prURL); err != nil {
+		t.Fatal(err)
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
+	run.PRURL = &prURL
+	steps := []pipeline.Step{
+		parkingReviewStep{},
+		reconcileEnvStep{step: &PRStep{}, env: env},
+		parkedObserverEnvStep{reconcileEnvStep{step: &CIStep{pollIntervalOverride: 10 * time.Millisecond}, env: env}},
+	}
+	exec := pipeline.NewExecutor(database, p, &config.Config{Agent: types.AgentClaude, CITimeout: 80 * time.Millisecond}, &mockAgent{name: "test"}, steps, nil)
+	exec.SetGateReconcileTimings(20*time.Millisecond, 5*time.Second)
+	f := &parkedPRFixture{database: database, run: run, repo: repo, dir: dir, statePath: statePath, exec: exec, done: make(chan error, 1)}
+	f.steps = steps
+	f.p = p
+	go func() { f.done <- exec.Execute(ctx, run, repo, dir) }()
+	waitForStepNamed(t, database, run.ID, types.StepReview, types.StepStatusAwaitingApproval)
+	return f
+}
+
+func (f *parkedPRFixture) setPRState(t *testing.T, state string) {
+	t.Helper()
+	if err := os.WriteFile(f.statePath, []byte(state+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (f *parkedPRFixture) waitDone(t *testing.T) error {
+	t.Helper()
+	select {
+	case err := <-f.done:
+		return err
+	case <-time.After(10 * time.Second):
+		t.Fatal("parked run did not end")
+		return nil
+	}
+}
+
+func (f *parkedPRFixture) assertStillParked(t *testing.T) {
+	t.Helper()
+	time.Sleep(150 * time.Millisecond)
+	select {
+	case err := <-f.done:
+		t.Fatalf("parked run ended early: %v", err)
+	default:
+	}
+	got, err := f.database.GetRun(f.run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != types.RunRunning || got.AwaitingAgentSince == nil {
+		t.Fatalf("run = status %s awaiting %v, want still parked", got.Status, got.AwaitingAgentSince)
+	}
+}
+
+func (f *parkedPRFixture) assertCancelled(t *testing.T, wantReason, wantPRState string) *db.Run {
+	t.Helper()
+	got, err := f.database.GetRun(f.run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != types.RunCancelled || got.Error == nil || *got.Error != wantReason || got.PRState == nil || *got.PRState != wantPRState || got.AwaitingAgentSince != nil {
+		t.Fatalf("run = status %s error %v pr_state %v awaiting %v, want cancelled %q with pr_state %s", got.Status, got.Error, got.PRState, got.AwaitingAgentSince, wantReason, wantPRState)
+	}
+	steps, err := f.database.GetStepsByRun(f.run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range steps {
+		switch step.StepName {
+		case types.StepReview:
+			// Never the success path: Review did not approve anything.
+			if step.Status != types.StepStatusFailed || step.Error == nil || *step.Error != wantReason {
+				t.Fatalf("review step = %s error %v, want failed with %q", step.Status, step.Error, wantReason)
+			}
+		case types.StepCI:
+			if step.Status == types.StepStatusCompleted {
+				t.Fatal("CI step completed for a run its PR ended outside")
+			}
+		}
+	}
+	return got
+}
+
+// TestParkedReviewGateCancelsWhenThePRBecomesTerminal is the #1914
+// regression: a run that published its PR and then parked at Review must end
+// when the PR merges or closes outside the run, instead of staying running
+// with pr_state=open. A merge at the run's own head is still a cancellation,
+// because the parked Review never passed.
+func TestParkedReviewGateCancelsWhenThePRBecomesTerminal(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		state, reason, prState string
+	}{
+		{"MERGED", types.RunCancelReasonPRMergedWhileParked, "merged"},
+		{"CLOSED", types.RunCancelReasonPRClosedWhileParked, "closed"},
+	} {
+		t.Run(tc.state, func(t *testing.T) {
 			t.Parallel()
-			database, p, run, repo, dir, statePath, env := setupCIGateReconcileTest(t)
-			if tc.mergedHead != nil {
-				env = withEnv(env, "FAKE_CLI_PR_HEAD_SHA", tc.mergedHead(run.HeadSHA))
+			f := startParkedReviewRun(t)
+			f.setPRState(t, tc.state)
+			if err := f.waitDone(t); err == nil || err.Error() != tc.reason {
+				t.Fatalf("Execute() error = %v, want %q", err, tc.reason)
 			}
-			exec := pipeline.NewExecutor(database, p, &config.Config{Agent: types.AgentClaude, CITimeout: 80 * time.Millisecond}, &mockAgent{name: "test"}, []pipeline.Step{
-				reconcileEnvStep{step: &PRStep{}, env: env},
-				parkingReviewStep{name: types.StepReview},
-				parkedObserverEnvStep{reconcileEnvStep: reconcileEnvStep{step: &CIStep{pollIntervalOverride: 10 * time.Millisecond}, env: env}},
-			}, nil)
-			exec.SetGateReconcileTimings(20*time.Millisecond, 5*time.Second)
-
-			done := make(chan error, 1)
-			go func() { done <- exec.Execute(context.Background(), run, repo, dir) }()
-			waitForStepNamed(t, database, run.ID, types.StepReview, types.StepStatusAwaitingApproval)
-			if err := os.WriteFile(statePath, []byte(tc.state+"\n"), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			select {
-			case <-done:
-			case <-time.After(10 * time.Second):
-				t.Fatalf("run parked at review did not end after the PR became %s", tc.state)
-			}
-
-			persisted, err := database.GetRun(run.ID)
-			if err != nil {
-				t.Fatal(err)
-			}
-			gotError := ""
-			if persisted.Error != nil {
-				gotError = *persisted.Error
-			}
-			gotPR := ""
-			if persisted.PRState != nil {
-				gotPR = *persisted.PRState
-			}
-			if persisted.Status != tc.wantStatus || gotError != tc.wantError || gotPR != tc.wantPR || persisted.AwaitingAgentSince != nil {
-				t.Fatalf("run = status %s error %q pr_state %q awaiting %v, want status %s error %q pr_state %q", persisted.Status, gotError, gotPR, persisted.AwaitingAgentSince, tc.wantStatus, tc.wantError, tc.wantPR)
-			}
-			if persisted.TerminalHeadVerifiedAt == nil || persisted.HeadSHA != run.HeadSHA || persisted.ParkedMS <= 0 {
-				t.Fatalf("terminal custody or parked duration missing: %+v", persisted)
-			}
-			steps, err := database.GetStepsByRun(run.ID)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, step := range steps {
-				if step.StepName != types.StepPR && step.Status != types.StepStatusSkipped {
-					t.Fatalf("step %s = %s after the PR ended the run, want skipped", step.StepName, step.Status)
-				}
-			}
+			f.assertCancelled(t, tc.reason, tc.prState)
 		})
 	}
 }
 
-// TestParkedNonCIGateStaysParkedWhileThePRIsOpenOrUnreadable keeps the new
-// check fail-closed: only a terminal PR observation may end a parked run.
-func TestParkedNonCIGateStaysParkedWhileThePRIsOpenOrUnreadable(t *testing.T) {
+// TestParkedReviewGateStaysParkedWhileThePRIsOpenOrUnreadable keeps the check
+// fail-closed: only a positively read terminal state can end the run.
+func TestParkedReviewGateStaysParkedWhileThePRIsOpenOrUnreadable(t *testing.T) {
 	t.Parallel()
 	for _, state := range []string{"OPEN", "ERROR", "UNKNOWN"} {
 		t.Run(state, func(t *testing.T) {
 			t.Parallel()
-			database, p, run, repo, dir, statePath, env := setupCIGateReconcileTest(t)
-			observed := make(chan parkedObserverResult, 4)
-			exec := pipeline.NewExecutor(database, p, &config.Config{Agent: types.AgentClaude, CITimeout: 80 * time.Millisecond}, &mockAgent{name: "test"}, []pipeline.Step{
-				reconcileEnvStep{step: &PRStep{}, env: env},
-				parkingReviewStep{name: types.StepReview},
-				parkedObserverEnvStep{reconcileEnvStep: reconcileEnvStep{step: &CIStep{pollIntervalOverride: 10 * time.Millisecond}, env: env}, observed: observed},
-			}, nil)
-			exec.SetGateReconcileTimings(20*time.Millisecond, 5*time.Second)
-
-			if err := os.WriteFile(statePath, []byte(state+"\n"), 0o644); err != nil {
+			f := startParkedReviewRun(t)
+			f.setPRState(t, state)
+			f.assertStillParked(t)
+			if err := f.exec.Respond(types.StepReview, types.ActionAbort, nil); err != nil {
 				t.Fatal(err)
 			}
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			done := make(chan error, 1)
-			go func() { done <- exec.Execute(ctx, run, repo, dir) }()
-			waitForStepNamed(t, database, run.ID, types.StepReview, types.StepStatusAwaitingApproval)
-			deadline := time.NewTimer(5 * time.Second)
-			defer deadline.Stop()
-			for reads := 0; reads < 2; {
-				select {
-				case result := <-observed:
-					matches := state == "ERROR" && result.err != nil && strings.Contains(result.err.Error(), "gh pr view: exit status 1") ||
-						state == "UNKNOWN" && result.err != nil && strings.Contains(result.err.Error(), "UNKNOWN") ||
-						state == "OPEN" && result.err == nil && result.observation.State == scm.PRStateOpen
-					if matches {
-						reads++
-					}
-				case <-deadline.C:
-					t.Fatalf("observer did not finish reading PR state %s", state)
+			f.waitDone(t)
+		})
+	}
+}
+
+// TestParkedReviewGateKeepsUncommittedWorkParked: a terminal PR never cancels
+// a run whose worktree holds work that cancellation would lose. Cleaning the
+// worktree lets the next check settle, which proves the check ran.
+func TestParkedReviewGateKeepsUncommittedWorkParked(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"untracked", "unfinished merge"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := startParkedReviewRun(t)
+			var marker string
+			if name == "untracked" {
+				marker = filepath.Join(f.dir, "unsaved.txt")
+				if err := os.WriteFile(marker, []byte("work in progress\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				gitDir := strings.TrimSpace(gitCmd(t, f.dir, "rev-parse", "--absolute-git-dir"))
+				marker = filepath.Join(gitDir, "MERGE_HEAD")
+				if err := os.WriteFile(marker, []byte(f.run.HeadSHA+"\n"), 0o644); err != nil {
+					t.Fatal(err)
 				}
 			}
-
-			persisted, err := database.GetRun(run.ID)
-			if err != nil {
+			f.setPRState(t, "CLOSED")
+			f.assertStillParked(t)
+			if err := os.Remove(marker); err != nil {
 				t.Fatal(err)
 			}
-			if persisted.Status != types.RunRunning || persisted.AwaitingAgentSince == nil {
-				t.Fatalf("PR state %s ended the parked run: status=%s awaiting=%v", state, persisted.Status, persisted.AwaitingAgentSince)
-			}
-			if err := exec.Respond(types.StepReview, types.ActionAbort, nil); err != nil {
-				t.Fatal(err)
-			}
-			select {
-			case <-done:
-			case <-time.After(10 * time.Second):
-				t.Fatal("abort did not finish the preserved gate")
-			}
+			f.waitDone(t)
+			f.assertCancelled(t, types.RunCancelReasonPRClosedWhileParked, "closed")
 		})
+	}
+}
+
+// TestParkedReviewGatePreservesAnUnpublishedRepair covers the issue's own
+// case: a CI conflict repair committed locally and restarted Review before any
+// push. Cancelling must leave that commit on the run's recovery ref, where
+// `no-mistakes axi sync --recover` returns it.
+func TestParkedReviewGatePreservesAnUnpublishedRepair(t *testing.T) {
+	t.Parallel()
+	f := startParkedReviewRun(t)
+	if err := os.WriteFile(filepath.Join(f.dir, "repair.txt"), []byte("conflict repair\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitCmd(t, f.dir, "add", "repair.txt")
+	gitCmd(t, f.dir, "commit", "-m", "repair conflict")
+	repairHead := strings.TrimSpace(gitCmd(t, f.dir, "rev-parse", "HEAD"))
+	if err := f.database.UpdateRunHeadSHA(f.run.ID, repairHead); err != nil {
+		t.Fatal(err)
+	}
+	f.setPRState(t, "MERGED")
+	f.waitDone(t)
+	got := f.assertCancelled(t, types.RunCancelReasonPRMergedWhileParked, "merged")
+	if got.HeadSHA != repairHead {
+		t.Fatalf("run head = %s, want the unpublished repair %s", got.HeadSHA, repairHead)
+	}
+	anchored := strings.TrimSpace(gitCmd(t, f.dir, "rev-parse", custody.RecoveryRef(f.run.ID)))
+	if anchored != repairHead {
+		t.Fatalf("recovery ref = %s, want the unpublished repair %s", anchored, repairHead)
 	}
 }
 
@@ -203,12 +266,28 @@ func waitForStepNamed(t *testing.T, database *db.DB, runID string, name types.St
 	t.Fatalf("step %s did not reach %s", name, status)
 }
 
-func withEnv(env []string, key, value string) []string {
-	out := make([]string, 0, len(env)+1)
-	for _, entry := range env {
-		if !strings.HasPrefix(entry, key+"=") {
-			out = append(out, entry)
-		}
+// TestRecoveredParkedReviewGateCancelsWhenThePRBecomesTerminal covers the
+// daemon-restart half of #1914: the reported runs sat parked across restarts,
+// so a gate restored by Resume must keep watching the PR too.
+func TestRecoveredParkedReviewGateCancelsWhenThePRBecomesTerminal(t *testing.T) {
+	t.Parallel()
+	ctx, stop := context.WithCancelCause(context.Background())
+	f := startParkedReviewRunWithContext(t, ctx)
+	stop(pipeline.ErrDaemonShutdown)
+	if err := f.waitDone(t); !errors.Is(err, pipeline.ErrParkedAtShutdown) {
+		t.Fatalf("Execute() at shutdown = %v, want the gate kept parked", err)
 	}
-	return append(out, key+"="+value)
+	run, err := f.database.GetRun(f.run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resumed := pipeline.NewExecutor(f.database, f.p, &config.Config{Agent: types.AgentClaude, CITimeout: 80 * time.Millisecond}, &mockAgent{name: "test"}, f.steps, nil)
+	resumed.SetGateReconcileTimings(20*time.Millisecond, 5*time.Second)
+	f.done = make(chan error, 1)
+	go func() { f.done <- resumed.Resume(context.Background(), run, f.repo, f.dir) }()
+	f.setPRState(t, "CLOSED")
+	if err := f.waitDone(t); err == nil || err.Error() != types.RunCancelReasonPRClosedWhileParked {
+		t.Fatalf("Resume() error = %v, want %q", err, types.RunCancelReasonPRClosedWhileParked)
+	}
+	f.assertCancelled(t, types.RunCancelReasonPRClosedWhileParked, "closed")
 }

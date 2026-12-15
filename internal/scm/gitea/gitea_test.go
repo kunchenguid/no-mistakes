@@ -1139,9 +1139,6 @@ func TestTea1PRLifecycle(t *testing.T) {
 	if state, err := host.GetPRState(ctx, pr); err != nil || state != scm.PRStateMerged {
 		t.Fatalf("GetPRState() = (%q, %v), want MERGED", state, err)
 	}
-	if head, err := host.GetPRHeadSHA(ctx, pr); err != nil || head != "abc123" {
-		t.Fatalf("GetPRHeadSHA() = (%q, %v), want abc123", head, err)
-	}
 }
 
 func TestTea1FindPRReturnsErrorOnMalformedJSON(t *testing.T) {
@@ -1241,26 +1238,4 @@ func TestGiteaHelperProcess(t *testing.T) {
 		os.Exit(1)
 	}
 	os.Exit(0)
-}
-
-func TestGetPRHeadSHA(t *testing.T) {
-	t.Parallel()
-	for _, head := range []string{"abc123", ""} {
-		t.Run("tea0/"+head, func(t *testing.T) {
-			host := New(giteaTestCmdFactory(map[string]giteaTestResponse{
-				"tea pulls 7 --repo owner/repo --login work --output json": {
-					stdout: `{"index":7,"state":"closed","hasMerged":true,"headSha":"` + head + `"}`,
-				},
-			}), nil, "gitea.example.com", scm.TeaAccount{Login: "work"}, "owner/repo")
-			var reader scm.PRHeadReader = host
-			got, err := reader.GetPRHeadSHA(context.Background(), &scm.PR{Number: "7"})
-			if head == "" {
-				if err == nil {
-					t.Fatal("missing head must remain unknown")
-				}
-			} else if err != nil || got != head {
-				t.Fatalf("head = %q, %v, want %q", got, err, head)
-			}
-		})
-	}
 }

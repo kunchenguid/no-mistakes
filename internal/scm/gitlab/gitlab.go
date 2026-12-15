@@ -569,20 +569,6 @@ func (h *Host) GetPRState(ctx context.Context, pr *scm.PR) (scm.PRState, error) 
 	return normalizePRState(mr.State), nil
 }
 
-// GetPRHeadSHA implements scm.PRHeadReader. A merged merge request keeps its
-// last source revision, so it identifies the head a merge delivered.
-func (h *Host) GetPRHeadSHA(ctx context.Context, pr *scm.PR) (string, error) {
-	mr, err := h.viewMR(ctx, pr.Number)
-	if err != nil {
-		return "", err
-	}
-	revision := mr.sourceRevision()
-	if revision == "" {
-		return "", fmt.Errorf("merge request %s reported no source commit", pr.Number)
-	}
-	return revision, nil
-}
-
 func (h *Host) GetMergeableState(ctx context.Context, pr *scm.PR) (scm.MergeableState, error) {
 	mr, err := h.viewMR(ctx, pr.Number)
 	if err != nil {

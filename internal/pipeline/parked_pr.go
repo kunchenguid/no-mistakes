@@ -2,9 +2,10 @@ package pipeline
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/kunchenguid/no-mistakes/internal/db"
@@ -14,57 +15,39 @@ import (
 	"github.com/kunchenguid/no-mistakes/internal/types"
 )
 
-// parkedPRTerminal is how the parked-gate wait reports that the run's PR
-// merged or closed while a gate of a step without its own reconciler was
-// parked (issue #1914). It travels as an error so every caller of the wait
-// reaches failRun, which ends the run through endRunOnTerminalPR instead of
-// failing it. The caller fills in the step result and its duration.
+// parkedPRTerminal reports that the run's PR merged or closed outside the run
+// while a gate of a step without its own reconciler was parked (issue #1914).
+// It travels as an error so both callers of the parked wait reach failRun,
+// which cancels the run through cancelParkedRunOnTerminalPR. It never goes
+// through the parked step's success path: completing Review would approve a
+// head it never finished reviewing, so even a merge at the run's own head
+// cancels rather than completes.
 type parkedPRTerminal struct {
 	step         types.StepName
+	state        scm.PRState
+	verifiedHead string
 	stepResultID string
 	durationMS   int64
 	parkedMS     int64
-	observation  ParkedPRObservation
 }
 
 func (t *parkedPRTerminal) Error() string {
-	if reason := t.cancelReason(); reason != "" {
-		return reason
+	if t.state == scm.PRStateMerged {
+		return types.RunCancelReasonPRMergedWhileParked
 	}
-	return fmt.Sprintf("PR merged at the run's head while %s was parked", t.step)
+	return types.RunCancelReasonPRClosedWhileParked
 }
 
-// cancelReason is empty only for a merge proven to have delivered the run's
-// own head; every other terminal PR ends the run cancelled, never completed.
-func (t *parkedPRTerminal) cancelReason() string {
-	switch {
-	case t.observation.State == scm.PRStateClosed:
-		return types.RunCancelReasonPRClosed
-	case t.observation.MergedAtRunHead:
-		return ""
-	default:
-		return types.RunCancelReasonPRMergedUnvalidated
-	}
-}
-
-func (t *parkedPRTerminal) skipReason() string {
-	if t.observation.State == scm.PRStateMerged {
-		return types.StepSkipReasonPRMergedWhileParked
-	}
-	return fmt.Sprintf("PR %s while the %s gate was parked", strings.ToLower(string(t.observation.State)), t.step)
-}
-
-func (t *parkedPRTerminal) logLine() string {
-	if reason := t.cancelReason(); reason != "" {
-		return fmt.Sprintf("PR has been %s; ending the run parked at %s (%s)", t.observation.State, t.step, reason)
-	}
-	return fmt.Sprintf("PR has been merged at the run's head; ending the run parked at %s", t.step)
-}
+// unfinishedGitOperations are the state files Git leaves while a rebase,
+// merge, cherry-pick, revert, or bisect is in progress.
+var unfinishedGitOperations = []string{"rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG"}
 
 // parkedGatePRObserver returns the observer that watches the run's PR while
-// step's gate is parked, or nil when the gate needs none: the step reconciles
-// its own gate (CI), the run has no PR yet, no step can read the PR, or the gate
-// holds a protected-path refusal, which no automatic path may clear.
+// step's gate is parked, or nil when the gate keeps today's plain wait: the
+// step reconciles its own gate (CI, unchanged), the run has no PR URL, this run
+// never published to the PR (an inherited URL alone is not this run's PR), or
+// the gate holds a finding no automatic path may resolve - a protected-path
+// refusal, an open review question, or an unreadable question history.
 func (e *Executor) parkedGatePRObserver(step Step, sctx *StepContext, findingsJSON string) ParkedGatePRObserver {
 	if _, reconciles := step.(ApprovalGateReconciler); reconciles {
 		return nil
@@ -75,25 +58,8 @@ func (e *Executor) parkedGatePRObserver(step Step, sctx *StepContext, findingsJS
 	if HasProtectedPathRefusal(findingsJSON) || HasUnansweredReviewQuestion(findingsJSON) || HasUnreadableReviewQuestionHistory(findingsJSON) {
 		return nil
 	}
-	steps, err := e.db.GetStepsByRun(sctx.Run.ID)
-	if err != nil {
-		return nil
-	}
-	bound := false
-	for _, result := range steps {
-		if result.StepName != types.StepPR || result.CarriedFrom != nil || result.Status == types.StepStatusSkipped {
-			continue
-		}
-		if result.Status == types.StepStatusCompleted {
-			bound = true
-			break
-		}
-		rounds, err := e.db.GetRoundsByStep(result.ID)
-		if err == nil && len(rounds) > 0 {
-			bound = true
-		}
-	}
-	if !bound {
+	recorded, err := e.db.GetRun(sctx.Run.ID)
+	if err != nil || recorded == nil || recorded.LastPushedSHA == nil || strings.TrimSpace(*recorded.LastPushedSHA) == "" {
 		return nil
 	}
 	for _, candidate := range e.steps {
@@ -104,9 +70,8 @@ func (e *Executor) parkedGatePRObserver(step Step, sctx *StepContext, findingsJS
 	return nil
 }
 
-// observeParkedGatePR runs one observation under the same bound as gate
-// reconciliation.
-func (e *Executor) observeParkedGatePR(ctx context.Context, observer ParkedGatePRObserver, sctx *StepContext) (ParkedPRObservation, error) {
+// observeParkedGatePR runs one observation under the gate reconcile timeout.
+func (e *Executor) observeParkedGatePR(ctx context.Context, observer ParkedGatePRObserver, sctx *StepContext) (scm.PRState, error) {
 	timeout := e.gateReconcileTimeout
 	if timeout <= 0 {
 		timeout = defaultGateReconcileTimeout
@@ -115,99 +80,142 @@ func (e *Executor) observeParkedGatePR(ctx context.Context, observer ParkedGateP
 	defer cancel()
 	copyCtx := *sctx
 	copyCtx.Ctx = observeCtx
-	observation, err := observer.ObserveParkedGatePR(&copyCtx)
-	if errors.Is(err, ErrFatalGateReconciliation) || err == nil && (observation.State == scm.PRStateClosed || observation.State == scm.PRStateMerged) {
-		status, statusErr := git.Run(observeCtx, sctx.WorkDir, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none")
-		if statusErr != nil || status != "" {
-			return ParkedPRObservation{}, fmt.Errorf("worktree cleanliness could not be established")
-		}
-		if _, verified := e.reconcileTerminalRunHead(sctx.Run); !verified {
-			return ParkedPRObservation{}, fmt.Errorf("worktree custody could not be established")
-		}
-	}
-	if errors.Is(err, ErrFatalGateReconciliation) {
-		return ParkedPRObservation{}, fmt.Errorf("%w: observe parked PR: provider contract violation", ErrFatalGateReconciliation)
-	}
-	if err != nil || !observation.MergedAtRunHead {
-		return observation, err
-	}
-	recorded, err := e.db.GetRun(sctx.Run.ID)
-	if err != nil {
-		return ParkedPRObservation{}, err
-	}
-	if recorded == nil {
-		return ParkedPRObservation{}, fmt.Errorf("run no longer exists")
-	}
-	if len(recorded.ClosingIssueRefs) > 0 {
-		steps, err := e.db.GetStepsByRun(recorded.ID)
-		if err != nil {
-			return ParkedPRObservation{}, err
-		}
-		for _, step := range steps {
-			if step.StepName == types.StepPR && step.Status == types.StepStatusCompleted {
-				return observation, nil
-			}
-		}
-		return ParkedPRObservation{}, fmt.Errorf("--closes references have not been published by the PR step")
-	}
-	return observation, nil
+	return observer.ObserveParkedGatePR(&copyCtx)
 }
 
-// endRunOnTerminalPR ends a run whose PR merged or closed while it was parked.
-// The parked step and every step that never ran are recorded skipped, because
-// none of them approved anything: a merge at the run's proven head completes
-// the run, and a close or a merge at any other head cancels it with a reason.
-func (e *Executor) endRunOnTerminalPR(run *db.Run, repo *db.Repo, terminal *parkedPRTerminal) error {
-	reason := terminal.cancelReason()
-	status := types.RunCompleted
-	if reason != "" {
-		status = types.RunCancelled
+// prepareParkedRunCancel decides, while the gate claim is held, whether the run
+// can be cancelled without losing work. A dirty worktree or an unfinished Git
+// operation keeps the run parked. An unpublished head (for example the CI
+// conflict repair that restarted Review) is pinned under the run's recovery
+// ref, from which `no-mistakes axi sync --recover` returns it; if that pin
+// cannot be written, the run stays parked too.
+func (e *Executor) prepareParkedRunCancel(ctx context.Context, run *db.Run) (string, error) {
+	if strings.TrimSpace(e.workDir) == "" {
+		return "", fmt.Errorf("the run has no worktree to verify")
 	}
-	var pending []types.StepName
-	if steps, err := e.db.GetStepsByRun(run.ID); err == nil {
-		for _, step := range steps {
-			if step.Status == types.StepStatusPending {
-				pending = append(pending, step.StepName)
-			}
+	status, err := git.Run(ctx, e.workDir, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none")
+	if err != nil {
+		return "", fmt.Errorf("read worktree status: %w", err)
+	}
+	if strings.TrimSpace(status) != "" {
+		return "", fmt.Errorf("the worktree has uncommitted changes")
+	}
+	for _, name := range unfinishedGitOperations {
+		path, err := git.Run(ctx, e.workDir, "rev-parse", "--git-path", name)
+		if err != nil {
+			return "", fmt.Errorf("locate %s: %w", name, err)
+		}
+		path = strings.TrimSpace(path)
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(e.workDir, path)
+		}
+		if _, err := os.Stat(path); err == nil {
+			return "", fmt.Errorf("the worktree has an unfinished Git operation (%s)", name)
+		} else if !os.IsNotExist(err) {
+			return "", fmt.Errorf("inspect %s: %w", name, err)
 		}
 	}
-	verifiedHead, verified := e.reconcileTerminalRunHead(run)
+	head, verified := e.reconcileTerminalRunHead(run)
 	if !verified {
-		verifiedHead = ""
+		return "", fmt.Errorf("the run head could not be verified and preserved")
 	}
-	prState := strings.ToLower(string(terminal.observation.State))
-	if err := e.db.EndRunOnTerminalPR(run.ID, terminal.stepResultID, prState, status, reason, terminal.skipReason(), terminal.durationMS, terminal.parkedMS, verifiedHead); err != nil {
-		failure := fmt.Errorf("end run after its PR was %s: %w", prState, err)
+	return head, nil
+}
+
+// checkParkedGatePR reads the run's PR for a parked non-CI gate and claims the
+// gate when the PR merged or closed and the run can be cancelled without losing
+// work. Every other result - open, unreadable, or not safe to cancel - logs and
+// leaves the gate parked for the next interval.
+func (e *Executor) checkParkedGatePR(ctx context.Context, observer ParkedGatePRObserver, step Step, sctx *StepContext) *parkedPRTerminal {
+	logWarning := func(message string, err error) {
+		if ctx.Err() != nil {
+			return
+		}
+		if sctx.Log != nil {
+			sctx.Log(fmt.Sprintf("warning: %s parked %s gate; preserving it: %v", message, step.Name(), err))
+		} else {
+			slog.Warn(message+" parked approval gate; preserving it", "step", step.Name(), "error", err)
+		}
+	}
+	state, err := e.observeParkedGatePR(ctx, observer, sctx)
+	if err != nil {
+		logWarning("could not check the PR of the", err)
+		return nil
+	}
+	if state != scm.PRStateMerged && state != scm.PRStateClosed {
+		return nil
+	}
+	terminal := &parkedPRTerminal{step: step.Name(), state: state}
+	claimed, err := e.claimGateForTerminalPR(func() error {
+		head, err := e.prepareParkedRunCancel(ctx, sctx.Run)
+		terminal.verifiedHead = head
+		return err
+	})
+	if err != nil {
+		logWarning(fmt.Sprintf("PR is %s, but not cancelling the", strings.ToLower(string(state))), err)
+		return nil
+	}
+	if !claimed {
+		return nil
+	}
+	if sctx.Log != nil {
+		sctx.Log(fmt.Sprintf("PR is %s outside the run; cancelling the run parked at %s", strings.ToLower(string(state)), step.Name()))
+	}
+	return terminal
+}
+
+// claimGateForTerminalPR claims the parked gate only if prepare succeeds while
+// the claim is held, so an operator response that arrives first always wins
+// and a refused prepare leaves the gate parked and answerable.
+func (e *Executor) claimGateForTerminalPR(prepare func() error) (claimed bool, err error) {
+	if e.gateClaimGuard != nil {
+		release, ok := e.gateClaimGuard()
+		if !ok {
+			return false, nil
+		}
+		defer release()
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if !e.waiting {
+		return false, nil
+	}
+	if err := prepare(); err != nil {
+		return false, err
+	}
+	e.waiting = false
+	e.waitingStep = ""
+	e.waitingFindings = ""
+	e.waitingStepResultID = ""
+	return true, nil
+}
+
+// cancelParkedRunOnTerminalPR ends the run for a terminal PR observed at a
+// parked non-CI gate. The parked step fails with the cancel reason (the step
+// did not pass) and the run is cancelled, in one transaction.
+func (e *Executor) cancelParkedRunOnTerminalPR(run *db.Run, repo *db.Repo, terminal *parkedPRTerminal) error {
+	reason := terminal.Error()
+	prState := strings.ToLower(string(terminal.state))
+	duration := terminal.durationMS
+	if err := e.db.CancelParkedRunOnTerminalPR(run.ID, terminal.stepResultID, prState, reason, terminal.durationMS, terminal.parkedMS, terminal.verifiedHead); err != nil {
+		failure := fmt.Errorf("cancel run after its PR was %s: %w", prState, err)
 		if dbErr := e.db.CompleteRunAwaitingAgent(run.ID, terminal.parkedMS); dbErr != nil {
 			slog.Warn("failed to complete awaiting-agent state in db", "step", terminal.step, "run", run.ID, "error", dbErr)
 		}
 		if dbErr := e.db.FailStep(terminal.stepResultID, failure.Error(), terminal.durationMS); dbErr != nil {
 			slog.Warn("failed to mark step as failed in db", "step", terminal.step, "run", run.ID, "error", dbErr)
 		}
-		duration := terminal.durationMS
 		e.emitStepEventWithFindingsAndError(ipc.EventStepCompleted, run, repo, terminal.step, string(types.StepStatusFailed), "", failure.Error(), &duration)
 		return e.failRun(run, repo, failure)
 	}
-	duration := terminal.durationMS
-	e.emitStepEventWithFindingsAndError(ipc.EventStepCompleted, run, repo, terminal.step, string(types.StepStatusSkipped), "", "", &duration)
-	for _, name := range pending {
-		e.emitStepEventWithFindingsAndError(ipc.EventStepCompleted, run, repo, name, string(types.StepStatusSkipped), "", "", nil)
+	e.emitStepEventWithFindingsAndError(ipc.EventStepCompleted, run, repo, terminal.step, string(types.StepStatusFailed), "", reason, &duration)
+	if terminal.verifiedHead != "" {
+		run.HeadSHA = terminal.verifiedHead
 	}
-	if verified {
-		run.HeadSHA = verifiedHead
-	}
-	run.Status = status
+	run.Status = types.RunCancelled
+	run.Error = &reason
 	run.PRState = &prState
-	if reason != "" {
-		run.Error = &reason
-	}
 	e.emitRunEvent(ipc.EventRunCompleted, run, repo)
-	if reason != "" {
-		slog.Info("ended parked run after its PR became terminal", "run", run.ID, "step", terminal.step, "pr_state", prState, "reason", reason)
-		return terminal
-	}
-	if e.onPRMerged != nil {
-		e.onPRMerged(context.Background(), run.ID)
-	}
-	return nil
+	slog.Info("cancelled parked run after its PR became terminal", "run", run.ID, "step", terminal.step, "pr_state", prState)
+	return terminal
 }

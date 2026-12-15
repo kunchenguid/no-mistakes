@@ -38,17 +38,14 @@ const (
 	// ": " (see UserAbortStepError).
 	StepErrorAbortedByUser = "aborted by user"
 
-	StepSkipReasonPRMergedWhileParked = "PR merged while approval gate was parked"
-
 	RunCancelReasonAbortedByUser = "cancelled: aborted by user"
 	RunCancelReasonSuperseded    = "cancelled: superseded by new push"
-	// RunCancelReasonPRMergedUnvalidated and RunCancelReasonPRClosed end a run
-	// whose PR reached a terminal state while the run was parked at an
-	// approval gate it never got past (issue #1914). A merge at any head other
-	// than the run's own proven head is not this run's delivery, so it never
-	// records success.
-	RunCancelReasonPRMergedUnvalidated = "cancelled: PR merged at a head this run did not validate"
-	RunCancelReasonPRClosed            = "cancelled: PR closed outside the run"
+	// RunCancelReasonPRMergedWhileParked and RunCancelReasonPRClosedWhileParked
+	// end a run whose PR merged or closed outside it while a gate of a step
+	// other than CI was parked (issue #1914). Neither claims that the parked
+	// step's validation passed, even for a merge at the run's own head.
+	RunCancelReasonPRMergedWhileParked = "cancelled: PR merged outside the run while a gate was parked"
+	RunCancelReasonPRClosedWhileParked = "cancelled: PR closed outside the run while a gate was parked"
 	RunCIMonitorInterruptedReason      = "ci monitor interrupted by daemon restart; PR remains open"
 )
 

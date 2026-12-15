@@ -483,16 +483,6 @@ func (h *Host) GetPRState(ctx context.Context, pr *scm.PR) (scm.PRState, error) 
 	return normalizePRState(strings.TrimSpace(string(out))), nil
 }
 
-// GetPRHeadSHA implements scm.PRHeadReader. headRefOid stays the PR's last
-// head after a merge or close, so it identifies the head a merge delivered.
-func (h *Host) GetPRHeadSHA(ctx context.Context, pr *scm.PR) (string, error) {
-	selector, err := prSelector(pr)
-	if err != nil {
-		return "", err
-	}
-	return h.getPRHeadSHA(ctx, selector)
-}
-
 func (h *Host) GetPRBaseBranch(ctx context.Context, pr *scm.PR) (string, error) {
 	selector, err := prSelector(pr)
 	if err != nil {
