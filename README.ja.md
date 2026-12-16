@@ -28,7 +28,8 @@
 
 <h3 align="center">雑なコードをなくし、きれいな PR を出す。</h3>
 
-<p align="center"><a href="README.md">English</a> · <a href="README.ar.md">العربية</a> · <a href="README.de.md">Deutsch</a> · <a href="README.es.md">Español</a> · <a href="README.fr.md">Français</a> · <strong><a href="README.ja.md">日本語</a></strong> · <a href="README.ko.md">한국어</a> · <a href="README.pt-BR.md">Português (Brasil)</a> · <a href="README.ru.md">Русский</a> · <a href="README.vi.md">Tiếng Việt</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.zh-Hant.md">繁體中文</a></p>
+<p align="center"><a href="README.md">English</a> · <a href="README.ar.md">العربية</a> · <a href="README.de.md">Deutsch</a> · <a href="README.es.md">Español</a> · <a href="README.fr.md">Français</a> · <strong><a href="README.ja.md">日本語</a></strong> · <a href="README.ko.md">한국어</a><br>
+<a href="README.pt-BR.md">Português (Brasil)</a> · <a href="README.ru.md">Русский</a> · <a href="README.vi.md">Tiếng Việt</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.zh-Hant.md">繁體中文</a></p>
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/kunchenguid/no-mistakes/main/demo.gif" alt="no-mistakes のデモ" width="800" />
@@ -43,6 +44,8 @@ curl -fsSL https://raw.githubusercontent.com/kunchenguid/no-mistakes/main/docs/i
 [Windows、Go、Nix、ソースからのインストール](https://kunchenguid.github.io/no-mistakes/start-here/installation/)
 
 続いて、リポジトリで次を実行します。
+
+まず、変更をコミット済みの作業ブランチに切り替えます。以下の `my-branch` をそのブランチ名に置き換え、3 つのコマンドをすべて同じブランチで実行します。
 
 ```sh
 no-mistakes init                    # リポジトリごとに一度だけ
@@ -74,6 +77,8 @@ Claude Code、Codex、Grok、Rovo Dev、OpenCode、Pi、Copilot、Antigravity �
 
 パイプラインは手元のコンピューター上で、普段使っているコーディングエージェントとその利用枠で動きます。
 リリースビルドは匿名の利用回数を送信します。プロンプト、差分、コマンドの引数は送信しません。`NO_MISTAKES_TELEMETRY=0` で送信を無効にできます。
+
+デーモンがすでに動いている場合は、[OS 別のテレメトリー設定手順](https://kunchenguid.github.io/no-mistakes/reference/environment/#no_mistakes_telemetry)に従って設定を反映し、デーモンを再起動してください。
 
 ## 仕組み
 

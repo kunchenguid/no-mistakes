@@ -28,7 +28,8 @@
 
 <h3 align="center">擋下粗製濫造的程式碼，開出乾淨的 PR。</h3>
 
-<p align="center"><a href="README.md">English</a> · <a href="README.ar.md">العربية</a> · <a href="README.de.md">Deutsch</a> · <a href="README.es.md">Español</a> · <a href="README.fr.md">Français</a> · <a href="README.ja.md">日本語</a> · <a href="README.ko.md">한국어</a> · <a href="README.pt-BR.md">Português (Brasil)</a> · <a href="README.ru.md">Русский</a> · <a href="README.vi.md">Tiếng Việt</a> · <a href="README.zh-CN.md">简体中文</a> · <strong><a href="README.zh-Hant.md">繁體中文</a></strong></p>
+<p align="center"><a href="README.md">English</a> · <a href="README.ar.md">العربية</a> · <a href="README.de.md">Deutsch</a> · <a href="README.es.md">Español</a> · <a href="README.fr.md">Français</a> · <a href="README.ja.md">日本語</a> · <a href="README.ko.md">한국어</a><br>
+<a href="README.pt-BR.md">Português (Brasil)</a> · <a href="README.ru.md">Русский</a> · <a href="README.vi.md">Tiếng Việt</a> · <a href="README.zh-CN.md">简体中文</a> · <strong><a href="README.zh-Hant.md">繁體中文</a></strong></p>
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/kunchenguid/no-mistakes/main/demo.gif" alt="no-mistakes 示範" width="800" />
@@ -43,6 +44,8 @@ curl -fsSL https://raw.githubusercontent.com/kunchenguid/no-mistakes/main/docs/i
 [Windows、Go、Nix 與原始碼安裝](https://kunchenguid.github.io/no-mistakes/start-here/installation/)
 
 接著，在你的儲存庫中執行：
+
+先切換到已提交變更的工作分支。將下方的 `my-branch` 換成該分支的名稱，並在同一分支上執行這三個指令。
 
 ```sh
 no-mistakes init                    # 每個儲存庫只需執行一次
@@ -74,6 +77,8 @@ no-mistakes                         # 查看進度，決定如何處理發現的
 
 流程在你的電腦上執行，使用你自己的程式開發代理程式及其用量額度。
 發行版本會傳送匿名使用次數統計，不會傳送提示詞、差異或指令引數。設定 `NO_MISTAKES_TELEMETRY=0` 即可關閉。
+
+如果背景服務已在執行，請依照[各平台的遙測設定說明](https://kunchenguid.github.io/no-mistakes/reference/environment/#no_mistakes_telemetry)套用設定並重新啟動背景服務。
 
 ## 運作方式
 

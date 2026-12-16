@@ -28,7 +28,8 @@
 
 <h3 align="center">Schluss mit KI-Pfusch. Erstelle saubere PRs.</h3>
 
-<p align="center"><a href="README.md">English</a> · <a href="README.ar.md">العربية</a> · <strong><a href="README.de.md">Deutsch</a></strong> · <a href="README.es.md">Español</a> · <a href="README.fr.md">Français</a> · <a href="README.ja.md">日本語</a> · <a href="README.ko.md">한국어</a> · <a href="README.pt-BR.md">Português (Brasil)</a> · <a href="README.ru.md">Русский</a> · <a href="README.vi.md">Tiếng Việt</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.zh-Hant.md">繁體中文</a></p>
+<p align="center"><a href="README.md">English</a> · <a href="README.ar.md">العربية</a> · <strong><a href="README.de.md">Deutsch</a></strong> · <a href="README.es.md">Español</a> · <a href="README.fr.md">Français</a> · <a href="README.ja.md">日本語</a> · <a href="README.ko.md">한국어</a><br>
+<a href="README.pt-BR.md">Português (Brasil)</a> · <a href="README.ru.md">Русский</a> · <a href="README.vi.md">Tiếng Việt</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.zh-Hant.md">繁體中文</a></p>
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/kunchenguid/no-mistakes/main/demo.gif" alt="Demo von no-mistakes" width="800" />
@@ -43,6 +44,8 @@ curl -fsSL https://raw.githubusercontent.com/kunchenguid/no-mistakes/main/docs/i
 [Windows, Go, Nix und Quellcode](https://kunchenguid.github.io/no-mistakes/start-here/installation/)
 
 Führe dann in deinem Repository Folgendes aus:
+
+Wechsle zuerst zu deinem Feature-Branch mit den bereits erstellten Commits. Ersetze unten `my-branch` durch seinen Namen und bleibe für alle drei Befehle auf diesem Branch.
 
 ```sh
 no-mistakes init                    # einmal pro Repository
@@ -74,6 +77,8 @@ Funktioniert mit Claude Code, Codex, Grok, Rovo Dev, OpenCode, Pi, Copilot und A
 
 Die Pipeline läuft auf deinem Computer, mit deinem eigenen Coding-Agenten und dessen Kontingent.
 Release-Builds senden anonyme Nutzungszahlen, niemals Prompts, Diffs oder Befehlsargumente. Mit `NO_MISTAKES_TELEMETRY=0` schaltest du das ab.
+
+Wenn der Daemon bereits läuft, übernimm die Einstellung und starte ihn neu, wie in der [Telemetrie-Anleitung für dein Betriebssystem](https://kunchenguid.github.io/no-mistakes/reference/environment/#no_mistakes_telemetry) beschrieben.
 
 ## So funktioniert es
 

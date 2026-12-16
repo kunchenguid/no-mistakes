@@ -28,7 +28,8 @@
 
 <h3 align="center">Fini le code bâclé. Ouvrez des PR propres.</h3>
 
-<p align="center"><a href="README.md">English</a> · <a href="README.ar.md">العربية</a> · <a href="README.de.md">Deutsch</a> · <a href="README.es.md">Español</a> · <strong><a href="README.fr.md">Français</a></strong> · <a href="README.ja.md">日本語</a> · <a href="README.ko.md">한국어</a> · <a href="README.pt-BR.md">Português (Brasil)</a> · <a href="README.ru.md">Русский</a> · <a href="README.vi.md">Tiếng Việt</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.zh-Hant.md">繁體中文</a></p>
+<p align="center"><a href="README.md">English</a> · <a href="README.ar.md">العربية</a> · <a href="README.de.md">Deutsch</a> · <a href="README.es.md">Español</a> · <strong><a href="README.fr.md">Français</a></strong> · <a href="README.ja.md">日本語</a> · <a href="README.ko.md">한국어</a><br>
+<a href="README.pt-BR.md">Português (Brasil)</a> · <a href="README.ru.md">Русский</a> · <a href="README.vi.md">Tiếng Việt</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.zh-Hant.md">繁體中文</a></p>
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/kunchenguid/no-mistakes/main/demo.gif" alt="Démonstration de no-mistakes" width="800" />
@@ -43,6 +44,8 @@ curl -fsSL https://raw.githubusercontent.com/kunchenguid/no-mistakes/main/docs/i
 [Windows, Go, Nix et code source](https://kunchenguid.github.io/no-mistakes/start-here/installation/)
 
 Puis, dans votre dépôt :
+
+Placez-vous d’abord sur votre branche de travail contenant les commits à vérifier. Remplacez `my-branch` par son nom et restez sur cette branche pour les trois commandes.
 
 ```sh
 no-mistakes init                    # une fois par dépôt
@@ -74,6 +77,8 @@ Compatible avec Claude Code, Codex, Grok, Rovo Dev, OpenCode, Pi, Copilot et Ant
 
 Le pipeline s’exécute sur votre ordinateur, avec votre propre agent de développement et son quota.
 Les versions publiées envoient des statistiques d’utilisation anonymes, jamais vos instructions, vos diffs ni vos arguments de commande. `NO_MISTAKES_TELEMETRY=0` désactive ces envois.
+
+Si le daemon est déjà en cours d’exécution, appliquez le réglage puis redémarrez-le comme indiqué dans les [instructions de télémétrie propres à chaque plateforme](https://kunchenguid.github.io/no-mistakes/reference/environment/#no_mistakes_telemetry).
 
 ## Fonctionnement
 

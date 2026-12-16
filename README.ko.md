@@ -28,7 +28,8 @@
 
 <h3 align="center">엉성한 코드는 걸러내고, 깔끔한 PR을 여세요.</h3>
 
-<p align="center"><a href="README.md">English</a> · <a href="README.ar.md">العربية</a> · <a href="README.de.md">Deutsch</a> · <a href="README.es.md">Español</a> · <a href="README.fr.md">Français</a> · <a href="README.ja.md">日本語</a> · <strong><a href="README.ko.md">한국어</a></strong> · <a href="README.pt-BR.md">Português (Brasil)</a> · <a href="README.ru.md">Русский</a> · <a href="README.vi.md">Tiếng Việt</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.zh-Hant.md">繁體中文</a></p>
+<p align="center"><a href="README.md">English</a> · <a href="README.ar.md">العربية</a> · <a href="README.de.md">Deutsch</a> · <a href="README.es.md">Español</a> · <a href="README.fr.md">Français</a> · <a href="README.ja.md">日本語</a> · <strong><a href="README.ko.md">한국어</a></strong><br>
+<a href="README.pt-BR.md">Português (Brasil)</a> · <a href="README.ru.md">Русский</a> · <a href="README.vi.md">Tiếng Việt</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.zh-Hant.md">繁體中文</a></p>
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/kunchenguid/no-mistakes/main/demo.gif" alt="no-mistakes 데모" width="800" />
@@ -43,6 +44,8 @@ curl -fsSL https://raw.githubusercontent.com/kunchenguid/no-mistakes/main/docs/i
 [Windows, Go, Nix 및 소스 코드](https://kunchenguid.github.io/no-mistakes/start-here/installation/)
 
 그다음 저장소에서 다음을 실행하세요.
+
+먼저 변경 사항을 커밋한 작업 브랜치로 전환하세요. 아래의 `my-branch`를 그 브랜치 이름으로 바꾸고, 세 명령을 모두 같은 브랜치에서 실행하세요.
 
 ```sh
 no-mistakes init                    # 저장소당 한 번
@@ -74,6 +77,8 @@ Claude Code, Codex, Grok, Rovo Dev, OpenCode, Pi, Copilot, Antigravity와 함께
 
 파이프라인은 내 컴퓨터에서 내 코딩 에이전트와 그 사용량 한도를 사용해 실행됩니다.
 릴리스 빌드는 익명의 사용 횟수를 전송하지만 프롬프트, diff, 명령 인수는 보내지 않습니다. `NO_MISTAKES_TELEMETRY=0`으로 전송을 끌 수 있습니다.
+
+데몬이 이미 실행 중이라면 [플랫폼별 텔레메트리 설정 안내](https://kunchenguid.github.io/no-mistakes/reference/environment/#no_mistakes_telemetry)에 따라 설정을 적용하고 데몬을 재시작하세요.
 
 ## 작동 방식
 

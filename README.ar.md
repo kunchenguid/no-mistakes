@@ -28,7 +28,8 @@
 
 <h3 align="center">تخلّص من الشيفرة الرديئة. افتح طلبات سحب نظيفة.</h3>
 
-<p align="center"><a href="README.md">English</a> · <strong><a href="README.ar.md">العربية</a></strong> · <a href="README.de.md">Deutsch</a> · <a href="README.es.md">Español</a> · <a href="README.fr.md">Français</a> · <a href="README.ja.md">日本語</a> · <a href="README.ko.md">한국어</a> · <a href="README.pt-BR.md">Português (Brasil)</a> · <a href="README.ru.md">Русский</a> · <a href="README.vi.md">Tiếng Việt</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.zh-Hant.md">繁體中文</a></p>
+<p align="center"><a href="README.md">English</a> · <strong><a href="README.ar.md">العربية</a></strong> · <a href="README.de.md">Deutsch</a> · <a href="README.es.md">Español</a> · <a href="README.fr.md">Français</a> · <a href="README.ja.md">日本語</a> · <a href="README.ko.md">한국어</a><br>
+<a href="README.pt-BR.md">Português (Brasil)</a> · <a href="README.ru.md">Русский</a> · <a href="README.vi.md">Tiếng Việt</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.zh-Hant.md">繁體中文</a></p>
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/kunchenguid/no-mistakes/main/demo.gif" alt="عرض توضيحي لـ no-mistakes" width="800" />
@@ -49,6 +50,8 @@ curl -fsSL https://raw.githubusercontent.com/kunchenguid/no-mistakes/main/docs/i
 [التثبيت على Windows أو باستخدام Go أو Nix أو من الشيفرة المصدرية](https://kunchenguid.github.io/no-mistakes/start-here/installation/)
 
 بعد ذلك، نفّذ ما يلي في مستودعك:
+
+انتقل أولاً إلى فرع الميزة الذي ثبّتّ تغييراتك عليه. استبدل `my-branch` أدناه باسم ذلك الفرع، وابقَ عليه عند تنفيذ الأوامر الثلاثة.
 
 <div dir="ltr">
 
@@ -84,6 +87,8 @@ no-mistakes                         # تابع التنفيذ وقرّر كيف 
 
 يعمل مسار التحقق على حاسوبك، مستعيناً بوكيل البرمجة الخاص بك وحصّته المتاحة.
 ترسل الإصدارات المنشورة إحصاءات استخدام مجهولة الهوية، ولا ترسل نصوص الطلبات أو فروق الشيفرة أو معاملات الأوامر. لإيقاف الإرسال، اضبط `NO_MISTAKES_TELEMETRY=0`.
+
+إذا كانت خدمة الخلفية تعمل بالفعل، فطبّق الإعداد وأعد تشغيلها حسب [تعليمات القياس عن بُعد لكل نظام](https://kunchenguid.github.io/no-mistakes/reference/environment/#no_mistakes_telemetry).
 
 ## كيف يعمل
 

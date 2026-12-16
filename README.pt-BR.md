@@ -28,7 +28,8 @@
 
 <h3 align="center">Chega de código feito de qualquer jeito. Abra PRs limpos.</h3>
 
-<p align="center"><a href="README.md">English</a> · <a href="README.ar.md">العربية</a> · <a href="README.de.md">Deutsch</a> · <a href="README.es.md">Español</a> · <a href="README.fr.md">Français</a> · <a href="README.ja.md">日本語</a> · <a href="README.ko.md">한국어</a> · <strong><a href="README.pt-BR.md">Português (Brasil)</a></strong> · <a href="README.ru.md">Русский</a> · <a href="README.vi.md">Tiếng Việt</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.zh-Hant.md">繁體中文</a></p>
+<p align="center"><a href="README.md">English</a> · <a href="README.ar.md">العربية</a> · <a href="README.de.md">Deutsch</a> · <a href="README.es.md">Español</a> · <a href="README.fr.md">Français</a> · <a href="README.ja.md">日本語</a> · <a href="README.ko.md">한국어</a><br>
+<strong><a href="README.pt-BR.md">Português (Brasil)</a></strong> · <a href="README.ru.md">Русский</a> · <a href="README.vi.md">Tiếng Việt</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.zh-Hant.md">繁體中文</a></p>
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/kunchenguid/no-mistakes/main/demo.gif" alt="Demonstração do no-mistakes" width="800" />
@@ -43,6 +44,8 @@ curl -fsSL https://raw.githubusercontent.com/kunchenguid/no-mistakes/main/docs/i
 [Windows, Go, Nix e código-fonte](https://kunchenguid.github.io/no-mistakes/start-here/installation/)
 
 Depois, no seu repositório:
+
+Primeiro, mude para a branch de trabalho que já contém seus commits. Troque `my-branch` pelo nome dela e fique nessa branch para executar os três comandos.
 
 ```sh
 no-mistakes init                    # uma vez por repositório
@@ -74,6 +77,8 @@ Funciona com Claude Code, Codex, Grok, Rovo Dev, OpenCode, Pi, Copilot e Antigra
 
 O pipeline roda no seu computador, usando seu próprio agente de programação e a cota dele.
 As versões publicadas enviam contagens de uso anônimas, nunca prompts, diffs ou argumentos de comandos. `NO_MISTAKES_TELEMETRY=0` desativa esse envio.
+
+Se o daemon já estiver em execução, aplique a configuração e reinicie-o conforme as [instruções de telemetria da sua plataforma](https://kunchenguid.github.io/no-mistakes/reference/environment/#no_mistakes_telemetry).
 
 ## Como funciona
 

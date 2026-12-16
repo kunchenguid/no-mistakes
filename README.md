@@ -28,7 +28,8 @@
 
 <h3 align="center">Kill all the slop. Raise clean PR.</h3>
 
-<p align="center"><strong><a href="README.md">English</a></strong> · <a href="README.ar.md">العربية</a> · <a href="README.de.md">Deutsch</a> · <a href="README.es.md">Español</a> · <a href="README.fr.md">Français</a> · <a href="README.ja.md">日本語</a> · <a href="README.ko.md">한국어</a> · <a href="README.pt-BR.md">Português (Brasil)</a> · <a href="README.ru.md">Русский</a> · <a href="README.vi.md">Tiếng Việt</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.zh-Hant.md">繁體中文</a></p>
+<p align="center"><strong><a href="README.md">English</a></strong> · <a href="README.ar.md">العربية</a> · <a href="README.de.md">Deutsch</a> · <a href="README.es.md">Español</a> · <a href="README.fr.md">Français</a> · <a href="README.ja.md">日本語</a> · <a href="README.ko.md">한국어</a><br>
+<a href="README.pt-BR.md">Português (Brasil)</a> · <a href="README.ru.md">Русский</a> · <a href="README.vi.md">Tiếng Việt</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.zh-Hant.md">繁體中文</a></p>
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/kunchenguid/no-mistakes/main/demo.gif" alt="no-mistakes demo" width="800" />
@@ -43,6 +44,8 @@ curl -fsSL https://raw.githubusercontent.com/kunchenguid/no-mistakes/main/docs/i
 [Windows, Go, Nix and source](https://kunchenguid.github.io/no-mistakes/start-here/installation/)
 
 Then, in your repository:
+
+First, check out your committed feature branch. Replace `my-branch` below with its name, and stay on that branch for all three commands.
 
 ```sh
 no-mistakes init                    # once per repository
@@ -74,6 +77,8 @@ Works with Claude Code, Codex, Grok, Rovo Dev, OpenCode, Pi, Copilot and Antigra
 
 The pipeline runs on your computer, with your own coding agent and its allowance.
 Release builds send anonymous usage counts, never prompts, diffs or command arguments; `NO_MISTAKES_TELEMETRY=0` turns that off.
+
+If the daemon is already running, apply the setting and restart it as described in the [platform-specific telemetry instructions](https://kunchenguid.github.io/no-mistakes/reference/environment/#no_mistakes_telemetry).
 
 ## How it works
 
