@@ -7,6 +7,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"github.com/kunchenguid/no-mistakes/internal/db"
 	"github.com/kunchenguid/no-mistakes/internal/pipeline"
 	"github.com/kunchenguid/no-mistakes/internal/types"
 )
@@ -55,7 +56,7 @@ func TestConfiguredCommandFailureSummaryBoundsHeadTailAndUTF8(t *testing.T) {
 	tail := "\nTAIL_MARKER 最后的错误🙂\n"
 	output := head + strings.Repeat("middle diagnostic line αβγ\n", 10000) + tail
 
-	got := configuredCommandFailureSummary(output, types.StepTest)
+	got := configuredCommandFailureSummary(output, types.StepTest, "")
 	if len(got) > configuredCommandFailureSummaryMaxBytes {
 		t.Fatalf("summary has %d bytes, cap is %d", len(got), configuredCommandFailureSummaryMaxBytes)
 	}
@@ -89,12 +90,12 @@ func TestConfiguredCommandFailureSummaryBoundsHeadTailAndUTF8(t *testing.T) {
 func TestConfiguredCommandFailureSummaryUsesLintLogAndLeavesSmallOutputIntact(t *testing.T) {
 	t.Parallel()
 	small := "lint failed at file.go:10\n"
-	if got := configuredCommandFailureSummary(small, types.StepLint); got != small {
+	if got := configuredCommandFailureSummary(small, types.StepLint, ""); got != small {
 		t.Fatalf("small output changed: %q", got)
 	}
 
 	large := "LINT_HEAD\n" + strings.Repeat("x\n", configuredCommandFailureSummaryMaxBytes) + "LINT_TAIL\n"
-	got := configuredCommandFailureSummary(large, types.StepLint)
+	got := configuredCommandFailureSummary(large, types.StepLint, "")
 	for _, want := range []string{"LINT_HEAD", "LINT_TAIL", "complete output: Lint step log", "--step lint --full"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("lint summary missing %q", want)
@@ -122,4 +123,36 @@ func parseOmittedByteCount(t *testing.T, summary string) int {
 		t.Fatalf("parse omitted byte count: %v", err)
 	}
 	return value
+}
+
+// TestLogCommandOutputMarkerNamesTheRun pins the run-scoped read command in
+// the truncation marker. The fix agent reads it from the run's own worktree,
+// where the implicit current-branch form fails (the CLI side is pinned by
+// TestAxiLogsRunScopedFullCommandWorksFromARunWorktree).
+func TestLogCommandOutputMarkerNamesTheRun(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		step  types.StepName
+		label string
+	}{
+		{types.StepTest, "Test"},
+		{types.StepLint, "Lint"},
+	} {
+		t.Run(string(tc.step), func(t *testing.T) {
+			sctx := &pipeline.StepContext{
+				Run:     &db.Run{ID: "run-0123456789"},
+				Log:     func(string) {},
+				LogFile: func(string) {},
+			}
+			output := "HEAD\n" + strings.Repeat("x\n", configuredCommandFailureSummaryMaxBytes) + "TAIL\n"
+			got := logConfiguredCommandOutput(sctx, output, tc.step)
+			want := fmt.Sprintf("complete output: %s step log (`no-mistakes axi logs --run run-0123456789 --step %s --full`)]", tc.label, tc.step)
+			if !strings.Contains(got, want) {
+				t.Fatalf("marker lacks run-scoped command %q:\n%s", want, got[len(got)/2-2048:len(got)/2+2048])
+			}
+			if len(got) > configuredCommandFailureSummaryMaxBytes {
+				t.Fatalf("summary has %d bytes, cap is %d", len(got), configuredCommandFailureSummaryMaxBytes)
+			}
+		})
+	}
 }

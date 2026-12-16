@@ -916,3 +916,30 @@ func commitCIWorkflowOnlyChange(t *testing.T, dir, baseSHA string) string {
 	gitCmd(t, dir, "commit", "-m", "split windows git shard")
 	return gitCmd(t, dir, "rev-parse", "HEAD")
 }
+
+func TestTestStep_FixPromptTellsAgentToEndBackgroundWork(t *testing.T) {
+	t.Parallel()
+	dir, baseSHA, headSHA := setupGitRepo(t)
+	var prompts []string
+	ag := &mockAgent{name: "test", runFn: func(_ context.Context, opts agent.RunOpts) (*agent.Result, error) {
+		prompts = append(prompts, opts.Prompt)
+		if len(prompts) == 1 {
+			return &agent.Result{Output: json.RawMessage(`{"summary":"fix checkout"}`)}, nil
+		}
+		return &agent.Result{Output: json.RawMessage(passingScenarioFindingsJSON)}, nil
+	}}
+	sctx := newTestContextWithDBRecords(t, ag, dir, baseSHA, headSHA, config.Commands{})
+	sctx.Fixing = true
+	sctx.PreviousFindings = `{"findings":[{"id":"test-1","severity":"error","description":"checkout scenario failed"}]}`
+
+	if _, err := (&TestStep{}).Execute(sctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(prompts) == 0 {
+		t.Fatal("fix turn never ran")
+	}
+	want := "Nothing you started may still be running in the background when you return your result. Before returning, wait for or stop every background shell or job, monitor or watch, and scheduled wake-up you started."
+	if !strings.Contains(prompts[0], want) {
+		t.Errorf("fix prompt lacks the background-work rule %q\nprompt:\n%s", want, prompts[0])
+	}
+}

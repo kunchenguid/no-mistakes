@@ -511,3 +511,291 @@ func TestRebaseMergeStrategyGlobalDefaultAndTrustedOverrideJourney(t *testing.T)
 		t.Fatalf("trusted rebase.strategy: rebase did not beat the global merge: %s survived in %s", overridesSubmitted, overridePublished)
 	}
 }
+
+func commitTrailersIn(t *testing.T, h *Harness, dir, rev string) string {
+	t.Helper()
+	return gitIn(t, h, dir, "log", "-1", "--format=%(trailers:only,unfold)", rev)
+}
+
+func commitIdentityIn(t *testing.T, h *Harness, dir, rev string) string {
+	t.Helper()
+	return gitIn(t, h, dir, "show", "-s", "--format=%an <%ae> | %cn <%ce>", rev)
+}
+
+// TestRebaseMergeStrategySignoffDisabledByDefaultJourney verifies that
+// rebase.strategy: merge leaves integration merge commits unsigned when
+// rebase.signoff is omitted.
+func TestRebaseMergeStrategySignoffDisabledByDefaultJourney(t *testing.T) {
+	h := NewHarness(t, SetupOpts{Agent: "claude"})
+	commitTrustedRepoConfig(t, h, "rebase:\n  strategy: merge\n")
+	initFromOwnWorktree(t, h, "init-signoff-default-off")
+
+	const branch = "feature/signoff-default-off"
+	submitted := h.CommitChange(branch, "feature.txt", "feature work\n", "add feature work")
+	advanceMain(t, h, "main-advance.txt", "main advanced\n", "advance main under the branch")
+	h.Checkout(branch)
+	h.PushToGate(branch)
+
+	run := h.WaitForRun(branch, 90*time.Second)
+	if run.Status != types.RunCompleted {
+		t.Fatalf("default-off run did not complete: status=%s error=%v", run.Status, deref(run.Error))
+	}
+
+	published := h.UpstreamBranchSHA(branch)
+	mainSHA := h.UpstreamBranchSHA("main")
+	mergeCommit := mergeOfOnFirstParentChain(t, h, h.UpstreamDir, published, submitted, mainSHA)
+	if mergeCommit == "" {
+		t.Fatalf("published head %s carries no merge commit of [%s, %s]", published, submitted, mainSHA)
+	}
+	if got := commitTrailersIn(t, h, h.UpstreamDir, mergeCommit); got != "" {
+		t.Fatalf("default-off merge commit trailers = %q, want none", got)
+	}
+}
+
+// TestRebaseMergeStrategySignoffUsesSubmittingCommitterJourney drives the
+// opt-in through `axi run --yes` with a daemon started under a distinct ambient
+// identity and a caller whose author and committer identities differ. The
+// published merge integration commit must carry the submitting committer's DCO
+// sign-off and preserve the submitting author.
+func TestRebaseMergeStrategySignoffUsesSubmittingCommitterJourney(t *testing.T) {
+	h := NewHarness(t, SetupOpts{Agent: "claude"})
+	commitTrustedRepoConfig(t, h, "rebase:\n  strategy: merge\n  signoff: true\n")
+
+	for _, role := range []string{"AUTHOR", "COMMITTER"} {
+		t.Setenv("GIT_"+role+"_NAME", "Daemon")
+		t.Setenv("GIT_"+role+"_EMAIL", "daemon@example.test")
+	}
+	initFromOwnWorktree(t, h, "init-signoff-axi")
+
+	const branch = "feature/signoff-axi"
+	submitted := h.CommitChange(branch, "feature.txt", "feature work\n", "add feature work")
+	advanceMain(t, h, "main-advance.txt", "main advanced\n", "advance main under the branch")
+	wt := h.AddWorktree(branch)
+
+	submitterEnv := map[string]string{
+		"GIT_AUTHOR_NAME":     "Submitting Author",
+		"GIT_AUTHOR_EMAIL":    "author@example.test",
+		"GIT_COMMITTER_NAME":  "Submitting Committer",
+		"GIT_COMMITTER_EMAIL": "committer@example.test",
+	}
+	out, err := h.RunInDirWithEnv(wt, submitterEnv, "axi", "run", "--yes", "--intent", "merge with submitting committer signoff")
+	if err != nil {
+		t.Fatalf("axi run --yes failed: %v\n%s", err, out)
+	}
+
+	run := h.WaitForRun(branch, 90*time.Second)
+	if run.Status != types.RunCompleted {
+		t.Fatalf("signoff axi run did not complete: status=%s error=%v", run.Status, deref(run.Error))
+	}
+
+	published := h.UpstreamBranchSHA(branch)
+	mainSHA := h.UpstreamBranchSHA("main")
+	mergeCommit := mergeOfOnFirstParentChain(t, h, h.UpstreamDir, published, submitted, mainSHA)
+	if mergeCommit == "" {
+		t.Fatalf("published head %s carries no merge commit of [%s, %s]", published, submitted, mainSHA)
+	}
+
+	const wantTrailer = "Signed-off-by: Submitting Committer <committer@example.test>"
+	if got := commitTrailersIn(t, h, h.UpstreamDir, mergeCommit); got != wantTrailer {
+		t.Fatalf("merge commit %s trailers = %q, want %q", mergeCommit, got, wantTrailer)
+	}
+	const wantIdentity = "Submitting Author <author@example.test> | Submitting Committer <committer@example.test>"
+	if got := commitIdentityIn(t, h, h.UpstreamDir, mergeCommit); got != wantIdentity {
+		t.Fatalf("merge commit %s identity = %q, want %q", mergeCommit, got, wantIdentity)
+	}
+	t.Logf("published signed merge commit via axi run:\n%s",
+		gitIn(t, h, h.UpstreamDir, "show", "--format=fuller", "--stat", mergeCommit))
+}
+
+// TestRebaseMergeStrategySignoffConflictWithFollowUpCommitJourney drives the
+// conflict-resolution path where the agent resolves a conflict, commits the
+// merge without a sign-off, and creates an already-signed-off follow-up commit
+// on top. The pipeline must sign off the merge integration commit itself and
+// replay the follow-up commit cleanly on top.
+func TestRebaseMergeStrategySignoffConflictWithFollowUpCommitJourney(t *testing.T) {
+	const wantTrailer = "Signed-off-by: Submitting Committer <committer@example.test>"
+	h := NewHarness(t, SetupOpts{
+		Agent: "claude",
+		Scenario: mergeConflictScenario(t, []string{
+			`"commit", "--no-edit"`,
+			`"commit", "--allow-empty", "-m", "follow-up check", "--trailer", "` + wantTrailer + `"`,
+		}, true),
+	})
+	commitTrustedRepoConfig(t, h, "rebase:\n  strategy: merge\n  signoff: true\n")
+
+	for _, role := range []string{"AUTHOR", "COMMITTER"} {
+		t.Setenv("GIT_"+role+"_NAME", "Daemon")
+		t.Setenv("GIT_"+role+"_EMAIL", "daemon@example.test")
+	}
+	initFromOwnWorktree(t, h, "init-signoff-followup")
+
+	const branch = "feature/signoff-followup"
+	submitted := setupMergeConflict(t, h, branch)
+	wt := h.AddWorktree(branch)
+
+	submitterEnv := map[string]string{
+		"GIT_AUTHOR_NAME":     "Submitting Author",
+		"GIT_AUTHOR_EMAIL":    "author@example.test",
+		"GIT_COMMITTER_NAME":  "Submitting Committer",
+		"GIT_COMMITTER_EMAIL": "committer@example.test",
+	}
+	gateOut, err := h.RunInDirWithEnv(wt, submitterEnv, "axi", "run", "--intent", "resolve conflict with follow-up commit")
+	if err != nil {
+		t.Fatalf("axi run at conflict gate failed: %v\n%s", err, gateOut)
+	}
+
+	_ = waitForRebaseConflictGate(t, h, branch)
+	fixOut, err := h.RunInDirWithEnv(wt, submitterEnv, "axi", "respond", "--action", "fix", "--findings", "rebase-1")
+	if err != nil {
+		t.Fatalf("axi respond fix failed: %v\n%s", err, fixOut)
+	}
+
+	completed := h.WaitForRun(branch, 120*time.Second)
+	if completed.Status != types.RunCompleted {
+		t.Fatalf("conflict follow-up run did not complete: status=%s error=%v", completed.Status, deref(completed.Error))
+	}
+
+	published := h.UpstreamBranchSHA(branch)
+	mainSHA := h.UpstreamBranchSHA("main")
+	mergeCommit := mergeOfOnFirstParentChain(t, h, h.UpstreamDir, published, submitted, mainSHA)
+	if mergeCommit == "" {
+		t.Fatalf("published head %s carries no merge commit of [%s, %s]:\n%s", published, submitted, mainSHA,
+			gitIn(t, h, h.UpstreamDir, "log", "--format=%h %p %s", "-8", published))
+	}
+	if mergeCommit == published {
+		t.Fatalf("expected follow-up commit on top of merge commit %s, but published head equals merge commit", mergeCommit)
+	}
+	if got := commitTrailersIn(t, h, h.UpstreamDir, mergeCommit); got != wantTrailer {
+		t.Fatalf("merge commit %s trailers = %q, want %q", mergeCommit, got, wantTrailer)
+	}
+	const wantIdentity = "Submitting Author <author@example.test> | Submitting Committer <committer@example.test>"
+	if got := commitIdentityIn(t, h, h.UpstreamDir, mergeCommit); got != wantIdentity {
+		t.Fatalf("merge commit %s identity = %q, want %q", mergeCommit, got, wantIdentity)
+	}
+	if got := gitIn(t, h, h.UpstreamDir, "log", "-1", "--format=%s", published); got != "follow-up check" {
+		t.Fatalf("follow-up commit subject = %q, want %q", got, "follow-up check")
+	}
+	if got := commitTrailersIn(t, h, h.UpstreamDir, published); got != wantTrailer {
+		t.Fatalf("follow-up commit trailers = %q, want %q", got, wantTrailer)
+	}
+	resolved := gitIn(t, h, h.UpstreamDir, "show", published+":shared.txt")
+	for _, want := range []string{"feature change", "main change"} {
+		if !strings.Contains(resolved, want) {
+			t.Errorf("resolved tree dropped %q:\n%s", want, resolved)
+		}
+	}
+	t.Logf("published conflict resolution + follow-up history:\n%s",
+		gitIn(t, h, h.UpstreamDir, "log", "--graph", "--format=fuller", "-4", published))
+}
+
+// TestRebaseMergeStrategySignoffGlobalDefaultAndTrustedOverrideJourney proves
+// that global rebase.signoff: true applies when the repository omits it, and
+// trusted repository rebase.signoff: false overrides it back off.
+func TestRebaseMergeStrategySignoffGlobalDefaultAndTrustedOverrideJourney(t *testing.T) {
+	h := NewHarness(t, SetupOpts{Agent: "claude", GlobalConfigExtra: "rebase:\n  strategy: merge\n  signoff: true"})
+	initFromOwnWorktree(t, h, "init-signoff-global")
+
+	const inherits = "feature/inherits-global-signoff"
+	inheritsSubmitted := h.CommitChange(inherits, "inherits.txt", "inherits\n", "add work inheriting global signoff")
+	advanceMain(t, h, "advance-one.txt", "one\n", "advance main for global signoff")
+	h.Checkout(inherits)
+	h.PushToGate(inherits)
+	run := h.WaitForRun(inherits, 90*time.Second)
+	if run.Status != types.RunCompleted {
+		t.Fatalf("global signoff run did not complete: status=%s error=%v", run.Status, deref(run.Error))
+	}
+	published := h.UpstreamBranchSHA(inherits)
+	mergeCommit := mergeOfOnFirstParentChain(t, h, h.UpstreamDir, published, inheritsSubmitted, h.UpstreamBranchSHA("main"))
+	if mergeCommit == "" {
+		t.Fatalf("global-default run published no merge commit")
+	}
+	if got := commitTrailersIn(t, h, h.UpstreamDir, mergeCommit); got != "Signed-off-by: E2E Test <e2e@example.com>" {
+		t.Fatalf("global signoff merge commit trailers = %q, want E2E Test sign-off", got)
+	}
+
+	commitTrustedRepoConfig(t, h, "rebase:\n  strategy: merge\n  signoff: false\n")
+	const overrides = "feature/trusted-override-signoff-false"
+	overridesSubmitted := h.CommitChange(overrides, "overrides.txt", "overrides\n", "add work under trusted signoff false")
+	advanceMain(t, h, "advance-two.txt", "two\n", "advance main for trusted override")
+	h.Checkout(overrides)
+	h.PushToGate(overrides)
+	overrideRun := h.WaitForRun(overrides, 90*time.Second)
+	if overrideRun.Status != types.RunCompleted {
+		t.Fatalf("trusted signoff=false run did not complete: status=%s error=%v", overrideRun.Status, deref(overrideRun.Error))
+	}
+	overridePublished := h.UpstreamBranchSHA(overrides)
+	overrideMerge := mergeOfOnFirstParentChain(t, h, h.UpstreamDir, overridePublished, overridesSubmitted, h.UpstreamBranchSHA("main"))
+	if overrideMerge == "" {
+		t.Fatalf("trusted-override run published no merge commit")
+	}
+	if got := commitTrailersIn(t, h, h.UpstreamDir, overrideMerge); got != "" {
+		t.Fatalf("trusted signoff=false merge commit trailers = %q, want none", got)
+	}
+}
+
+// TestRebaseMergeStrategySignoffPushedBranchCannotSelfEnableJourney is the
+// adversarial trust-boundary test: the trusted default branch enables
+// allow_repo_commands and merge strategy without signoff, while the pushed
+// branch sets rebase.signoff: true. The published merge commit must remain
+// unsigned.
+func TestRebaseMergeStrategySignoffPushedBranchCannotSelfEnableJourney(t *testing.T) {
+	h := NewHarness(t, SetupOpts{Agent: "claude"})
+	commitTrustedRepoConfig(t, h, "rebase:\n  strategy: merge\n")
+	initFromOwnWorktree(t, h, "init-signoff-untrusted")
+
+	const branch = "feature/self-enable-signoff"
+	h.CommitChange(branch, "feature.txt", "feature work\n", "add feature work")
+	submitted := h.CommitChange(branch, ".no-mistakes.yaml",
+		harnessRepoConfigWithExtra("rebase:\n  strategy: merge\n  signoff: true\n"),
+		"attempt to self-enable rebase.signoff on pushed branch")
+
+	advanceMain(t, h, "main-advance.txt", "main advanced\n", "advance main under untrusted branch")
+	h.Checkout(branch)
+	h.PushToGate(branch)
+
+	run := h.WaitForRun(branch, 90*time.Second)
+	if run.Status != types.RunCompleted {
+		t.Fatalf("untrusted-signoff run did not complete: status=%s error=%v", run.Status, deref(run.Error))
+	}
+
+	published := h.UpstreamBranchSHA(branch)
+	mainSHA := h.UpstreamBranchSHA("main")
+	mergeCommit := mergeOfOnFirstParentChain(t, h, h.UpstreamDir, published, submitted, mainSHA)
+	if mergeCommit == "" {
+		t.Fatalf("published head %s carries no merge commit of [%s, %s]", published, submitted, mainSHA)
+	}
+	if got := commitTrailersIn(t, h, h.UpstreamDir, mergeCommit); got != "" {
+		t.Fatalf("pushed branch enabled sign-off: merge commit trailers = %q, want none", got)
+	}
+}
+
+// TestRebaseMergeStrategySignoffUnparseableTrustedValueFailsRunClosedJourney
+// verifies that a non-boolean trusted rebase.signoff fails the run closed even
+// when the pushed branch carries a valid configuration.
+func TestRebaseMergeStrategySignoffUnparseableTrustedValueFailsRunClosedJourney(t *testing.T) {
+	h := NewHarness(t, SetupOpts{Agent: "claude"})
+	commitTrustedRepoConfig(t, h, "rebase:\n  strategy: merge\n  signoff: yes-please\n")
+	initFromOwnWorktree(t, h, "init-bad-signoff")
+
+	const branch = "feature/bad-signoff"
+	h.CommitChange(branch, ".no-mistakes.yaml", harnessRepoConfigWithExtra("rebase:\n  strategy: merge\n"), "restore valid pushed config")
+	submitted := h.CommitChange(branch, "feature.txt", "feature work\n", "add feature work")
+
+	advanceMain(t, h, "main-advance.txt", "main advanced\n", "advance main under branch")
+	h.Checkout(branch)
+	h.PushToGate(branch)
+
+	run := h.WaitForRun(branch, 90*time.Second)
+	if run.Status == types.RunCompleted {
+		t.Fatalf("run completed under an unparseable trusted rebase.signoff (head %s)", run.HeadSHA)
+	}
+	if run.Error == nil || !strings.Contains(*run.Error, "unparseable") {
+		t.Fatalf("run error = %v, want it to name the unparseable trusted config", deref(run.Error))
+	}
+	if _, err := h.runGit(context.Background(), h.UpstreamDir, "rev-parse", "--verify", "refs/heads/"+branch); err == nil {
+		t.Fatalf("a run that failed closed still published %s", branch)
+	}
+	if got := h.WorktreeRefSHA(branch); got != submitted {
+		t.Fatalf("local branch moved after a fail-closed run: %s, want %s", got, submitted)
+	}
+}

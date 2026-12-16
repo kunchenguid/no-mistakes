@@ -25,6 +25,83 @@ func resolveRebaseStrategy(t *testing.T, globalYAML, trustedRepoYAML, pushedRepo
 	return Merge(global, EffectiveRepoConfig(pushed, trusted, false)).Rebase.Strategy
 }
 
+// resolveRebaseSignoff runs the same global + trusted/pushed repository
+// resolution path as the daemon and returns the effective sign-off setting.
+func resolveRebaseSignoff(t *testing.T, globalYAML, trustedRepoYAML, pushedRepoYAML string, allowRepoCommands bool) bool {
+	t.Helper()
+	global, err := LoadGlobalFromBytes([]byte(globalYAML))
+	if err != nil {
+		t.Fatalf("load global config: %v", err)
+	}
+	trusted, err := LoadRepoFromBytes([]byte(trustedRepoYAML))
+	if err != nil {
+		t.Fatalf("load trusted repo config: %v", err)
+	}
+	pushed, err := LoadRepoFromBytes([]byte(pushedRepoYAML))
+	if err != nil {
+		t.Fatalf("load pushed repo config: %v", err)
+	}
+	return Merge(global, EffectiveRepoConfig(pushed, trusted, allowRepoCommands)).Rebase.Signoff
+}
+
+func TestRebaseSignoff_DefaultsOff(t *testing.T) {
+	t.Parallel()
+	if got := resolveRebaseSignoff(t, unsetRebaseYAML, unsetRebaseYAML, unsetRebaseYAML, false); got {
+		t.Fatal("Rebase.Signoff = true, want false by default")
+	}
+}
+
+func TestRebaseSignoff_GlobalAndTrustedRepoPrecedence(t *testing.T) {
+	t.Parallel()
+	const unset = unsetRebaseYAML
+	const enabled = "rebase:\n  signoff: true\n"
+	const disabled = "rebase:\n  signoff: false\n"
+
+	for _, tc := range []struct {
+		name            string
+		global, trusted string
+		want            bool
+	}{
+		{"global enables", enabled, unset, true},
+		{"trusted repo enables", unset, enabled, true},
+		{"trusted repo disables global setting", enabled, disabled, false},
+		{"trusted repo enables over global false", disabled, enabled, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := resolveRebaseSignoff(t, tc.global, tc.trusted, unset, false); got != tc.want {
+				t.Fatalf("Rebase.Signoff = %t, want %t", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestRebaseSignoff_TrustedOnly(t *testing.T) {
+	t.Parallel()
+	const unset = unsetRebaseYAML
+	const enabled = "rebase:\n  signoff: true\n"
+	const disabled = "rebase:\n  signoff: false\n"
+
+	if got := resolveRebaseSignoff(t, unset, disabled, enabled, false); got {
+		t.Fatal("pushed branch enabled sign-off despite trusted false")
+	}
+	if got := resolveRebaseSignoff(t, unset, unset, enabled, false); got {
+		t.Fatal("pushed branch enabled sign-off without trusted setting")
+	}
+	if got := resolveRebaseSignoff(t, unset, disabled, enabled, true); got {
+		t.Fatal("allow_repo_commands let pushed branch enable sign-off")
+	}
+	if got := resolveRebaseSignoff(t, enabled, disabled, enabled, true); got {
+		t.Fatal("pushed branch overrode trusted false and global true")
+	}
+}
+
+func TestRebaseSignoff_RejectsNonBooleanValue(t *testing.T) {
+	t.Parallel()
+	if _, err := LoadRepoFromBytes([]byte("rebase:\n  signoff: yes-please\n")); err == nil {
+		t.Fatal("expected a non-boolean rebase.signoff value to fail config loading")
+	}
+}
+
 // unset is an empty YAML document: the loaders reject a zero-byte one.
 const unsetRebaseYAML = "{}\n"
 

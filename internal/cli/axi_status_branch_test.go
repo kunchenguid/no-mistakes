@@ -558,3 +558,61 @@ func TestAxiDetachedHEADHelpOffersOnlyValidActions(t *testing.T) {
 		}
 	})
 }
+
+// TestAxiLogsRunScopedFullCommandWorksFromARunWorktree pins the command the
+// Test truncation marker and repair prompt hand a fix agent. The agent runs in
+// the run's own worktree, checked out from the bare gate: neither path is a
+// registered repository, so the implicit current-branch form fails there and
+// only the run-scoped form reads the complete log.
+func TestAxiLogsRunScopedFullCommandWorksFromARunWorktree(t *testing.T) {
+	repoDir, p, database, repo := setupAxiQueryRepo(t)
+	gate := filepath.Join(t.TempDir(), "gate.git")
+	run(t, "", "git", "clone", "--quiet", "--bare", repoDir, gate)
+	worktree := filepath.Join(t.TempDir(), "run-worktree")
+	run(t, gate, "git", "worktree", "add", "--quiet", "--detach", worktree)
+	chdir(t, worktree)
+
+	seeded, err := database.InsertRun(repo.ID, "feature/mine", "head-mine", "base")
+	if err != nil {
+		t.Fatalf("insert run: %v", err)
+	}
+	if err := database.UpdateRunStatus(seeded.ID, types.RunRunning); err != nil {
+		t.Fatalf("start run: %v", err)
+	}
+	logDir := p.RunLogDir(seeded.ID)
+	if err := os.MkdirAll(logDir, 0o755); err != nil {
+		t.Fatalf("mkdir log dir: %v", err)
+	}
+	const omittedMiddle = "FAIL TestOnlyInTheOmittedMiddle"
+	logText := strings.Repeat("ok line\n", logTailLines) + omittedMiddle + "\n" + strings.Repeat("ok line\n", logTailLines)
+	if err := os.WriteFile(filepath.Join(logDir, "test.log"), []byte(logText), 0o644); err != nil {
+		t.Fatalf("write test log: %v", err)
+	}
+
+	execute := func(command string) (string, error) {
+		t.Helper()
+		argv := strings.Fields(command)
+		if len(argv) == 0 || argv[0] != "no-mistakes" {
+			t.Fatalf("command %q does not invoke no-mistakes", command)
+		}
+		root := newRootCmd()
+		var out bytes.Buffer
+		root.SetOut(&out)
+		root.SetErr(&out)
+		root.SetContext(context.Background())
+		root.SetArgs(argv[1:])
+		err := root.Execute()
+		return out.String(), err
+	}
+
+	if out, err := execute("no-mistakes axi logs --step test --full"); err == nil || !strings.Contains(out, "repo not initialized") {
+		t.Fatalf("implicit form unexpectedly resolved from the run worktree (err=%v):\n%s", err, out)
+	}
+	out, err := execute("no-mistakes axi logs --run " + seeded.ID + " --step test --full")
+	if err != nil {
+		t.Fatalf("run-scoped form failed from the run worktree: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, omittedMiddle) {
+		t.Fatalf("run-scoped full log lacks the omitted middle %q:\n%s", omittedMiddle, out)
+	}
+}

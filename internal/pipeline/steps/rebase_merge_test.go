@@ -81,6 +81,11 @@ func writeFixtureFile(t *testing.T, dir, name, content string) {
 func (f mergeFixture) context(t *testing.T, ag agent.Agent, strategy string) *pipeline.StepContext {
 	t.Helper()
 	sctx := newTestContextWithDBRecords(t, ag, f.dir, f.baseSHA, f.headSHA, config.Commands{})
+	identity := git.CommitIdentity{
+		AuthorName: "test", AuthorEmail: "test@test.com",
+		CommitterName: "test", CommitterEmail: "test@test.com",
+	}
+	sctx.Ctx = git.WithCommitIdentity(sctx.Ctx, identity)
 	sctx.Run.Branch = "refs/heads/feature"
 	sctx.Repo.UpstreamURL = f.upstream
 	if strategy != "" {
@@ -120,6 +125,12 @@ func TestRebaseStep_MergeStrategyIntegratesMovedBaseAsAMergeCommit(t *testing.T)
 	t.Parallel()
 	f := newMergeFixture(t, false)
 	sctx := f.context(t, &mockAgent{name: "test"}, config.RebaseStrategyMerge)
+	sctx.Config.Rebase.Signoff = true
+	identity := git.CommitIdentity{
+		AuthorName: "Submitting Author", AuthorEmail: "author@example.test",
+		CommitterName: "Submitting Committer", CommitterEmail: "committer@example.test",
+	}
+	sctx.Ctx = git.WithCommitIdentity(sctx.Ctx, identity)
 
 	outcome, err := (&RebaseStep{}).Execute(sctx)
 	if err != nil {
@@ -140,6 +151,15 @@ func TestRebaseStep_MergeStrategyIntegratesMovedBaseAsAMergeCommit(t *testing.T)
 	if got[1] != f.mainSHA {
 		t.Fatalf("second parent = %s, want origin/main %s", got[1], f.mainSHA)
 	}
+	if got, want := gitTrailers(t, f.dir), "Signed-off-by: Submitting Committer <committer@example.test>"; got != want {
+		t.Fatalf("merge commit trailers = %q, want %q", got, want)
+	}
+	if got, want := gitCmd(t, f.dir, "show", "-s", "--format=%an <%ae>", "HEAD"), "Submitting Author <author@example.test>"; got != want {
+		t.Fatalf("merge author = %q, want %q", got, want)
+	}
+	if got, want := gitCmd(t, f.dir, "show", "-s", "--format=%cn <%ce>", "HEAD"), "Submitting Committer <committer@example.test>"; got != want {
+		t.Fatalf("merge committer = %q, want %q", got, want)
+	}
 	// Both sides' work is present in the tree.
 	for _, name := range []string{"feature.txt", "main.txt"} {
 		if _, err := os.Stat(filepath.Join(f.dir, name)); err != nil {
@@ -151,6 +171,22 @@ func TestRebaseStep_MergeStrategyIntegratesMovedBaseAsAMergeCommit(t *testing.T)
 	}
 	if sctx.Run.HeadSHA != head {
 		t.Fatalf("run head = %s, want the merge commit %s", sctx.Run.HeadSHA, head)
+	}
+}
+
+func TestRebaseStep_MergeStrategyDoesNotSignoffByDefault(t *testing.T) {
+	t.Parallel()
+	f := newMergeFixture(t, false)
+	sctx := f.context(t, &mockAgent{name: "test"}, config.RebaseStrategyMerge)
+
+	if sctx.Config.Rebase.Signoff {
+		t.Fatal("fixture unexpectedly enables rebase.signoff")
+	}
+	if _, err := (&RebaseStep{}).Execute(sctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := gitTrailers(t, f.dir); got != "" {
+		t.Fatalf("default merge commit trailers = %q, want none", got)
 	}
 }
 
@@ -172,6 +208,11 @@ func TestRebaseStep_MergeStrategyResolvesConflictAdditively(t *testing.T) {
 	}
 
 	sctx := f.context(t, ag, config.RebaseStrategyMerge)
+	sctx.Config.Rebase.Signoff = true
+	sctx.Ctx = git.WithCommitIdentity(sctx.Ctx, git.CommitIdentity{
+		AuthorName: "Submitting Author", AuthorEmail: "author@example.test",
+		CommitterName: "Submitting Committer", CommitterEmail: "committer@example.test",
+	})
 	sctx.Fixing = true
 
 	if _, err := (&RebaseStep{}).Execute(sctx); err != nil {
@@ -195,6 +236,9 @@ func TestRebaseStep_MergeStrategyResolvesConflictAdditively(t *testing.T) {
 	got := parents(t, f.dir, head)
 	if len(got) != 2 || got[0] != f.headSHA || got[1] != f.mainSHA {
 		t.Fatalf("resolved head %s parents = %v, want [%s %s]", head, got, f.headSHA, f.mainSHA)
+	}
+	if got := gitTrailers(t, f.dir); got != "Signed-off-by: Submitting Committer <committer@example.test>" {
+		t.Fatalf("resolved merge commit trailers = %q, want submitting committer's sign-off", got)
 	}
 	resolved := gitCmd(t, f.dir, "show", "HEAD:shared.txt")
 	if !strings.Contains(resolved, "feature line") || !strings.Contains(resolved, "main line") {
@@ -604,4 +648,241 @@ func TestRebaseStep_MergeStrategyConflictedRebaseLeftInProgressIsAbortedAndFails
 		t.Fatalf("branch ref after the rejection = %s, want the reviewed head %s", ref, f.headSHA)
 	}
 	assertRestoredToReviewedHead(t, f.dir, f.headSHA)
+}
+
+func TestAddMergeSignoffRequiresValidIdentity(t *testing.T) {
+	t.Parallel()
+
+	f := newMergeFixture(t, false)
+	sctx := f.context(t, &mockAgent{name: "test"}, config.RebaseStrategyMerge)
+
+	invalid := git.CommitIdentity{
+		AuthorName:     "Submitting Author",
+		AuthorEmail:    "author@example.test",
+		CommitterName:  "Submitting Committer",
+		CommitterEmail: "",
+	}
+
+	tests := []struct {
+		name string
+		ctx  context.Context
+		want string
+	}{
+		{
+			name: "missing identity",
+			ctx:  context.Background(),
+			want: "submitting commit identity is missing",
+		},
+		{
+			name: "invalid identity",
+			ctx:  git.WithCommitIdentity(context.Background(), invalid),
+			want: "invalid submitting commit identity",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := addMergeSignoff(tt.ctx, sctx, f.headSHA, f.mainSHA)
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("addMergeSignoff() error = %v, want containing %q", err, tt.want)
+			}
+		})
+	}
+}
+
+func TestAddMergeSignoffDoesNotDuplicateTrailer(t *testing.T) {
+	t.Parallel()
+
+	f := newMergeFixture(t, false)
+	sctx := f.context(t, &mockAgent{name: "test"}, config.RebaseStrategyMerge)
+
+	identity := git.CommitIdentity{
+		AuthorName:     "Submitting Author",
+		AuthorEmail:    "author@example.test",
+		CommitterName:  "Submitting Committer",
+		CommitterEmail: "committer@example.test",
+	}
+	sctx.Ctx = git.WithCommitIdentity(sctx.Ctx, identity)
+	trailer := "Signed-off-by: Submitting Committer <committer@example.test>"
+	gitCmd(t, f.dir, "merge", "--no-ff", "--no-edit", f.mainSHA)
+	gitCmd(t, f.dir, "commit", "--amend", "--no-edit", "--trailer", trailer)
+
+	before := gitCmd(t, f.dir, "rev-parse", "HEAD")
+	if err := addMergeSignoff(sctx.Ctx, sctx, f.headSHA, f.mainSHA); err != nil {
+		t.Fatal(err)
+	}
+	after := gitCmd(t, f.dir, "rev-parse", "HEAD")
+
+	if after != before {
+		t.Fatalf("existing sign-off changed merge commit: before %s, after %s", before, after)
+	}
+	if got := gitTrailers(t, f.dir); got != trailer {
+		t.Fatalf("merge commit trailers = %q, want exactly %q", got, trailer)
+	}
+}
+
+func TestRebaseStep_MergeStrategySignoffSignsMergeCommitWithFollowUpCommits(t *testing.T) {
+	t.Parallel()
+
+	const wantTrailer = "Signed-off-by: Submitting Committer <committer@example.test>"
+	identity := git.CommitIdentity{
+		AuthorName:     "Submitting Author",
+		AuthorEmail:    "author@example.test",
+		CommitterName:  "Submitting Committer",
+		CommitterEmail: "committer@example.test",
+	}
+
+	tests := []struct {
+		name              string
+		followUpTrailer   string
+		detachHead        bool
+		wantFollowUpTrail string
+	}{
+		{
+			name:              "unsigned follow-up commit",
+			followUpTrailer:   "",
+			wantFollowUpTrail: "",
+		},
+		{
+			name:              "follow-up commit already signed off",
+			followUpTrailer:   wantTrailer,
+			wantFollowUpTrail: wantTrailer,
+		},
+		{
+			name:              "detached head with follow-up commit",
+			followUpTrailer:   "",
+			detachHead:        true,
+			wantFollowUpTrail: "",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			f := newMergeFixture(t, true)
+			if tt.detachHead {
+				fixtureGit(t, f.dir, "checkout", "--detach", f.headSHA)
+			}
+
+			ag := &mockAgent{
+				name: "test",
+				runFn: func(ctx context.Context, opts agent.RunOpts) (*agent.Result, error) {
+					writeFixtureFile(t, f.dir, "shared.txt", "main line\nfeature line\n")
+					fixtureGit(t, f.dir, "add", "shared.txt")
+					fixtureGit(t, f.dir, "commit", "--no-edit")
+					writeFixtureFile(t, f.dir, "shared.txt", "main line\nfeature line\nreconciled\n")
+					fixtureGit(t, f.dir, "add", "shared.txt")
+					commitArgs := []string{"commit", "-m", "fix up the merged tree"}
+					if tt.followUpTrailer != "" {
+						commitArgs = append(commitArgs, "--trailer", tt.followUpTrailer)
+					}
+					fixtureGit(t, f.dir, commitArgs...)
+					return &agent.Result{Output: json.RawMessage(`{"summary":"resolved"}`)}, nil
+				},
+			}
+
+			sctx := f.context(t, ag, config.RebaseStrategyMerge)
+			sctx.Config.Rebase.Signoff = true
+			sctx.Ctx = git.WithCommitIdentity(sctx.Ctx, identity)
+			sctx.Fixing = true
+
+			if _, err := (&RebaseStep{}).Execute(sctx); err != nil {
+				t.Fatalf("Execute() error = %v", err)
+			}
+
+			head := gitCmd(t, f.dir, "rev-parse", "HEAD")
+			mergeCommit := gitCmd(t, f.dir, "rev-parse", "HEAD~1")
+			if got := parents(t, f.dir, mergeCommit); len(got) != 2 || got[0] != f.headSHA || got[1] != f.mainSHA {
+				t.Fatalf("merge commit %s parents = %v, want [%s %s]", mergeCommit, got, f.headSHA, f.mainSHA)
+			}
+			if got := gitCmd(t, f.dir, "log", "-1", "--format=%(trailers:only,unfold)", mergeCommit); got != wantTrailer {
+				t.Fatalf("merge commit trailers = %q, want %q", got, wantTrailer)
+			}
+			if got := gitCmd(t, f.dir, "show", "-s", "--format=%cn <%ce>", mergeCommit); got != "Submitting Committer <committer@example.test>" {
+				t.Fatalf("merge committer = %q, want Submitting Committer <committer@example.test>", got)
+			}
+			if got := gitTrailers(t, f.dir); got != tt.wantFollowUpTrail {
+				t.Fatalf("follow-up commit trailers = %q, want %q", got, tt.wantFollowUpTrail)
+			}
+			if got := gitCmd(t, f.dir, "show", "HEAD:shared.txt"); got != "main line\nfeature line\nreconciled" {
+				t.Fatalf("follow-up tree = %q, want reconciled content", got)
+			}
+			if !tt.detachHead {
+				if ref := gitCmd(t, f.dir, "rev-parse", "refs/heads/feature"); ref != head {
+					t.Fatalf("refs/heads/feature = %s, want HEAD %s", ref, head)
+				}
+			}
+		})
+	}
+}
+
+func TestRebaseStep_MergeStrategySignoffIgnoresGitTrailerPolicies(t *testing.T) {
+	t.Parallel()
+
+	const wantTrailer = "Signed-off-by: Submitting Committer <committer@example.test>"
+	const otherTrailer = "Signed-off-by: Other Person <other@example.test>"
+	identity := git.CommitIdentity{
+		AuthorName:     "Submitting Author",
+		AuthorEmail:    "author@example.test",
+		CommitterName:  "Submitting Committer",
+		CommitterEmail: "committer@example.test",
+	}
+
+	t.Run("ifMissing doNothing still adds required signoff", func(t *testing.T) {
+		t.Parallel()
+		f := newMergeFixture(t, false)
+		gitCmd(t, f.dir, "config", "trailer.signoff.key", "Signed-off-by")
+		gitCmd(t, f.dir, "config", "trailer.signoff.ifMissing", "doNothing")
+
+		sctx := f.context(t, &mockAgent{name: "test"}, config.RebaseStrategyMerge)
+		sctx.Config.Rebase.Signoff = true
+		sctx.Ctx = git.WithCommitIdentity(sctx.Ctx, identity)
+
+		if _, err := (&RebaseStep{}).Execute(sctx); err != nil {
+			t.Fatalf("Execute() error = %v", err)
+		}
+		if got := gitTrailers(t, f.dir); got != wantTrailer {
+			t.Fatalf("merge commit trailers = %q, want %q", got, wantTrailer)
+		}
+	})
+
+	t.Run("ifExists doNothing still adds committer signoff alongside existing signoff", func(t *testing.T) {
+		t.Parallel()
+		f := newMergeFixture(t, false)
+		gitCmd(t, f.dir, "config", "trailer.signoff.key", "Signed-off-by")
+		gitCmd(t, f.dir, "config", "trailer.signoff.ifExists", "doNothing")
+
+		gitCmd(t, f.dir, "merge", "--no-ff", "--no-edit", f.mainSHA)
+		gitCmd(t, f.dir, "commit", "--amend", "--no-edit", "--trailer", otherTrailer)
+
+		sctx := f.context(t, &mockAgent{name: "test"}, config.RebaseStrategyMerge)
+		sctx.Ctx = git.WithCommitIdentity(sctx.Ctx, identity)
+		if err := addMergeSignoff(sctx.Ctx, sctx, f.headSHA, f.mainSHA); err != nil {
+			t.Fatalf("addMergeSignoff() error = %v", err)
+		}
+		want := otherTrailer + "\n" + wantTrailer
+		if got := gitTrailers(t, f.dir); got != want {
+			t.Fatalf("merge commit trailers = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("ifExists replace preserves other signoff and adds committer signoff", func(t *testing.T) {
+		t.Parallel()
+		f := newMergeFixture(t, false)
+		gitCmd(t, f.dir, "config", "trailer.signoff.key", "Signed-off-by")
+		gitCmd(t, f.dir, "config", "trailer.signoff.ifExists", "replace")
+
+		gitCmd(t, f.dir, "merge", "--no-ff", "--no-edit", f.mainSHA)
+		gitCmd(t, f.dir, "commit", "--amend", "--no-edit", "--trailer", otherTrailer)
+
+		sctx := f.context(t, &mockAgent{name: "test"}, config.RebaseStrategyMerge)
+		sctx.Ctx = git.WithCommitIdentity(sctx.Ctx, identity)
+		if err := addMergeSignoff(sctx.Ctx, sctx, f.headSHA, f.mainSHA); err != nil {
+			t.Fatalf("addMergeSignoff() error = %v", err)
+		}
+		want := otherTrailer + "\n" + wantTrailer
+		if got := gitTrailers(t, f.dir); got != want {
+			t.Fatalf("merge commit trailers = %q, want %q", got, want)
+		}
+	})
 }
