@@ -322,6 +322,7 @@ func runWithOptionsLocked(p *paths.Paths, d *db.DB, globalCfg *config.GlobalConf
 	logStartupPhase("ipc_health", healthStarted)
 	slog.Info("daemon ready", "socket", socketPath, "pid", os.Getpid(), "startup_ms", time.Since(startupStarted).Milliseconds())
 	go mgr.replayHeldPushes(ctx)
+	go mgr.expireAwaitingAgentRuns(ctx)
 
 	if err := <-serveErrCh; err != nil {
 		return fmt.Errorf("serve: %w", err)
@@ -544,6 +545,21 @@ func preserveRunHead(d *db.DB, workDir string, run *db.Run) (string, bool) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+	head, ok := anchorRunHead(ctx, workDir, run)
+	if !ok {
+		return "", false
+	}
+	if err := d.RecordRunTerminalHeadEvidence(run.ID, head); err != nil {
+		slog.Warn("failed to record managed worktree head before terminalization", "run", run.ID, "head", head, "error", err)
+		return "", false
+	}
+	return head, true
+}
+
+// anchorRunHead verifies that the worktree's HEAD is the run's recorded head
+// or a descendant of it, and keeps an unpublished one reachable at the run's
+// recovery ref, so removing the worktree afterwards loses no commit.
+func anchorRunHead(ctx context.Context, workDir string, run *db.Run) (string, bool) {
 	head, err := git.HeadSHA(ctx, workDir)
 	if err != nil {
 		slog.Warn("failed to read managed worktree head before terminalization", "run", run.ID, "error", err)
@@ -565,10 +581,6 @@ func preserveRunHead(d *db.DB, workDir string, run *db.Run) (string, bool) {
 			slog.Warn("failed to anchor managed worktree head before terminalization", "run", run.ID, "head", head, "error", err)
 			return "", false
 		}
-	}
-	if err := d.RecordRunTerminalHeadEvidence(run.ID, head); err != nil {
-		slog.Warn("failed to record managed worktree head before terminalization", "run", run.ID, "head", head, "error", err)
-		return "", false
 	}
 	return head, true
 }

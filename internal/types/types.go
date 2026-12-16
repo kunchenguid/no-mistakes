@@ -41,6 +41,10 @@ const (
 	RunCancelReasonAbortedByUser  = "cancelled: aborted by user"
 	RunCancelReasonSuperseded     = "cancelled: superseded by new push"
 	RunCIMonitorInterruptedReason = "ci monitor interrupted by daemon restart; PR remains open"
+
+	// RunCancelReasonAwaitingAgentTimeout is recorded when a run parked at a
+	// gate outlived the opt-in worktree.awaiting_agent_ttl with no response.
+	RunCancelReasonAwaitingAgentTimeout = "cancelled: awaiting_agent_timeout"
 )
 
 // UserAbortStepError returns the error recorded on a step an operator aborted
