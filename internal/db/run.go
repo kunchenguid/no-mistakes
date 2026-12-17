@@ -1203,6 +1203,20 @@ func (d *DB) VerifyTerminalRunRecordedHead(id string, status types.RunStatus, re
 	return updated == 1, err
 }
 
+// VerifyTerminalRunUnmovedSubmittedHead stamps a terminal run's recorded head
+// as its verified head when the run never moved off the submitted head and never
+// recorded review authority, so it holds no pipeline commit. It is a
+// compare-and-swap on everything the caller's proof read.
+func (d *DB) VerifyTerminalRunUnmovedSubmittedHead(id string, status types.RunStatus, recordedHead string) (bool, error) {
+	ts := now()
+	result, err := d.sql.Exec(`UPDATE runs SET push_active = 0, terminal_head_verified_at = ?, updated_at = ? WHERE id = ? AND status = ? AND head_sha = ? AND submitted_head_sha = ? AND review_approved_head_sha IS NULL AND terminal_head_verified_at IS NULL AND custody_returned_at IS NULL`, ts, ts, id, status, recordedHead, recordedHead)
+	if err != nil {
+		return false, fmt.Errorf("verify terminal run unmoved submitted head: %w", err)
+	}
+	updated, err := result.RowsAffected()
+	return updated == 1, err
+}
+
 // RecordRunTerminalHeadEvidence records a managed worktree head that was
 // verified immediately before crash recovery makes the run terminal. The
 // subsequent stale-run status transition deliberately preserves this stamp.

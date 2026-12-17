@@ -231,6 +231,11 @@ type GlobalConfig struct {
 	StepQuietWarning  time.Duration `yaml:"-"`
 	AgentTimeout      time.Duration `yaml:"-"`
 	AgentCrashRetries int           `yaml:"-"`
+	// RerunResume lets a rerun continue the branch's failed or superseded
+	// run from its failed step when the same-SHA fence holds. Global-only
+	// like AgentCrashRetries: it decides how much validation a run may
+	// reuse, so no pushed branch may enable it.
+	RerunResume bool `yaml:"-"`
 	// MaxConcurrentRuns caps how many pipeline runs may execute at once on
 	// this machine. A newly submitted run past the cap waits in the pending
 	// queue in submission order until a running run finishes, fails, or is
@@ -320,6 +325,7 @@ type globalConfigRaw struct {
 	StepQuietWarning          string                     `yaml:"step_quiet_warning"`
 	AgentTimeout              string                     `yaml:"agent_timeout"`
 	AgentCrashRetries         int                        `yaml:"agent_crash_retries"`
+	RerunResume               bool                       `yaml:"rerun_resume"`
 	MaxConcurrentRuns         int                        `yaml:"max_concurrent_runs"`
 	ReviewAgentTimeout        string                     `yaml:"review_agent_timeout"`
 	TestAgentTimeout          string                     `yaml:"test_agent_timeout"`
@@ -620,6 +626,13 @@ type PRRaw struct {
 	// TitleFormat controls PR title rendering when set. It is a non-executing
 	// repository convention and is therefore read from the pushed branch.
 	TitleFormat *string `yaml:"title_format"`
+	// TitleCheck is a shell command the PR step runs with the final title on
+	// stdin before publishing it, and TitleCheckAttempts bounds the redrafts a
+	// failing drafted title gets. Both are trusted-only even when
+	// allow_repo_commands is enabled: the command executes, and the branch it
+	// checks must not be able to change or disable it.
+	TitleCheck         string `yaml:"title_check"`
+	TitleCheckAttempts *int   `yaml:"title_check_attempts"`
 }
 
 // PathInstruction is one glob-scoped block of review guidance. Path follows the
@@ -948,6 +961,7 @@ type CI struct {
 // RebaseRaw is the YAML representation of rebase-step settings.
 type RebaseRaw struct {
 	Strategy string `yaml:"strategy"`
+	Signoff  *bool  `yaml:"signoff"`
 }
 
 // Rebase holds the resolved rebase-step settings.
@@ -975,6 +989,9 @@ type Rebase struct {
 	// The cost is a merge commit per integration. On a squash-merged default
 	// branch they never reach it; on a merge-committed one they do.
 	Strategy string
+	// Signoff adds the submitting committer's DCO trailer to integration merge
+	// commits. It is opt-in because it certifies the operator's sign-off.
+	Signoff bool
 }
 
 // AutoFix holds resolved per-step auto-fix attempt limits.
@@ -1012,6 +1029,7 @@ type Config struct {
 	StepQuietWarning          time.Duration
 	AgentTimeout              time.Duration
 	AgentCrashRetries         int
+	RerunResume               bool
 	AgentTimeoutsConfigured   bool
 	ReviewAgentTimeout        time.Duration
 	TestAgentTimeout          time.Duration
@@ -1167,6 +1185,12 @@ type PR struct {
 	// from a matching repository_overrides entry.
 	UpdateText  string
 	TitleFormat string
+	// TitleCheck is the trusted command that must accept the final PR title
+	// before publication. Empty leaves the check off.
+	TitleCheck string
+	// TitleCheckAttempts is how many times a drafted title that fails
+	// TitleCheck is redrafted before the PR step fails.
+	TitleCheckAttempts int
 }
 
 // Document is the resolved document-step config. Instructions come from the
@@ -1473,8 +1497,9 @@ type Eval struct {
 // settings (worktree.retention, worktree.max_runs). Pointer fields distinguish
 // "not set" (nil) from explicit zero values, matching EvidenceRaw.
 type WorktreeRaw struct {
-	Retention *string `yaml:"retention"`
-	MaxRuns   *int    `yaml:"max_runs"`
+	Retention        *string `yaml:"retention"`
+	MaxRuns          *int    `yaml:"max_runs"`
+	AwaitingAgentTTL *string `yaml:"awaiting_agent_ttl"`
 }
 
 // Worktree is the resolved local run-worktree retention config. A run's own
@@ -1488,6 +1513,10 @@ type WorktreeRaw struct {
 type Worktree struct {
 	Retention time.Duration
 	MaxRuns   int
+	// AwaitingAgentTTL is the opt-in idle limit for a run parked at a gate
+	// awaiting the driving agent (issue #1867): past it, the daemon cancels the
+	// run so its worktree is released. Zero, the default, never cancels.
+	AwaitingAgentTTL time.Duration
 }
 
 // QuotaRoutingRaw is the on-disk YAML shape of the quota_routing block.
@@ -1719,6 +1748,10 @@ agent_timeout: "30m"
 # Requires unchanged head, base, config, clean worktree and evidence.
 agent_crash_retries: 0
 
+# Let rerun continue a failed or superseded run from its failed step (opt-in).
+# Requires unchanged head, base, config and evidence; else full validation.
+rerun_resume: false
+
 # Optional cap on how many pipeline runs execute at once on this machine.
 # Past the cap, newly submitted runs wait in submission order (pending)
 # until a running run finishes, fails, or is cancelled. 0 means unlimited.
@@ -1864,10 +1897,13 @@ log_level: info
 # bounds evidence: retention ages leftover directories out (default 24 hours)
 # and max_runs caps how many survive regardless of age (default 20). Set
 # retention to "unlimited", or either to 0, to disable that bound. Global-only,
-# like test.evidence's retention settings.
+# like test.evidence's retention settings. awaiting_agent_ttl (off unless set)
+# cancels a run parked at a gate with no response for longer than the limit,
+# so its worktree is released; a worktree with uncommitted changes is kept.
 # worktree:
 #   retention: 24h
 #   max_runs: 20
+#   awaiting_agent_ttl: 168h
 
 # Maximum follow-up auto-fix attempts per step (0 = disabled after the initial pass)
 # Document fixes are attempted during the initial document pass.
@@ -3005,6 +3041,7 @@ func LoadGlobalFromBytes(data []byte) (*GlobalConfig, error) {
 		return nil, fmt.Errorf("agent_crash_retries must be between 0 and 3")
 	}
 	cfg.AgentCrashRetries = raw.AgentCrashRetries
+	cfg.RerunResume = raw.RerunResume
 	if raw.MaxConcurrentRuns < 0 {
 		return nil, fmt.Errorf("max_concurrent_runs must be 0 or greater (0 means unlimited)")
 	}
@@ -3415,6 +3452,9 @@ func validatePRRaw(pr PRRaw) error {
 	if err := validatePRIntent(pr.Intent); err != nil {
 		return err
 	}
+	if err := validatePRTitleCheck(pr.TitleCheck, pr.TitleCheckAttempts); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -3655,13 +3695,10 @@ func EffectiveRepoConfig(pushed, trusted *RepoConfig, allowRepoCommands bool) *R
 		// Review, so a pushed branch must not be able to opt its own rebases
 		// out of the maintainer's review.
 		effective.CI = trusted.CI
-		// rebase.strategy is gate-control in the same sense no_ci is. It decides
-		// whether integrating a moved base leaves an auditable merge commit
-		// behind - two parents a resolution can be checked against afterwards -
-		// or rewrites the branch and leaves nothing. A pushed branch must not be
-		// able to opt its own integration out of the shape the maintainer chose,
-		// in either direction, so it is trusted-only regardless of
-		// allow_repo_commands.
+		// rebase.strategy and rebase.signoff are gate-control settings. They
+		// decide the integration shape and whether the operator signs the
+		// resulting merge commit. A pushed branch must not control either
+		// setting, in either direction, regardless of allow_repo_commands.
 		effective.Rebase = trusted.Rebase
 		effective.Push = copyPush(trusted.Push)
 		// test.evidence.branch names the git ref evidence commits are pushed
@@ -3709,6 +3746,12 @@ func EffectiveRepoConfig(pushed, trusted *RepoConfig, allowRepoCommands bool) *R
 		effective.PR.PublishIntent = trusted.PR.PublishIntent
 		effective.PR.Appendix = trusted.PR.Appendix
 		effective.PR.Intent = trusted.PR.Intent
+		// pr.title_check executes, and pr.title_check_attempts spends agent
+		// turns on redrafts; the branch whose title is checked must not be
+		// able to change, disable, or widen either, so both stay trusted-only
+		// regardless of the commands opt-in.
+		effective.PR.TitleCheck = trusted.PR.TitleCheck
+		effective.PR.TitleCheckAttempts = trusted.PR.TitleCheckAttempts
 		effective.Intent.Check = trusted.Intent.Check
 	} else {
 		effective.Document = DocumentRaw{}
@@ -3735,6 +3778,8 @@ func EffectiveRepoConfig(pushed, trusted *RepoConfig, allowRepoCommands bool) *R
 		effective.PR.PublishIntent = nil
 		effective.PR.Appendix = ""
 		effective.PR.Intent = PRIntentRaw{}
+		effective.PR.TitleCheck = ""
+		effective.PR.TitleCheckAttempts = nil
 		effective.Intent.Check = IntentCheckRaw{}
 	}
 	if allowRepoCommands {
@@ -3944,6 +3989,28 @@ func applyWorktreeOverrides(dst *Worktree, src *WorktreeRaw) {
 	if src.MaxRuns != nil && *src.MaxRuns >= 0 {
 		dst.MaxRuns = *src.MaxRuns
 	}
+	if src.AwaitingAgentTTL != nil {
+		if d, err := parseAwaitingAgentTTL(*src.AwaitingAgentTTL); err == nil {
+			dst.AwaitingAgentTTL = d
+		}
+	}
+}
+
+// parseAwaitingAgentTTL interprets worktree.awaiting_agent_ttl. Empty, the
+// keywords "off"/"none"/"never"/"unlimited", or a non-positive duration
+// resolve to 0, which leaves parked runs waiting indefinitely (today's
+// behavior).
+func parseAwaitingAgentTTL(value string) (time.Duration, error) {
+	trimmed := strings.ToLower(strings.TrimSpace(value))
+	switch trimmed {
+	case "", "unlimited", "none", "off", "never":
+		return 0, nil
+	}
+	d, err := time.ParseDuration(trimmed)
+	if err != nil {
+		return 0, fmt.Errorf("worktree.awaiting_agent_ttl: parse %q: %w", value, err)
+	}
+	return max(d, 0), nil
 }
 
 // parseWorktreeRetention interprets worktree.retention with the same keyword
@@ -3981,6 +4048,11 @@ func validateWorktreeRaw(raw WorktreeRaw) error {
 	}
 	if raw.MaxRuns != nil && *raw.MaxRuns < 0 {
 		return fmt.Errorf("worktree.max_runs must be 0 (keep every leftover) or greater, got %d", *raw.MaxRuns)
+	}
+	if raw.AwaitingAgentTTL != nil {
+		if _, err := parseAwaitingAgentTTL(*raw.AwaitingAgentTTL); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -4151,19 +4223,20 @@ func rebaseDefaults() Rebase {
 	return Rebase{Strategy: DefaultRebaseStrategy}
 }
 
-// applyRebaseOverrides applies a raw strategy onto resolved defaults.
-// The value was already validated at parse time, so an unrecognized one cannot
-// reach here; an empty string is treated as "not set" so a repository can
-// comment the key out without inventing a third meaning.
+// applyRebaseOverrides applies raw rebase settings onto resolved defaults.
+// Strategy is validated at parse time; a nil Signoff leaves the inherited
+// value unchanged, while an explicit boolean overrides it.
 func applyRebaseOverrides(dst *Rebase, src *RebaseRaw) {
 	if v := strings.TrimSpace(src.Strategy); v != "" {
 		dst.Strategy = v
 	}
+	if src.Signoff != nil {
+		dst.Signoff = *src.Signoff
+	}
 }
 
 // validateRebaseRaw fails the config closed on an unrecognized rebase.strategy.
-// Silently falling back to the default would let a typo ("merges") quietly keep
-// rewriting history a maintainer asked to stop rewriting.
+// The YAML decoder also enforces that rebase.signoff is a boolean when set.
 func validateRebaseRaw(r RebaseRaw) error {
 	switch strings.TrimSpace(r.Strategy) {
 	case "", RebaseStrategyRebase, RebaseStrategyMerge:
@@ -4321,8 +4394,8 @@ func merge(global *GlobalConfig, repo *RepoConfig, override *RepositoryOverride)
 	ci.Instructions = strings.TrimSpace(repo.CI.Instructions)
 
 	// The repo value is trusted-only (EffectiveRepoConfig sourced it from the
-	// default branch), so a maintainer's chosen integration shape survives a
-	// pushed branch and still overrides the operator's machine-wide default.
+	// default branch), so a maintainer's chosen integration shape and sign-off
+	// policy survive a pushed branch and override the operator's defaults.
 	rebase := rebaseDefaults()
 	applyRebaseOverrides(&rebase, &global.Rebase)
 	applyRebaseOverrides(&rebase, &repo.Rebase)
@@ -4422,6 +4495,11 @@ func merge(global *GlobalConfig, repo *RepoConfig, override *RepositoryOverride)
 	if repo.PR.TitleFormat != nil {
 		pr.TitleFormat = *repo.PR.TitleFormat
 	}
+	pr.TitleCheck = strings.TrimSpace(repo.PR.TitleCheck)
+	pr.TitleCheckAttempts = DefaultPRTitleCheckAttempts
+	if repo.PR.TitleCheckAttempts != nil {
+		pr.TitleCheckAttempts = *repo.PR.TitleCheckAttempts
+	}
 
 	cfg := &Config{
 		Agent:                     global.Agent,
@@ -4439,6 +4517,7 @@ func merge(global *GlobalConfig, repo *RepoConfig, override *RepositoryOverride)
 		StepQuietWarning:          global.StepQuietWarning,
 		AgentTimeout:              global.AgentTimeout,
 		AgentCrashRetries:         global.AgentCrashRetries,
+		RerunResume:               global.RerunResume,
 		AgentTimeoutsConfigured:   global.AgentTimeoutsConfigured,
 		ReviewAgentTimeout:        global.ReviewAgentTimeout,
 		TestAgentTimeout:          global.TestAgentTimeout,

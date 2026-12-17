@@ -164,6 +164,7 @@ func annotateRunView(env *axiEnv, rv *runView) {
 			if stats, err := env.d.StepRoundStats(step.ID); err == nil {
 				step.RoundCount = stats.TotalRounds
 				step.FixRoundCount = stats.FixRounds
+				step.AutoFixRoundCount = stats.AutoFixRounds
 				step.PendingFixSource = stats.PendingFixSource
 			}
 		}

@@ -79,6 +79,7 @@ func roundScanTargets(r *StepRound) []any {
 type StepRoundStats struct {
 	TotalRounds        int
 	FixRounds          int
+	AutoFixRounds      int
 	LatestRound        int
 	LatestTrigger      string
 	LatestSelection    string
@@ -132,6 +133,9 @@ func (d *DB) StepRoundStats(stepResultID string) (StepRoundStats, error) {
 		stats.LatestRoundAt = r.CreatedAt
 		if r.SelectionSource != nil {
 			stats.LatestSelection = *r.SelectionSource
+		}
+		if r.SelectionSource != nil && *r.SelectionSource == RoundSelectionSourceAutoFix {
+			stats.AutoFixRounds++
 		}
 		if hasSelectedFinding(r.SelectedFindingIDs) {
 			stats.SelectedForFix = true

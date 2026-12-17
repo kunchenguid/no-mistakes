@@ -63,10 +63,20 @@ type steeredAgent struct {
 	preamble string
 }
 
+type evidenceRootKey struct{}
+
+func WithEvidenceRoot(ctx context.Context, root string) context.Context {
+	return context.WithValue(ctx, evidenceRootKey{}, root)
+}
+
 // Run prepends the worktree steering preamble before delegating to the
 // wrapped agent. All other RunOpts fields pass through unchanged.
 func (s steeredAgent) Run(ctx context.Context, opts RunOpts) (*Result, error) {
-	opts.Prompt = s.preamble + opts.Prompt
+	preamble := s.preamble
+	if root, ok := ctx.Value(evidenceRootKey{}).(string); ok {
+		preamble = WorktreeSteering(root)
+	}
+	opts.Prompt = preamble + opts.Prompt
 	return s.Agent.Run(ctx, opts)
 }
 

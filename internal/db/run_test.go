@@ -2106,3 +2106,33 @@ func TestRecoverStaleRunsCompletedCI(t *testing.T) {
 		})
 	}
 }
+
+func TestVerifyTerminalRunUnmovedSubmittedHeadIsACompareAndSwap(t *testing.T) {
+	t.Parallel()
+	d := openTestDB(t)
+	repo, err := d.InsertRepo("/tmp/unmoved", "https://example.com/r.git", "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := d.InsertRun(repo.ID, "feature/x", "submitted", "base")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.UpdateRunStatus(run.ID, types.RunFailed); err != nil {
+		t.Fatal(err)
+	}
+	for name, args := range map[string][2]any{
+		"status": {types.RunCancelled, "submitted"},
+		"head":   {types.RunFailed, "other"},
+	} {
+		if updated, err := d.VerifyTerminalRunUnmovedSubmittedHead(run.ID, args[0].(types.RunStatus), args[1].(string)); err != nil || updated {
+			t.Fatalf("%s mismatch CAS = %t, %v", name, updated, err)
+		}
+	}
+	if err := d.UpdateRunReviewApprovedHeadSHA(run.ID, "submitted"); err != nil {
+		t.Fatal(err)
+	}
+	if updated, err := d.VerifyTerminalRunUnmovedSubmittedHead(run.ID, types.RunFailed, "submitted"); err != nil || updated {
+		t.Fatalf("run with review authority CAS = %t, %v", updated, err)
+	}
+}
