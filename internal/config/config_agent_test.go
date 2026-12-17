@@ -893,3 +893,30 @@ func TestResolveAgent_AutoPassesContextToRovoDevProbe(t *testing.T) {
 		t.Errorf("agent = %q, want %q", cfg.Agent, types.AgentAuto)
 	}
 }
+
+func TestResolveAgent_RovoCLISkipsRovoDevSubcommandProbe(t *testing.T) {
+	originalProbe := probeRovoDevSupport
+	probeRovoDevSupport = func(_ context.Context, bin string) (bool, error) {
+		t.Fatalf("rovo has no rovodev subcommand to probe, got probe for %q", bin)
+		return false, nil
+	}
+	t.Cleanup(func() {
+		probeRovoDevSupport = originalProbe
+	})
+
+	for _, agent := range []types.AgentName{types.AgentRovoDev, types.AgentAuto} {
+		cfg := &Config{Agent: agent, AgentPathOverride: map[string]string{"rovodev": "rovo"}}
+		err := cfg.ResolveAgent(context.Background(), func(bin string) (string, error) {
+			if bin == "rovo" {
+				return "/Users/me/.local/bin/rovo", nil
+			}
+			return "", &exec.Error{Name: bin, Err: exec.ErrNotFound}
+		})
+		if err != nil {
+			t.Fatalf("ResolveAgent(%s) error = %v", agent, err)
+		}
+		if cfg.Agent != types.AgentRovoDev {
+			t.Errorf("ResolveAgent(%s) agent = %q, want %q", agent, cfg.Agent, types.AgentRovoDev)
+		}
+	}
+}

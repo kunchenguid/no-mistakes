@@ -248,6 +248,8 @@ Default native binary names when no override is set:
 | `copilot`  | `copilot`  |
 | `antigravity` | `agy`      |
 
+For `rovodev`, an override that points to the Rovo CLI (`rovo`, or a path ending in `rovo`) runs `rovo serve` instead of `acli rovodev serve`.
+
 ### agent_config
 
 Model and reasoning effort per agent, in one common spelling. no-mistakes maps each field down to whatever mechanism that harness actually uses, so you no longer have to know each CLI's own flag.
