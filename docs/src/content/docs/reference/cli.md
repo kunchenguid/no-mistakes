@@ -78,7 +78,7 @@ On a fresh init and on a refresh alike, `init` decides from the literal `no-mist
 When the checkout's `.git` is shared with another no-mistakes home (another `NM_HOME`, for example a linked worktree used by another OS account), that remote names the other home's gate, so the refusal names both gates and prints the per-account rewrite `git config --global 'url.<this gate>.insteadOf' '<other gate>'`, with both paths shell-quoted so it can be pasted as is.
 With that rewrite in your own global git config, `init` leaves the shared remote alone and your pushes through it reach your own gate; a rolled-back init or an `eject` from your home leaves it in place too.
 Fresh init rolls back gate setup when a required gate or daemon step fails; refresh does not eject a pre-existing gate if daemon startup fails.
-Skill installation is best-effort: if the skill write fails, init reports it and leaves the working gate in place. Passing `--skip-user-skill` is not a failure: the installer never runs and the gate is set up as usual.
+Skill installation is best-effort. If installation fails, `init` reports the error and keeps the working gate and any skill files already written.
 
 ## no-mistakes skill install
 
@@ -88,7 +88,7 @@ Install or refresh the `/no-mistakes` agent skill independently of repository se
 no-mistakes skill install
 ```
 
-Installs the complete skill set bundled with the current binary using the [installation locations, refresh behavior, and symlink support described for `init`](#no-mistakes-init). Installation errors return a nonzero exit status.
+Installs the complete skill set bundled with the current binary using the [installation locations, refresh behavior, and symlink support described for `init`](#no-mistakes-init). On success, the command prints one `Installed` line per file in each skill location. Installation errors return a nonzero exit status.
 
 This command works outside a Git repository and does not register a gate or start the daemon. To control when the user-level skill is installed, run `init --skip-user-skill` for repository setup and `skill install` separately when wanted.
 
