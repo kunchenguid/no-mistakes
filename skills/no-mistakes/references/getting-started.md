@@ -64,8 +64,9 @@ For a regression, reproduce the reported failure when feasible: the test should
 fail before the fix and pass after it.
 
 
-Everything below - preconditions, intent, the validate-and-decide loop - applies
-the same way once the work is committed on a feature branch.
+Once the work is committed on a feature branch, both modes use the same
+preconditions and intent rules below and the same
+[validate-and-decide loop](gates.md#validate-and-decide).
 
 ## Before you start
 

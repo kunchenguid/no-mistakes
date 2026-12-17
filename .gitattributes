@@ -1,4 +1,4 @@
-skills/no-mistakes/SKILL.md text eol=lf
+skills/no-mistakes/** text eol=lf
 # These acceptance fixtures compare rendered PR sections byte for byte.
 internal/pipeline/steps/testdata/evidence_links/mr1016/* text eol=lf
 # The manifest's bytes are embedded verbatim into the committed resource

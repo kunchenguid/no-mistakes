@@ -74,10 +74,3 @@ monitor, after `checks-passed` it
 reattaches to the running monitor (HEAD unchanged) and returns its output
 without rebasing.
 
-On a successful outcome (`checks-passed`, `passed`, or `handed-off`), close the loop with the
-user: summarize what happened during the pipeline in a concise, easily readable
-format - what was validated and what was found. If the output includes a
-`fixes` table, the pipeline fixed findings your original change missed:
-acknowledge those misses and explicitly list each fix so the user can easily
-review them.
-
