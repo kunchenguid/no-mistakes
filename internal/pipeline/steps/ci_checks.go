@@ -58,8 +58,13 @@ func hasPendingChecks(checks []scm.Check) bool {
 // that person, so it never defers escalation of a failure it is observed
 // alongside. Jobs GitLab left in `created` behind a blocked stage are ordinary
 // pending checks, so a failure there still waits for them, exactly as before.
-func hasExecutingPendingChecks(checks []scm.Check) bool {
+func hasExecutingPendingChecks(checks []scm.Check, canRequestCopilot bool) bool {
 	for _, c := range checks {
+		// A missing Copilot review will not start on its own when CI
+		// is red. Surface that failure first so it can be repaired.
+		if canRequestCopilot && c.ExternalReview == "copilot" && c.State == "MISSING" {
+			continue
+		}
 		if c.Pending() && !c.HeldForHuman() {
 			return true
 		}

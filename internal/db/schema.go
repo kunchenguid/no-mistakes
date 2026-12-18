@@ -1,6 +1,14 @@
 package db
 
 const schemaSQL = `
+CREATE TABLE IF NOT EXISTS copilot_review_requests (
+    pr_id TEXT NOT NULL,
+    head_sha TEXT NOT NULL,
+    status TEXT NOT NULL,
+    detail TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (pr_id, head_sha)
+);
+
 CREATE TABLE IF NOT EXISTS repos (
     id             TEXT PRIMARY KEY,
     working_path   TEXT NOT NULL UNIQUE,

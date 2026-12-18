@@ -169,6 +169,9 @@ const (
 type Check struct {
 	// ExternalReview is set only by the local required-review gate, never forge prose.
 	ExternalReview string
+	// CopilotRequestPRID identifies an open, non-draft GitHub.com PR with
+	// neither a Copilot review of HeadSHA nor an outstanding Copilot request.
+	CopilotRequestPRID string
 
 	Name       string
 	ProviderID string `json:"provider_id,omitempty"`
@@ -401,6 +404,10 @@ var (
 	// monitoring. It prevents a late status or already-merged race from proving
 	// the wrong commit.
 	ErrHeadChanged = errors.New("pull request head changed")
+
+	// ErrReviewAlreadyPending reports that the forge refused a review request
+	// because a review of the pull request is already pending.
+	ErrReviewAlreadyPending = errors.New("review already pending")
 )
 
 // ReviewComment represents a code review comment or bot finding on a pull request.
