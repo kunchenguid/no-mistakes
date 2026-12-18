@@ -124,6 +124,7 @@ func TestLoadGlobal_AgentArgsOverride_ReservedArgsRejected(t *testing.T) {
 		{"opencode", "--print-logs"},
 		{"antigravity", "--dangerously-skip-permissions"},
 		{"antigravity", "--print"},
+		{"antigravity", "--input-format"},
 		{"antigravity", "--json-schema"},
 		{"antigravity", "--output-format"},
 		{"antigravity", "--conversation"},

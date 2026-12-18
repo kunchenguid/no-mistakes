@@ -8,10 +8,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/kunchenguid/no-mistakes/internal/shellenv"
 )
@@ -40,17 +45,143 @@ func (a *antigravityAgent) SupportsSessionProvider(provider string) bool {
 }
 
 func (a *antigravityAgent) Run(ctx context.Context, opts RunOpts) (*Result, error) {
+	useStdin, version := a.supportsStdinPrompt(ctx, opts.CWD)
+	if !useStdin {
+		emitLifecycle(opts, LifecycleEvent{
+			Agent:   "antigravity",
+			Phase:   LifecyclePhaseFallback,
+			Message: agyArgvFallbackMessage(version),
+		})
+	}
 	return runWithRetry(ctx, "antigravity", opts, claudeMaxRetries, classifyTransient, nil, func() (*Result, error) {
-		return a.runOnce(ctx, opts)
+		return a.runOnce(ctx, opts, useStdin)
 	})
 }
 
 func (a *antigravityAgent) Close() error { return nil }
 
-func (a *antigravityAgent) buildArgs(prompt, schemaPath, sessionID string) []string {
-	// Antigravity has strict flag parsing: only --print, --json-schema, --output-format
-	// We append user extraArgs before the strict ones.
-	args := make([]string, 0, len(a.extraArgs)+11)
+var agyVersionCache sync.Map // map[agyVersionKey]agyVersionEntry
+
+type agyVersionKey struct {
+	path    string
+	modTime time.Time
+	size    int64
+}
+
+type agyVersionEntry struct {
+	supportsStdin bool
+	version       string
+}
+
+var agyStdinMinVersion = [3]int{1, 1, 15}
+
+var agySemverPattern = regexp.MustCompile(`\d+\.\d+\.\d+`)
+
+func agyArgvFallbackMessage(version string) string {
+	return fmt.Sprintf(
+		"agy version %s (< 1.1.15 or undeterminable) lacks stdin prompt delivery; falling back to --print argv delivery (large prompts may fail with \"argument list too long\"); upgrade agy to >= 1.1.15 to enable stdin delivery",
+		version,
+	)
+}
+
+// supportsStdinPrompt probes `agy --version` once per binary (resolved path,
+// mtime, and size, so an in-place upgrade is probed again) and reports whether
+// stdin stream-json prompt delivery is supported. Only a parsed version
+// >= 1.1.15 selects stdin; a failed probe or unparseable output selects argv.
+func (a *antigravityAgent) supportsStdinPrompt(ctx context.Context, cwd string) (bool, string) {
+	bin := a.bin
+	if bin == "" {
+		bin = "agy"
+	}
+	key := agyVersionKey{path: resolveAgyBinaryPath(bin)}
+	if info, err := os.Stat(key.path); err == nil {
+		key.modTime = info.ModTime()
+		key.size = info.Size()
+	}
+	if cached, ok := agyVersionCache.Load(key); ok {
+		entry := cached.(agyVersionEntry)
+		return entry.supportsStdin, entry.version
+	}
+
+	probeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(probeCtx, bin, "--version")
+	cmd.Dir = cwd
+	cmd.Env = a.gitSafeEnv(cwd)
+	shellenv.ConfigureShellCommand(cmd)
+	out, err := shellenv.OutputShellCommand(cmd)
+	if err != nil && ctx.Err() != nil {
+		return false, "unknown"
+	}
+
+	entry := agyVersionEntry{version: "unknown"}
+	if err == nil {
+		if v, ok := parseAgyVersion(string(out)); ok {
+			entry.version = fmt.Sprintf("%d.%d.%d", v[0], v[1], v[2])
+			entry.supportsStdin = agyVersionAtLeast(v, agyStdinMinVersion)
+		}
+	}
+	if _, loaded := agyVersionCache.LoadOrStore(key, entry); !loaded && !entry.supportsStdin {
+		slog.Warn(agyArgvFallbackMessage(entry.version), "agent", "antigravity", "version", entry.version)
+	}
+	return entry.supportsStdin, entry.version
+}
+
+func resolveAgyBinaryPath(bin string) string {
+	path := bin
+	if !strings.ContainsRune(bin, filepath.Separator) && !filepath.IsAbs(bin) {
+		if lookedUp, err := exec.LookPath(bin); err == nil {
+			path = lookedUp
+		}
+	}
+	if abs, err := filepath.Abs(path); err == nil {
+		path = abs
+	}
+	if realPath, err := filepath.EvalSymlinks(path); err == nil {
+		return realPath
+	}
+	return path
+}
+
+// parseAgyVersion returns the first N.N.N token in agy's --version output.
+func parseAgyVersion(output string) ([3]int, bool) {
+	var v [3]int
+	match := agySemverPattern.FindString(output)
+	if match == "" {
+		return v, false
+	}
+	for i, part := range strings.Split(match, ".") {
+		n, err := strconv.Atoi(part)
+		if err != nil {
+			return v, false
+		}
+		v[i] = n
+	}
+	return v, true
+}
+
+func agyVersionAtLeast(v, min [3]int) bool {
+	for i := range v {
+		if v[i] != min[i] {
+			return v[i] > min[i]
+		}
+	}
+	return true
+}
+
+func (a *antigravityAgent) buildArgs(prompt, schemaPath, sessionID string, useStdin bool) []string {
+	// Antigravity has strict flag parsing: only --print=/--print, --input-format,
+	// --json-schema, --output-format. We append user extraArgs before the strict ones.
+	//
+	// On agy >= 1.1.15, the prompt never rides argv: one argv element is capped
+	// by the OS (Linux MAX_ARG_STRLEN, 128 KiB), so a large review or fix prompt
+	// failed with "argument list too long" before agy started. agy rejects
+	// plain-text stdin under an empty --print ("empty prompt"), so the prompt is
+	// sent as one stream-json user message on stdin (antigravityStdinPrompt),
+	// which --input-format stream-json requires pairing with --output-format
+	// stream-json. Older agy (< 1.1.15) lacks --input-format stream-json and
+	// falls back to --print <prompt> in argv.
+	args := make([]string, 0, len(a.extraArgs)+12)
 	args = append(args, a.extraArgs...)
 	if sessionID != "" {
 		args = append(args, "--conversation", sessionID)
@@ -59,12 +190,50 @@ func (a *antigravityAgent) buildArgs(prompt, schemaPath, sessionID string) []str
 	if !antigravityUserSetPrintTimeout(a.extraArgs) {
 		args = append(args, "--print-timeout", "24h")
 	}
-	args = append(args, "--print", prompt)
+	if useStdin {
+		args = append(args, "--print=", "--input-format", "stream-json")
+	} else {
+		args = append(args, "--print", prompt)
+	}
 	if schemaPath != "" {
 		args = append(args, "--json-schema", schemaPath)
 	}
 	args = append(args, "--output-format", "stream-json")
 	return args
+}
+
+// agyStreamInput is the stream-json user message agy reads from stdin. agy
+// runs one turn per NDJSON line; json.Marshal escapes every newline in the
+// prompt, so the whole prompt is always exactly one line and one turn.
+type agyStreamInput struct {
+	Event   string                `json:"event"`
+	Message agyStreamInputMessage `json:"message"`
+}
+
+type agyStreamInputMessage struct {
+	Role    string                  `json:"role"`
+	Content []agyStreamInputContent `json:"content"`
+}
+
+type agyStreamInputContent struct {
+	Type string `json:"type"`
+	Text string `json:"text"`
+}
+
+// antigravityStdinPrompt encodes prompt as the single NDJSON user message
+// written to agy's stdin.
+func antigravityStdinPrompt(prompt string) ([]byte, error) {
+	line, err := json.Marshal(agyStreamInput{
+		Event: "user",
+		Message: agyStreamInputMessage{
+			Role:    "user",
+			Content: []agyStreamInputContent{{Type: "text", Text: prompt}},
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+	return append(line, '\n'), nil
 }
 
 // antigravityUserSetPrintTimeout reports whether extraArgs already specifies
@@ -81,7 +250,7 @@ func antigravityUserSetPrintTimeout(extraArgs []string) bool {
 	return false
 }
 
-func (a *antigravityAgent) runOnce(ctx context.Context, opts RunOpts) (*Result, error) {
+func (a *antigravityAgent) runOnce(ctx context.Context, opts RunOpts, useStdin bool) (*Result, error) {
 	schemaPath := ""
 	if len(opts.JSONSchema) > 0 {
 		f, err := os.CreateTemp("", "no-mistakes-antigravity-schema-*.json")
@@ -109,9 +278,23 @@ func (a *antigravityAgent) runOnce(ctx context.Context, opts RunOpts) (*Result, 
 	if opts.Session != nil {
 		requestedSession = opts.Session.ID
 	}
-	args := a.buildArgs(opts.Prompt, schemaPath, requestedSession)
+	var stdinPrompt []byte
+	if useStdin {
+		var err error
+		stdinPrompt, err = antigravityStdinPrompt(opts.Prompt)
+		if err != nil {
+			return nil, fmt.Errorf("antigravity encode prompt: %w", err)
+		}
+	}
+	args := a.buildArgs(opts.Prompt, schemaPath, requestedSession, useStdin)
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Dir = opts.CWD
+	if useStdin {
+		// Like claude, codex, and copilot, an in-memory reader keeps prompt bytes
+		// out of argv and lets Cmd own the concurrent copy, including EOF,
+		// early-child-exit, cancellation, and WaitDelay cleanup paths.
+		cmd.Stdin = bytes.NewReader(stdinPrompt)
+	}
 	cmd.Env = a.gitSafeEnv(opts.CWD)
 	shellenv.ConfigureShellCommand(cmd)
 
