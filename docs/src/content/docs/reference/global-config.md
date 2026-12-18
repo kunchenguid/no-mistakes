@@ -248,7 +248,7 @@ Default native binary names when no override is set:
 | `copilot`  | `copilot`  |
 | `antigravity` | `agy`      |
 
-For `rovodev`, an override whose file name is `rovo` (for example `rovo` or `~/.local/bin/rovo`, and `rovo.exe`, `rovo.cmd` or `rovo.bat` on Windows) runs the Rovo CLI as `rovo serve` instead of `acli rovodev serve`.
+For `rovodev`, an override whose file name is `rovo` (for example `rovo` on your `PATH` or `/Users/you/.local/bin/rovo`, and `rovo.exe`, `rovo.cmd` or `rovo.bat` on Windows; `~` is not expanded) runs the Rovo CLI as `rovo serve` instead of `acli rovodev serve`.
 
 ### agent_config
 
