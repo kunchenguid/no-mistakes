@@ -2213,7 +2213,7 @@ func (c *Config) resolveAutoAgent(ctx context.Context, lookPath func(string) (st
 		probed = append(probed, bin)
 		resolvedBin, err := lookPath(bin)
 		if err == nil {
-			if name == types.AgentRovoDev {
+			if name == types.AgentRovoDev && !types.IsRovoCLIBinary(resolvedBin) {
 				ok, probeErr := probeRovoDevSupport(ctx, resolvedBin)
 				if probeErr != nil {
 					return "", probeErr
@@ -2307,7 +2307,7 @@ func (c *Config) resolveConfiguredAgent(ctx context.Context, name types.AgentNam
 		}
 		return "", false, bin, fmt.Errorf("resolve %s agent from %q: %w", name, bin, err)
 	}
-	if name == types.AgentRovoDev {
+	if name == types.AgentRovoDev && !types.IsRovoCLIBinary(resolvedBin) {
 		ok, probeErr := probeRovoDevSupport(ctx, resolvedBin)
 		if probeErr != nil {
 			return "", false, bin, probeErr

@@ -44,7 +44,7 @@ That directory is always outside the worktree and is reaped by no-mistakes on a 
 | Codex | `codex` | Subprocess per invocation, JSONL events |
 | Grok Build | `grok` | Subprocess per invocation, Messages-compatible JSONL streaming |
 | Antigravity | `agy` | Subprocess per invocation, NDJSON `stream-json` events |
-| Rovo Dev | `acli` | Persistent HTTP server, SSE streaming |
+| Rovo Dev | `acli` or `rovo` | Persistent HTTP server, SSE streaming |
 | OpenCode | `opencode` | Persistent HTTP server, SSE streaming |
 | Pi | `pi` | Subprocess per invocation, JSONL events |
 | Copilot | `copilot` | Subprocess per invocation, JSONL events |
@@ -295,7 +295,7 @@ Usage accounting includes agy's reported `thinking_tokens` as reasoning tokens.
 
 ## Rovo Dev
 
-Starts a persistent HTTP server (`acli rovodev serve`) on first use and reuses it across invocations. If a reused server refuses a connection, no-mistakes discards it and retries with a fresh server. Any `agent_args_override.rovodev` flags are inserted before no-mistakes' managed serve flags. Neither the serve command nor the REST session API takes a model or reasoning parameter, so no-mistakes cannot map those knobs for Rovo Dev; the [`agent_config`](/no-mistakes/reference/global-config/#agent_config) reference owns the refusal and escape-hatch semantics. Communicates via REST API and SSE streaming. Each invocation creates a session, sends the prompt, streams results, then deletes the session. Structured output is handled by injecting schema instructions into a system prompt, then parsing the final text with the common fallback described above while allowing `null` for optional fields.
+Starts a persistent HTTP server (`acli rovodev serve`) on first use and reuses it across invocations. To use the Rovo CLI, which replaces `acli rovodev`, set [`agent_path_override.rovodev`](/no-mistakes/reference/global-config/#agent_path_override) to `rovo`; no-mistakes then runs `rovo serve`. If a reused server refuses a connection, no-mistakes discards it and retries with a fresh server. Any `agent_args_override.rovodev` flags are inserted before no-mistakes' managed serve flags. Neither the serve command nor the REST session API takes a model or reasoning parameter, so no-mistakes cannot map those knobs for Rovo Dev; the [`agent_config`](/no-mistakes/reference/global-config/#agent_config) reference owns the refusal and escape-hatch semantics. Communicates via REST API and SSE streaming. Each invocation creates a session, sends the prompt, streams results, then deletes the session. Structured output is handled by injecting schema instructions into a system prompt, then parsing the final text with the common fallback described above while allowing `null` for optional fields.
 
 ## OpenCode
 

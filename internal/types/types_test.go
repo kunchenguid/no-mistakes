@@ -189,3 +189,20 @@ func TestUserAbortStepError(t *testing.T) {
 		}
 	}
 }
+
+func TestIsRovoCLIBinary(t *testing.T) {
+	for bin, want := range map[string]bool{
+		"rovo":                      true,
+		"/Users/me/.local/bin/rovo": true,
+		"rovo.exe":                  true,
+		"Rovo.CMD":                  true,
+		"acli":                      false,
+		"/opt/homebrew/bin/acli":    false,
+		"rovodev":                   false,
+		"rovo-beta":                 false,
+	} {
+		if got := IsRovoCLIBinary(bin); got != want {
+			t.Errorf("IsRovoCLIBinary(%q) = %v, want %v", bin, got, want)
+		}
+	}
+}
