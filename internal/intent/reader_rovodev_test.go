@@ -76,6 +76,8 @@ func rovoDevHistory(answer string) []map[string]any {
 			{"part_kind": "tool-call", "tool_name": "open_files", "args": map[string]any{
 				"file_paths": []string{"internal/foo_test.go", "go.mod"},
 			}},
+			{"part_kind": "tool-call", "tool_name": "find_and_replace_code", "args": `{"file_path": "internal/bar.go", "find": "a", "replace": "b"}`},
+			{"part_kind": "tool-call", "tool_name": "open_files", "args": `{"file_paths": ["README.md"]}`},
 		}},
 		{"kind": "request", "timestamp": "2026-04-18T02:00:06.000001Z", "parts": []map[string]any{
 			{"part_kind": "tool-return", "tool_name": "create_file", "content": "Successfully created internal/foo.go."},
@@ -140,7 +142,7 @@ func TestRovoDevReader_DiscoverAndLoad(t *testing.T) {
 			t.Errorf("message %d = %+v, want %+v", i, got[i], want[i])
 		}
 	}
-	for _, path := range []string{"internal/foo.go", "internal/foo_test.go", "go.mod"} {
+	for _, path := range []string{"internal/foo.go", "internal/foo_test.go", "go.mod", "internal/bar.go", "README.md"} {
 		if !slices.Contains(s.Messages[1].FilePaths, path) {
 			t.Errorf("assistant FilePaths = %v, missing %q", s.Messages[1].FilePaths, path)
 		}

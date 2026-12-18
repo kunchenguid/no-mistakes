@@ -194,7 +194,13 @@ func rovodevPartText(raw json.RawMessage) string {
 
 // rovodevToolPaths returns the file paths a tool call names. Rovo Dev's
 // open_files takes a list in file_paths; the other file tools use file_path.
+// pydantic-ai stores the args either as an object or as that object encoded
+// in a JSON string, and Rovo Dev sessions contain both.
 func rovodevToolPaths(raw json.RawMessage) []string {
+	var encoded string
+	if err := json.Unmarshal(raw, &encoded); err == nil {
+		raw = json.RawMessage(encoded)
+	}
 	var args map[string]any
 	if err := json.Unmarshal(raw, &args); err != nil {
 		return nil
