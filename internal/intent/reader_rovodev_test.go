@@ -165,27 +165,36 @@ func TestRovoDevReader_ReadsRovoDevCLISessions(t *testing.T) {
 }
 
 func TestRovoDevReader_PrefersNewerCopyOfMigratedSession(t *testing.T) {
-	repoCWD := t.TempDir()
-	home := t.TempDir()
 	// Moving to Rovo CLI copies ~/.rovodev/sessions into ~/.rovo/sessions,
-	// so the same session id can exist in both places.
-	oldDir := writeRovoDevSession(t, home, ".rovodev", "same-id", rovoDevMeta(repoCWD), rovoDevHistory("old answer"))
-	writeRovoDevSession(t, home, ".rovo", "same-id", rovoDevMeta(repoCWD), rovoDevHistory("new answer"))
-	old := time.Now().Add(-2 * time.Hour)
-	if err := os.Chtimes(filepath.Join(oldDir, "session_context.json"), old, old); err != nil {
-		t.Fatal(err)
-	}
+	// so the same session id can exist in both places. The ~/.rovo copy is
+	// newer after the move; the ~/.rovodev one is when acli rovodev is still
+	// used afterwards.
+	for _, tc := range []struct{ newer, older string }{
+		{newer: ".rovo", older: ".rovodev"},
+		{newer: ".rovodev", older: ".rovo"},
+	} {
+		t.Run(tc.newer, func(t *testing.T) {
+			repoCWD := t.TempDir()
+			home := t.TempDir()
+			oldDir := writeRovoDevSession(t, home, tc.older, "same-id", rovoDevMeta(repoCWD), rovoDevHistory("old answer"))
+			writeRovoDevSession(t, home, tc.newer, "same-id", rovoDevMeta(repoCWD), rovoDevHistory("new answer"))
+			old := time.Now().Add(-2 * time.Hour)
+			if err := os.Chtimes(filepath.Join(oldDir, "session_context.json"), old, old); err != nil {
+				t.Fatal(err)
+			}
 
-	sessions := discoverRovoDev(t, home, repoCWD)
-	if len(sessions) != 1 {
-		t.Fatalf("got %d sessions, want 1", len(sessions))
-	}
-	if err := NewRovoDevReader().Load(context.Background(), sessions[0]); err != nil {
-		t.Fatalf("load: %v", err)
-	}
-	last := sessions[0].Messages[len(sessions[0].Messages)-1]
-	if last.Text != "new answer" {
-		t.Errorf("loaded %q, want the ~/.rovo copy", last.Text)
+			sessions := discoverRovoDev(t, home, repoCWD)
+			if len(sessions) != 1 {
+				t.Fatalf("got %d sessions, want 1", len(sessions))
+			}
+			if err := NewRovoDevReader().Load(context.Background(), sessions[0]); err != nil {
+				t.Fatalf("load: %v", err)
+			}
+			last := sessions[0].Messages[len(sessions[0].Messages)-1]
+			if last.Text != "new answer" {
+				t.Errorf("loaded %q, want the %s copy", last.Text, tc.newer)
+			}
+		})
 	}
 }
 
