@@ -3,12 +3,50 @@ package daemon
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 
 	"github.com/kunchenguid/no-mistakes/internal/paths"
 )
+
+var (
+	systemdUserManagerReachable = defaultSystemdUserManagerReachable
+	systemdLookPath             = exec.LookPath
+	// sd_booted(3): systemd is the init system exactly when this exists.
+	systemdBootedMarker = "/run/systemd/system"
+)
+
+// defaultSystemdUserManagerReachable reports whether `systemctl --user` can
+// reach a user manager. It checks what systemctl itself needs instead of
+// parsing its errors, whose wording differs between systemd versions: the
+// systemctl binary, systemd as the init system, and either a session bus
+// address or a socket of a running user manager in XDG_RUNTIME_DIR.
+func defaultSystemdUserManagerReachable() bool {
+	if _, err := systemdLookPath("systemctl"); err != nil {
+		return false
+	}
+	if _, err := os.Stat(systemdBootedMarker); err != nil {
+		return false
+	}
+	if os.Getenv("DBUS_SESSION_BUS_ADDRESS") != "" {
+		return true
+	}
+	runtimeDir := os.Getenv("XDG_RUNTIME_DIR")
+	if runtimeDir == "" {
+		return false
+	}
+	for _, socket := range []string{
+		filepath.Join(runtimeDir, "systemd", "private"),
+		filepath.Join(runtimeDir, "bus"),
+	} {
+		if _, err := os.Stat(socket); err == nil {
+			return true
+		}
+	}
+	return false
+}
 
 func installSystemdUserService(p *paths.Paths, exe string) error {
 	path := systemdUserServicePath(p)
