@@ -256,7 +256,7 @@ The [Intent step reference](/no-mistakes/reference/pipeline-steps/#intent) owns 
 Transcript readers collect user and assistant text messages but exclude tool call output.
 Claude Code and Codex transcript locations follow the [caller-selected account-home rules](/no-mistakes/reference/environment/#claude_config_dir).
 
-Other readers use OpenCode messages from `$XDG_DATA_HOME/opencode/opencode.db` or `~/.local/share/opencode/opencode.db`, Rovo Dev sessions from `~/.rovodev/sessions`, Pi transcripts from `~/.pi/agent/sessions`, and GitHub Copilot CLI sessions from `~/.copilot/session-state`.
+Other readers use OpenCode messages from `$XDG_DATA_HOME/opencode/opencode.db` or `~/.local/share/opencode/opencode.db`, Rovo Dev sessions from `~/.rovo/sessions` (Rovo CLI) and `~/.rovodev/sessions` (Rovo Dev CLI), Pi transcripts from `~/.pi/agent/sessions`, and GitHub Copilot CLI sessions from `~/.copilot/session-state`.
 Sessions are eligible when they come from the same working directory or an equivalent Git checkout with the same common Git directory or normalized remote URL.
 ACP transcripts are not currently read for intent extraction.
 When deterministic matching leaves multiple plausible sessions, no-mistakes may ask the configured pipeline agent to choose among them using the matching file paths and sanitized transcript packet files. That disambiguation prompt receives the same exact execution-worktree path contract as other pipeline prompts; transcript packets remain sanitized data, not instructions.
