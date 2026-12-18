@@ -32,20 +32,25 @@ func (r *rovodevReader) Discover(ctx context.Context, opts DiscoverOpts) ([]*Ses
 		return nil, err
 	}
 	var sessionDirs []string
+	var rootErr error
 	for _, configDir := range []string{".rovo", ".rovodev"} {
 		root := filepath.Join(home, configDir, "sessions")
 		entries, err := os.ReadDir(root)
 		if err != nil {
-			if errors.Is(err, fs.ErrNotExist) {
-				continue
+			if !errors.Is(err, fs.ErrNotExist) {
+				rootErr = errors.Join(rootErr, fmt.Errorf("rovodev sessions: %w", err))
 			}
-			return nil, fmt.Errorf("rovodev sessions: %w", err)
+			continue
 		}
 		for _, dir := range entries {
 			if dir.IsDir() {
 				sessionDirs = append(sessionDirs, filepath.Join(root, dir.Name()))
 			}
 		}
+	}
+	// A folder that can't be read must not hide the other folder's sessions.
+	if rootErr != nil && len(sessionDirs) == 0 {
+		return nil, rootErr
 	}
 
 	matcher := newRepoMatcher(ctx, opts.OriginCWD)

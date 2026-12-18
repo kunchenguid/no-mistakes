@@ -221,6 +221,37 @@ func TestRovoDevReader_FiltersByWorkspace(t *testing.T) {
 	}
 }
 
+func TestRovoDevReader_UnreadableSessionsFolder(t *testing.T) {
+	repoCWD := t.TempDir()
+	home := t.TempDir()
+	writeRovoDevSession(t, home, ".rovo", "abc-123", rovoDevMeta(repoCWD), rovoDevHistory("Added Foo."))
+	// A file where the folder should be makes ReadDir fail with an error
+	// other than not-exist, on every OS and also when running as root.
+	breakSessionsFolder := func(configDir string) {
+		t.Helper()
+		path := filepath.Join(home, configDir, "sessions")
+		if err := os.RemoveAll(path); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	breakSessionsFolder(".rovodev")
+	if sessions := discoverRovoDev(t, home, repoCWD); len(sessions) != 1 {
+		t.Fatalf("got %d sessions, want the one in ~/.rovo", len(sessions))
+	}
+
+	breakSessionsFolder(".rovo")
+	if _, err := NewRovoDevReader().Discover(context.Background(), DiscoverOpts{HomeDir: home, OriginCWD: repoCWD}); err == nil {
+		t.Fatal("discover with no readable sessions folder: want an error")
+	}
+}
+
 func TestRovoDevReader_NoSessionsDir(t *testing.T) {
 	r := NewRovoDevReader()
 	sessions, err := r.Discover(context.Background(), DiscoverOpts{HomeDir: t.TempDir()})
