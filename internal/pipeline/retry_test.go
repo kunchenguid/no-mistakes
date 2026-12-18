@@ -123,6 +123,9 @@ func failedSourceRun(t *testing.T, database *db.DB, repo *db.Repo, steps []types
 		case name == failedStep:
 			failedAt = i
 			err = database.FailStepWithCause(sr.ID, "agent exited", 10, db.StepFailureCauseAgentInvocation)
+		case failedAt < 0 && name == types.StepReview:
+			// A completed Review always records the head it approved.
+			err = database.CompleteReviewStep(sr.ID, run.ID, run.HeadSHA, 0, 10, "")
 		case failedAt < 0:
 			err = database.CompleteStepWithStatus(sr.ID, types.StepStatusCompleted, 0, 10, "")
 		}

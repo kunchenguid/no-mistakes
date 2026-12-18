@@ -50,7 +50,7 @@ func (s *callerRestrictionsStep) Execute(sctx *pipeline.StepContext) (*pipeline.
 			return nil, sctx.Ctx.Err()
 		}
 	}
-	return &pipeline.StepOutcome{}, nil
+	return &pipeline.StepOutcome{ReviewApprovedHeadSHA: sctx.Run.HeadSHA}, nil
 }
 
 func daemonCallerRestrictions(t *testing.T, content string) *callerrestrictions.Record {
