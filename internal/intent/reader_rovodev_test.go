@@ -80,6 +80,7 @@ func rovoDevHistory(answer string) []map[string]any {
 		{"kind": "request", "timestamp": "2026-04-18T02:00:06.000001Z", "parts": []map[string]any{
 			{"part_kind": "tool-return", "tool_name": "create_file", "content": "Successfully created internal/foo.go."},
 			{"part_kind": "user-prompt", "content": "<system_reminder>Keep going.</system_reminder>"},
+			{"part_kind": "user-prompt", "content": "You have used 2 iterations."},
 		}},
 		{"kind": "response", "timestamp": "2026-04-18T02:00:09.000001Z", "parts": []map[string]any{
 			{"part_kind": "text", "content": answer},
@@ -225,8 +226,10 @@ func TestIsRovoDevSyntheticUserText(t *testing.T) {
 		"<system-reminder>\nYou are in YOLO mode.\n</system-reminder>": true,
 		"  <system_reminder>Keep going.</system_reminder>":             true,
 		"<system_message>Context was compacted.</system_message>":      true,
+		"You have used 3 iterations.":                                  true,
 		"please add a foo function":                                    false,
 		"what does <system-reminder> mean?":                            false,
+		"You have used 3 iterations. Why so many?":                     false,
 	} {
 		if got := isRovoDevSyntheticUserText(text); got != want {
 			t.Errorf("isRovoDevSyntheticUserText(%q) = %v, want %v", strings.TrimSpace(text), got, want)

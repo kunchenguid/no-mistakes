@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -209,6 +210,10 @@ func rovodevToolPaths(raw json.RawMessage) []string {
 	return paths
 }
 
+// rovoDevIterationCounter matches the "You have used N iterations." part
+// Rovo Dev adds to the request that returns each round of tool results.
+var rovoDevIterationCounter = regexp.MustCompile(`^You have used \d+ iterations?\.?$`)
+
 // isRovoDevSyntheticUserText filters out the context Rovo Dev adds to a
 // request as extra user-prompt parts. These are not user intent.
 func isRovoDevSyntheticUserText(text string) bool {
@@ -218,5 +223,5 @@ func isRovoDevSyntheticUserText(text string) bool {
 			return true
 		}
 	}
-	return false
+	return rovoDevIterationCounter.MatchString(t)
 }
