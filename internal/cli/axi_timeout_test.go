@@ -388,13 +388,23 @@ type axiTimeoutOpts struct {
 	// respond, when set, replaces the default respond handler so a test can
 	// return the refusals and recorded dispositions the CLI has to render.
 	respond func(context.Context, json.RawMessage) (interface{}, error)
+	// getRunByID, when set, replaces the default get_run handler so a test
+	// can serve a different run per requested run id.
+	getRunByID func(string) (*ipc.RunInfo, error)
 }
 
 type axiTimeoutFixture struct {
-	head      string
-	mu        sync.Mutex
-	getRun    func(context.Context, int) (*ipc.RunInfo, error)
-	getActive func(context.Context) (*ipc.RunInfo, error)
+	head       string
+	mu         sync.Mutex
+	getRun     func(context.Context, int) (*ipc.RunInfo, error)
+	getRunByID func(string) (*ipc.RunInfo, error)
+	getActive  func(context.Context) (*ipc.RunInfo, error)
+}
+
+func (fx *axiTimeoutFixture) setGetRunByID(fn func(string) (*ipc.RunInfo, error)) {
+	fx.mu.Lock()
+	fx.getRunByID = fn
+	fx.mu.Unlock()
 }
 
 func (fx *axiTimeoutFixture) setGetRun(fn func(context.Context, int) (*ipc.RunInfo, error)) {
@@ -527,14 +537,28 @@ func newAxiTimeoutFixture(t *testing.T, opts axiTimeoutOpts) *axiTimeoutFixture 
 		})
 	}
 	var getRunCalls atomic.Int32
-	srv.Handle(ipc.MethodGetRun, func(ctx context.Context, _ json.RawMessage) (interface{}, error) {
-		n := int(getRunCalls.Add(1))
-		run, err := fx.callGetRun(ctx, n)
-		if err != nil {
-			return nil, err
-		}
-		return &ipc.GetRunResult{Run: run}, nil
-	})
+	if opts.getRunByID != nil {
+		srv.Handle(ipc.MethodGetRun, func(_ context.Context, raw json.RawMessage) (interface{}, error) {
+			var params ipc.GetRunParams
+			if err := json.Unmarshal(raw, &params); err != nil {
+				return nil, err
+			}
+			run, err := opts.getRunByID(params.RunID)
+			if err != nil {
+				return nil, err
+			}
+			return &ipc.GetRunResult{Run: run}, nil
+		})
+	} else {
+		srv.Handle(ipc.MethodGetRun, func(ctx context.Context, _ json.RawMessage) (interface{}, error) {
+			n := int(getRunCalls.Add(1))
+			run, err := fx.callGetRun(ctx, n)
+			if err != nil {
+				return nil, err
+			}
+			return &ipc.GetRunResult{Run: run}, nil
+		})
+	}
 	subscribe := opts.subscribe
 	if subscribe == nil {
 		subscribe = hangSubscribe

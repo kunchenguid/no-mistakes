@@ -1519,6 +1519,69 @@ func getRunInfo(ctx context.Context, socketPath, runID string) (*ipc.RunInfo, er
 	return (&ipcRunStateSource{socketPath: socketPath}).Reconcile(ctx, runID)
 }
 
+// maxReviewRetryChainHops bounds how far an unnamed late fix walks the retry
+// chain for the closed review's own findings payload. A chain is one link per
+// consecutive retry, far below the bound; the cap plus the visited set only
+// exist so a malformed cycle cannot walk forever.
+const maxReviewRetryChainHops = 32
+
+// closedReviewUnnamedTooLate reports whether an unnamed fix response names a
+// finding the run's closed Review step showed. With no gate parked the CLI has
+// no daemon adjudication to forward to, so it refuses here with the same
+// distinct too-late refusal the executor uses when a later gate is parked. A
+// continuation run carries the closed review row without its findings payload,
+// and EVERY intermediate run in a retry chain carries such a row, so the shown
+// IDs are read by following the retry chain to the original run whose Review
+// row has a payload - the walk is bounded with a visited set against a
+// malformed cycle. A source run that cannot be read, or a payload that is
+// empty or malformed after the chain ends, reports false: the caller keeps the
+// generic refusal, which still fails closed.
+func closedReviewUnnamedTooLate(ctx context.Context, socketPath string, rv runView, findingIDs, ignoreIDs []string) (status types.StepStatus, late []string, reported bool) {
+	step, status, closed := closedReviewStep(rv)
+	if !closed || (len(findingIDs) == 0 && len(ignoreIDs) == 0) {
+		return "", nil, false
+	}
+	payload := step.FindingsJSON
+	if strings.TrimSpace(payload) == "" {
+		visited := map[string]bool{rv.ID: true}
+		next := rv.RetryOf
+		for hop := 0; next != nil && next.RunID != "" && !visited[next.RunID] && hop < maxReviewRetryChainHops; hop++ {
+			visited[next.RunID] = true
+			src, err := getRunInfo(ctx, socketPath, next.RunID)
+			if err != nil || src == nil {
+				break
+			}
+			srcView := runViewFromIPC(src)
+			for _, s := range srcView.Steps {
+				if s.Name == string(types.StepReview) {
+					payload = s.FindingsJSON
+					break
+				}
+			}
+			if strings.TrimSpace(payload) != "" {
+				break
+			}
+			next = srcView.RetryOf
+		}
+	}
+	shown, parsed := pipeline.GateShownFindingIDs(payload)
+	if !parsed {
+		return "", nil, false
+	}
+	for _, id := range append(append([]string{}, findingIDs...), ignoreIDs...) {
+		for _, shownID := range shown {
+			if shownID == id {
+				late = append(late, id)
+				break
+			}
+		}
+	}
+	if len(late) == 0 {
+		return "", nil, false
+	}
+	return status, late, true
+}
+
 // sendRespond issues an approval action to the daemon for a step and returns
 // what it recorded. A response the daemon refused is returned as a
 // *respondRefusalError - the gate is still parked and the response can be
@@ -1994,14 +2057,30 @@ func runAxiRespond(cmd *cobra.Command, ra respondArgs) error {
 		return emitError(cmd, 1, fmt.Sprintf("load run: daemon returned run %s instead of the requested run %s", run.ID, runID))
 	}
 	rv := runViewFromIPC(run)
+	stepName := types.StepName(strings.TrimSpace(ra.step))
+	if stepName == types.StepReview {
+		if status, closed := closedReviewStepStatus(rv); closed {
+			return emitError(cmd, 2, pipeline.ReviewTooLateMessage(status), pipeline.ReviewTooLateHelp)
+		}
+	}
+	_, parked := rv.awaitingStep()
+	if stepName == "" && !parked && act == types.ActionFix {
+		// With no gate parked the daemon never adjudicates a fix response, so
+		// before the generic not-parked refusals, one that names a finding the
+		// closed Review step showed gets the same distinct too-late refusal the
+		// executor reports when a later gate is parked. A parked gate is left to
+		// the daemon: its own findings may legitimately share the ID.
+		if status, late, reported := closedReviewUnnamedTooLate(driveCtx, env.p.Socket(), rv, splitCSV(ra.findings), splitCSV(ra.ignore)); reported {
+			return emitError(cmd, 2, pipeline.ReviewTooLateFindingMessage(status, late), pipeline.ReviewTooLateHelp)
+		}
+	}
 	if ra.runID != "" {
-		if _, ok := rv.awaitingStep(); !ok {
+		if !parked {
 			return emitError(cmd, 1, fmt.Sprintf("run %s is not parked at a gate (status: %s)", runID, run.Status),
 				"Run `no-mistakes axi status --run "+runID+"` to see the run state")
 		}
 	}
 
-	stepName := types.StepName(strings.TrimSpace(ra.step))
 	if stepName == "" {
 		gate, ok := rv.awaitingStep()
 		if !ok {

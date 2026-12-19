@@ -267,6 +267,9 @@ Run the pipeline and decide on its findings as they come up:
       reverting an applied fix is out of scope for a gate response.
     - ` + "`--step <name>`" + ` responds to a specific step instead of the one currently
       awaiting approval. You rarely need this; omit it to answer the active gate.
+      Naming ` + "`review`" + ` after that gate closed returns a distinct too-late refusal and
+      records nothing: a late accepted Review finding lands only in a fresh
+      pipeline pass after this run finishes.
 3. Repeat step 2 until the output has an ` + "`outcome:`" + ` instead of a ` + "`gate:`" + `. The
    outcomes are:
    - ` + "`checks-passed`" + ` - the change is validated and CI is green (or the
