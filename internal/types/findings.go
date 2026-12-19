@@ -696,8 +696,7 @@ func (f *Finding) UnmarshalJSON(data []byte) error {
 // empty/missing action to ask-user (park), not auto-fix. This closes a
 // fail-open hole: an unclassified finding on a non-schema path (a legacy
 // requires_human_review omission, an IPC- or user-supplied finding) must
-// route to a human rather than be silently auto-applied. It also matches the
-// review prompt's own "When in doubt, default to ask-user" instruction.
+// route to a human rather than be silently auto-applied.
 // (MergeUserOverrides still stamps user-*added* findings auto-fix explicitly -
 // a user who hand-adds a finding is asking for a fix.)
 func (f Finding) ActionOrDefault() string {
