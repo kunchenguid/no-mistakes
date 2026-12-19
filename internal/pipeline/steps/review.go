@@ -1,9 +1,11 @@
 package steps
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 	"unicode"
@@ -201,17 +203,15 @@ Previous review findings to address:
 
 	// Required instruction-covered paths join the review scope before the empty
 	// scope shortcut, so pushed ignores cannot waive a trusted review obligation.
-	var args []string
+	compareTarget := baseSHA + ".." + sctx.Run.HeadSHA
 	if sctx.Fixing {
-		args = []string{"diff", "--name-only", "-z", "--no-renames", baseSHA}
-	} else {
-		args = []string{"diff", "--name-only", "-z", "--no-renames", baseSHA + ".." + sctx.Run.HeadSHA}
+		compareTarget = baseSHA
 	}
-	changedFiles, err := git.Run(ctx, sctx.WorkDir, args...)
+	changedFiles, err := git.Run(ctx, sctx.WorkDir, "diff", "--name-status", "-z", "--no-renames", compareTarget)
 	if err != nil {
 		return nil, fmt.Errorf("get changed files: %w", err)
 	}
-	changed := changedPathList(changedFiles)
+	changed, deleted := changedPathStatusList(changedFiles)
 
 	reviewable, pathInstructions := reviewPathsAndInstructions(changed, sctx.Config, sctx.Log)
 	var retained *Findings
@@ -243,6 +243,10 @@ Previous review findings to address:
 	// successful fixer above cannot consume any of this independent,
 	// session-free turn's review_agent_timeout allowance.
 	sctx.Log("reviewing changes...")
+	coverageSection, err := reviewCoverageSectionWithDiff(ctx, sctx.WorkDir, compareTarget, reviewable, deleted)
+	if err != nil {
+		return nil, err
+	}
 
 	// The review turn (initial and every post-fix rereview) carries the intent
 	// conformance obligation: when the intent is authoritative acceptance
@@ -326,7 +330,7 @@ Context:
 - ignore patterns: %s
 
 Task:
-- Read the relevant history and diff yourself.
+- Read the relevant history yourself, and read the diff with the command given after the changed-file list below.
 - Focus findings on risks introduced by changed code, but inspect surrounding code, call sites, shared helpers, tests, and invariants when needed to understand root cause.
 - Determine from the stated intent and relevant evidence whether a bug-fix change claims a durable fix or explicitly authorized short-term containment.
 - For a claimed durable fix, reconstruct the concrete failing sequence and required invariant, inspect relevant sibling paths and shared state transitions, and ask whether the same authorized failure remains reachable.
@@ -382,7 +386,7 @@ Risk assessment (after listing all findings):
 		reviewScope,
 		baseBranch,
 		ignorePatterns,
-		reviewCoverageSection(reviewable),
+		coverageSection,
 		historySection,
 		pathInstructions,
 		agent.MemoryFilesRule,
@@ -604,15 +608,88 @@ func coveragePathLine(p string) string {
 // canonical list turns the coverage record into a checklist it can verify
 // itself before returning; the honest-reporting rules are unchanged, so a
 // file the reviewer did not examine still must not be listed.
-func reviewCoverageSection(paths []string) string {
+//
+// diffCommand reads exactly the listed files' diff, and deletedNotes marks the
+// listed files the diff deletes whole (see reviewCoverageSectionWithDiff).
+func reviewCoverageSection(paths []string, deletedNotes map[string]string, diffCommand string) string {
 	var b strings.Builder
 	b.WriteString("\nChanged files this review is held to (computed by the pipeline from the branch diff, minus ignored paths, plus instruction-covered paths unless the trusted default branch also ignores them):\n")
 	for _, p := range paths {
+		if note := deletedNotes[p]; note != "" {
+			fmt.Fprintf(&b, "- %s (%s)\n", coveragePathLine(p), note)
+			continue
+		}
 		fmt.Fprintf(&b, "- %s\n", coveragePathLine(p))
 	}
 	b.WriteString("- A complete review pass examines every listed file and reports each one it actually read and judged in reviewed_paths.\n")
 	b.WriteString("- The pipeline treats any listed file missing from reviewed_paths as unreviewed and parks the head for approval; it never treats an omission as clean.\n")
+	fmt.Fprintf(&b, "- Read the diff of exactly the listed files with this command, run from the repository root: %s\n", diffCommand)
+	b.WriteString("  Its pathspec file holds this same list, so a plain diff of the whole range would also show ignored paths that this review is not held to.\n")
+	if len(deletedNotes) > 0 {
+		b.WriteString("- A file marked (deleted, ...) is removed whole. Its line count plus a check that nothing in the tree still references its path is usually enough to judge the deletion; read the removed content only when the intent or a remaining reference makes it matter. A deleted file is still a listed file: report it in reviewed_paths once you have judged it.\n")
+	}
 	return b.String()
+}
+
+// reviewPathspecFile names the review's pathspec file inside the worktree's
+// own git directory: outside the tree the review judges, never published with
+// the run's evidence, and removed with the worktree.
+const reviewPathspecFile = "no-mistakes-review-paths"
+
+// reviewCoverageSectionWithDiff renders reviewCoverageSection for the exact
+// reviewable slice the coverage gate holds the round to, so the diff command
+// and the coverage obligation cannot drift. The paths go to a NUL-separated
+// file fed through xargs rather than inline, because a large list exceeds argv
+// limits and git diff has no --pathspec-from-file; --literal-pathspecs keeps a
+// path holding glob or pathspec magic characters from matching other files.
+// compareTarget is the step's real one: base..head, or base against the
+// worktree on a post-fix rereview.
+//
+// Wholly deleted files are annotated with their removed line count. That is
+// guidance for the reviewer's own judgment, never a waiver: deleted paths stay
+// in the slice, so the coverage gate still requires each of them.
+func reviewCoverageSectionWithDiff(ctx context.Context, workDir, compareTarget string, reviewable []string, deleted map[string]bool) (string, error) {
+	pathspecFile, err := preparationGitPath(ctx, workDir, reviewPathspecFile)
+	if err != nil {
+		return "", fmt.Errorf("resolve review pathspec file: %w", err)
+	}
+	var list strings.Builder
+	for _, p := range reviewable {
+		list.WriteString(p)
+		list.WriteByte(0)
+	}
+	if err := os.WriteFile(pathspecFile, []byte(list.String()), 0o600); err != nil {
+		return "", fmt.Errorf("write review pathspec file: %w", err)
+	}
+	notes := make(map[string]string)
+	for _, p := range reviewable {
+		if deleted[p] {
+			notes[p] = "deleted"
+		}
+	}
+	if len(notes) > 0 {
+		out, err := git.Run(ctx, workDir, "diff", "--numstat", "-z", "--no-renames", "--diff-filter=D", compareTarget)
+		if err != nil {
+			return "", fmt.Errorf("count deleted lines: %w", err)
+		}
+		for _, record := range changedPathList(out) {
+			fields := strings.SplitN(record, "\t", 3)
+			if len(fields) != 3 || notes[fields[2]] == "" {
+				continue
+			}
+			switch fields[1] {
+			case "-":
+				notes[fields[2]] = "deleted, binary"
+			case "1":
+				notes[fields[2]] = "deleted, 1 line"
+			default:
+				notes[fields[2]] = "deleted, " + fields[1] + " lines"
+			}
+		}
+	}
+	quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'" }
+	command := fmt.Sprintf("xargs -0 git --literal-pathspecs diff %s -- < %s", compareTarget, coveragePathLine(quote(pathspecFile)))
+	return reviewCoverageSection(reviewable, notes, command), nil
 }
 
 // reviewCoverageCompletionSection is the focused coverage pass's only extra
