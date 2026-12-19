@@ -44,8 +44,9 @@ func collectTestingScenarios(sr *db.StepResult, rounds []*db.StepRound) []types.
 }
 
 // collectTestingVerdict returns the test step's recorded verdict, or an empty
-// string when the step predates the contract or recorded none.
-func collectTestingVerdict(sr *db.StepResult, rounds []*db.StepRound) string {
+// string when the step predates the contract or recorded none, together with
+// the operator no-surface policy recorded on that same payload.
+func collectTestingVerdict(sr *db.StepResult, rounds []*db.StepRound) (verdict, noSurfacePolicy string) {
 	for _, raw := range testingEvidenceFindingsJSON(sr, rounds) {
 		if raw == nil || strings.TrimSpace(*raw) == "" {
 			continue
@@ -55,16 +56,18 @@ func collectTestingVerdict(sr *db.StepResult, rounds []*db.StepRound) string {
 			continue
 		}
 		if types.IsKnownTestVerdict(findings.Verdict) {
-			return findings.Verdict
+			return findings.Verdict, findings.NoSurfacePolicy
 		}
 	}
-	return ""
+	return "", ""
 }
 
 // renderLiveValidationLine is the one-line answer to "was this live
 // validated": the verdict plus how much of the scenario list was actually
-// driven against the product. It returns "" when neither is recorded.
-func renderLiveValidationLine(scenarios []types.TestScenario, verdict string) string {
+// driven against the product. It returns "" when neither is recorded. A
+// no-surface verdict the operator's test.no_surface policy concluded says so,
+// so it never reads like a verdict a human accepted.
+func renderLiveValidationLine(scenarios []types.TestScenario, verdict, noSurfacePolicy string) string {
 	live, total := types.LiveScenarioCounts(scenarios)
 	if !types.IsKnownTestVerdict(verdict) && total == 0 {
 		return ""
@@ -80,6 +83,10 @@ func renderLiveValidationLine(scenarios []types.TestScenario, verdict string) st
 	}
 	if total > 0 {
 		b.WriteString(fmt.Sprintf(" - %d of %d scenarios driven live against the product", live, total))
+	}
+	if verdict == types.TestVerdictNoSurface && noSurfacePolicy == types.TestNoSurfacePolicyProceed {
+		b.WriteString(" - ")
+		b.WriteString(noSurfacePolicyNote)
 	}
 	return b.String()
 }

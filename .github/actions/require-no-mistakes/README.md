@@ -100,6 +100,7 @@ check while still reporting the same name.
 | `compliant` | `true` only when the PR satisfied the pipeline gate. It remains `false` for an exemption because bypass is not validation. |
 | `exempt` | `true` when a configured exemption bypassed the gate. |
 | `exempt-reason` | Why the PR was exempt; empty when it was judged. |
+| `no-surface-conclusion` | For a compliant PR whose attestation carries a `no-surface` live-validation verdict: `policy` when the operator's [`test.no_surface`](https://kunchenguid.github.io/no-mistakes/reference/global-config/#testno_surface) policy concluded it without a park (`live_validation.no_surface_policy: "proceed"`), `approval` when its park was approved. Empty otherwise. It never changes `compliant`. |
 
 ## Boundary
 

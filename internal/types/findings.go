@@ -164,7 +164,8 @@ const (
 // docs-only change, a pure non-runtime refactor, or anything else with no
 // live-exercisable scenario. It is not a silent skip: the Test step parks
 // for a human to decide whether proceeding without live validation is
-// acceptable. A change that has a live surface and was not driven still
+// acceptable, unless the operator's test.no_surface policy records that
+// conclusion instead (see TestNoSurfacePolicyProceed). A change that has a live surface and was not driven still
 // uses pass/fail/untested plus go/no-go/inconclusive; claiming no-surface
 // while any scenario is live or pass/fail is a contract violation.
 const (
@@ -173,6 +174,13 @@ const (
 	TestVerdictInconclusive = "inconclusive"
 	TestVerdictNoSurface    = "no-surface"
 )
+
+// TestNoSurfacePolicyProceed is the Findings.NoSurfacePolicy value the Test
+// step records when the operator's test.no_surface: proceed concluded a
+// no-surface verdict instead of parking it for a human. Only the step sets it,
+// never the evidence agent, so a consumer can tell that conclusion apart from
+// a human approving the park.
+const TestNoSurfacePolicyProceed = "proceed"
 
 var (
 	knownScenarioResults = []string{ScenarioResultPass, ScenarioResultFail, ScenarioResultUntested}
@@ -347,6 +355,11 @@ type Findings struct {
 	Scenarios         []TestScenario     `json:"scenarios,omitempty"`
 	Verdict           string             `json:"verdict,omitempty"`
 	TestedHeadSHA     string             `json:"tested_head_sha,omitempty"`
+	// NoSurfacePolicy is TestNoSurfacePolicyProceed when the operator's
+	// test.no_surface policy concluded this no-surface verdict without a
+	// park. Empty on every other payload, including a no-surface park a human
+	// approved.
+	NoSurfacePolicy string `json:"no_surface_policy,omitempty"`
 	// UnvalidatedSinceSHA is set only on a Test budget-cut park: the head its
 	// unvalidated-work check measured from, carried so a repeated cut before any
 	// evidence turn completes re-measures from that same head.
@@ -369,6 +382,7 @@ type findingsWire struct {
 	Scenarios           []TestScenario       `json:"scenarios"`
 	Verdict             string               `json:"verdict"`
 	TestedHeadSHA       string               `json:"tested_head_sha"`
+	NoSurfacePolicy     string               `json:"no_surface_policy"`
 	UnvalidatedSinceSHA string               `json:"unvalidated_since_sha"`
 	RiskLevel           string               `json:"risk_level"`
 	RiskRationale       string               `json:"risk_rationale"`
@@ -398,6 +412,7 @@ func ParseFindingsJSON(raw string) (Findings, error) {
 		Scenarios:           wire.Scenarios,
 		Verdict:             wire.Verdict,
 		TestedHeadSHA:       wire.TestedHeadSHA,
+		NoSurfacePolicy:     wire.NoSurfacePolicy,
 		UnvalidatedSinceSHA: wire.UnvalidatedSinceSHA,
 		RiskLevel:           wire.RiskLevel,
 		RiskRationale:       wire.RiskRationale,
