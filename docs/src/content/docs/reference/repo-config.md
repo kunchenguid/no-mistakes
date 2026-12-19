@@ -1229,7 +1229,11 @@ The pipeline still follows its [repair revalidation policy](#cirevalidate_repair
 
 ### rebase.strategy
 
-How the [Rebase step](/no-mistakes/reference/pipeline-steps/#rebase) integrates a base branch that moved under the gated branch.
+How the [Rebase step](/no-mistakes/reference/pipeline-steps/#rebase) integrates a moved base. Publication evidence selects merge integration even with an explicit `rebase.strategy: rebase`, preserving the published commits so the next push can fast-forward. A recorded push from this or an earlier run counts only when its target kind, target fingerprint, and branch ref match the current push. A fresh fetch of the branch from the current push target also establishes publication. An existing PR URL alone does not establish publication on that target.
+
+For a normal feature-branch push with no publication evidence, the step queries the push target with `git ls-remote` before choosing rebase. An existing remote branch selects merge. A successful lookup with no matching branch confirms that the branch is unpublished. If the lookup fails, the step fails before integration or conflict repair, preserving the branch head.
+
+A detected force push skips both the branch fetch and the fallback publication lookup. Matching recorded publication still selects merge; otherwise the configured strategy applies. The [Push safeguards](/no-mistakes/reference/pipeline-steps/#push) still apply.
 
 | | |
 |---|---|
@@ -1242,17 +1246,17 @@ rebase:
   strategy: merge
 ```
 
-**Opting in.** Commit that block to your **default branch** (the same copy the daemon reads `commands` and `agent` from). It takes effect on the next run of every branch in the repository; a branch cannot opt itself in or out. The default stays `rebase` for every repository that does not ask, so upgrading no-mistakes never changes the shape of history under you.
+**Opting in.** Commit that block to your **default branch** (the same copy the daemon reads `commands` and `agent` from). It takes effect on the next run of every unpublished branch in the repository; a branch cannot opt itself in or out. The default stays `rebase` for unpublished branches.
 
-- **`rebase` (default)** replays the branch's commits on top of the new base. This is the historical behavior and is unchanged.
+- **`rebase` (default)** replays an unpublished branch's commits on top of the new base.
 - **`merge`** integrates the base with a `git merge --no-ff` commit whose **first parent** is the head the pipeline reviewed.
 
 The two differ in what survives the integration, which matters in three places:
 
-| | `rebase` (default) | `merge` |
+| | `rebase` on unpublished branches | `merge` |
 |---|---|---|
 | The reviewed head after integration | rewritten; no longer exists on the branch | still on the branch, as the first parent |
-| Publication | force-push; an open PR's head is rewritten | fast-forward; the PR's head is appended to |
+| Publication | creates the remote branch | creates the remote branch or appends to its existing head |
 | Evidence of what a conflict resolution did | none; the result is just commits | the merge commit's two parents and their merge base |
 | Cost | none | one merge commit per integration |
 
