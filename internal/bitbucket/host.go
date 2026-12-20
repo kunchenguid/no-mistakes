@@ -18,6 +18,8 @@ type Host struct {
 	draft  bool // open created PRs as drafts ("draft": true in the create body)
 }
 
+var _ scm.PRBaseBranchReader = (*Host)(nil)
+
 // NewHost builds a Host from an API client and a parsed repository reference.
 // When draft is true, created PRs are opened as drafts.
 func NewHost(client *Client, repo RepoRef, draft bool) *Host {
@@ -83,6 +85,27 @@ func (h *Host) GetPRState(ctx context.Context, pr *scm.PR) (scm.PRState, error) 
 		return "", nil
 	}
 	return normalizePRState(got.State), nil
+}
+
+func (h *Host) GetPRBaseBranch(ctx context.Context, pr *scm.PR) (string, error) {
+	if h.client == nil {
+		return "", errors.New("bitbucket client is not configured")
+	}
+	if pr == nil {
+		return "", errors.New("pull request is required")
+	}
+	id, err := strconv.Atoi(pr.Number)
+	if err != nil {
+		return "", err
+	}
+	got, err := h.client.GetPR(ctx, h.repo, id)
+	if err != nil {
+		return "", err
+	}
+	if got == nil {
+		return "", nil
+	}
+	return strings.TrimSpace(got.BaseBranch), nil
 }
 
 func (h *Host) GetChecks(ctx context.Context, pr *scm.PR) ([]scm.Check, error) {
@@ -226,8 +249,9 @@ func (h *Host) toPR(pr *PullRequest) *scm.PR {
 		return nil
 	}
 	return &scm.PR{
-		Number: strconv.Itoa(pr.ID),
-		URL:    prURL(h.repo, pr.ID, pr.URL),
+		Number:     strconv.Itoa(pr.ID),
+		URL:        prURL(h.repo, pr.ID, pr.URL),
+		BaseBranch: strings.TrimSpace(pr.BaseBranch),
 	}
 }
 
