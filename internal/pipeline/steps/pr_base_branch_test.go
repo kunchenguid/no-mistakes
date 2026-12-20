@@ -2,6 +2,10 @@ package steps
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -536,4 +540,145 @@ func TestRebaseStep_UsesPerRunPRBaseBranch(t *testing.T) {
 	if got := gitCmd(t, dir, "merge-base", "HEAD", "origin/epic/feature"); got != epicSHA {
 		t.Fatalf("merge-base with per-run base = %s, want epic %s", got, epicSHA)
 	}
+}
+
+func TestPRStep_BitbucketFollowUpWithPerRunBaseBranch(t *testing.T) {
+	t.Parallel()
+
+	newBitbucketServer := func(t *testing.T, existingBase string, updateCalls, createCalls *int) *httptest.Server {
+		t.Helper()
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/2.0/repositories/test/repo/pullrequests":
+				fmt.Fprintf(w, `{"values":[{"id":42,"state":"OPEN","destination":{"branch":{"name":%q}},"links":{"html":{"href":"https://bitbucket.org/test/repo/pull-requests/42"}}}]}`, existingBase)
+			case r.Method == http.MethodGet && r.URL.Path == "/2.0/repositories/test/repo/pullrequests/42":
+				fmt.Fprintf(w, `{"id":42,"state":"OPEN","title":"Existing title","summary":{"raw":"Existing description"},"destination":{"branch":{"name":%q}},"links":{"html":{"href":"https://bitbucket.org/test/repo/pull-requests/42"}}}`, existingBase)
+			case r.Method == http.MethodPut && r.URL.Path == "/2.0/repositories/test/repo/pullrequests/42":
+				*updateCalls++
+				fmt.Fprintf(w, `{"id":42,"state":"OPEN","destination":{"branch":{"name":%q}},"links":{"html":{"href":"https://bitbucket.org/test/repo/pull-requests/42"}}}`, existingBase)
+			case r.Method == http.MethodPost && r.URL.Path == "/2.0/repositories/test/repo/pullrequests":
+				*createCalls++
+				w.WriteHeader(http.StatusCreated)
+				fmt.Fprintf(w, `{"id":99,"state":"OPEN","destination":{"branch":{"name":%q}},"links":{"html":{"href":"https://bitbucket.org/test/repo/pull-requests/99"}}}`, existingBase)
+			default:
+				t.Fatalf("unexpected Bitbucket API request: %s %s", r.Method, r.URL.String())
+			}
+		}))
+		t.Cleanup(server.Close)
+		return server
+	}
+
+	newBitbucketSctx := func(t *testing.T, apiURL string) *pipeline.StepContext {
+		t.Helper()
+		dir, baseSHA, headSHA := setupGitRepo(t)
+		ensureLocalBranch(t, dir, "epic/feature", baseSHA)
+		ag := &mockAgent{
+			name: "test",
+			runFn: func(ctx context.Context, opts agent.RunOpts) (*agent.Result, error) {
+				return &agent.Result{Output: json.RawMessage(`{"title":"fix: bitbucket pr","body":"## What Changed\n\n- update PR"}`)}, nil
+			},
+		}
+		sctx := newPRTestContext(t, ag, dir, baseSHA, headSHA, config.Commands{})
+		sctx.Repo.UpstreamURL = "https://bitbucket.org/test/repo.git"
+		sctx.Env = fakeBitbucketEnv(apiURL)
+		runBase := "epic/feature"
+		sctx.Run.PRBaseBranch = &runBase
+		return sctx
+	}
+
+	t.Run("matching base updates existing PR without persisted identity", func(t *testing.T) {
+		t.Parallel()
+		var updateCalls, createCalls int
+		server := newBitbucketServer(t, "epic/feature", &updateCalls, &createCalls)
+		sctx := newBitbucketSctx(t, server.URL)
+
+		outcome, err := (&PRStep{}).Execute(sctx)
+		if err != nil {
+			t.Fatalf("PRStep.Execute() error = %v, want nil", err)
+		}
+		if outcome.PRURL != "https://bitbucket.org/test/repo/pull-requests/42" {
+			t.Fatalf("PRURL = %q, want existing Bitbucket PR URL", outcome.PRURL)
+		}
+		if updateCalls != 1 || createCalls != 0 {
+			t.Fatalf("updateCalls=%d createCalls=%d, want 1 and 0", updateCalls, createCalls)
+		}
+	})
+
+	t.Run("different base fails closed without persisted identity", func(t *testing.T) {
+		t.Parallel()
+		var updateCalls, createCalls int
+		server := newBitbucketServer(t, "main", &updateCalls, &createCalls)
+		sctx := newBitbucketSctx(t, server.URL)
+
+		_, err := (&PRStep{}).Execute(sctx)
+		if err == nil {
+			t.Fatal("PRStep.Execute() error = nil, want fail-closed identity refusal")
+		}
+		if !strings.Contains(err.Error(), "no persisted PR identity") {
+			t.Fatalf("error = %v, want missing persisted PR identity", err)
+		}
+		if updateCalls != 0 || createCalls != 0 {
+			t.Fatalf("updateCalls=%d createCalls=%d, want 0 and 0", updateCalls, createCalls)
+		}
+	})
+
+	t.Run("different base with persisted identity fails closed because Bitbucket cannot retarget", func(t *testing.T) {
+		t.Parallel()
+		var updateCalls, createCalls int
+		server := newBitbucketServer(t, "main", &updateCalls, &createCalls)
+		sctx := newBitbucketSctx(t, server.URL)
+		owned := "https://bitbucket.org/test/repo/pull-requests/42"
+		sctx.Run.PRURL = &owned
+
+		_, err := (&PRStep{}).Execute(sctx)
+		if err == nil {
+			t.Fatal("PRStep.Execute() error = nil, want fail-closed cannot-retarget error")
+		}
+		if !strings.Contains(err.Error(), "targets main, not epic/feature") || !strings.Contains(err.Error(), "cannot retarget") {
+			t.Fatalf("error = %v, want target mismatch and cannot retarget", err)
+		}
+		if updateCalls != 0 || createCalls != 0 {
+			t.Fatalf("updateCalls=%d createCalls=%d, want 0 and 0", updateCalls, createCalls)
+		}
+	})
+
+	t.Run("persisted PR reads live base via GetPRBaseBranch when FindPR returns sibling", func(t *testing.T) {
+		t.Parallel()
+		var updateCalls, createCalls int
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/2.0/repositories/test/repo/pullrequests":
+				fmt.Fprint(w, `{"values":[{"id":99,"state":"OPEN","destination":{"branch":{"name":"main"}},"links":{"html":{"href":"https://bitbucket.org/test/repo/pull-requests/99"}}}]}`)
+			case r.Method == http.MethodGet && r.URL.Path == "/2.0/repositories/test/repo/pullrequests/42":
+				fmt.Fprint(w, `{"id":42,"state":"OPEN","title":"Existing title","summary":{"raw":"Existing description"},"destination":{"branch":{"name":"epic/feature"}},"links":{"html":{"href":"https://bitbucket.org/test/repo/pull-requests/42"}}}`)
+			case r.Method == http.MethodPut && r.URL.Path == "/2.0/repositories/test/repo/pullrequests/42":
+				updateCalls++
+				fmt.Fprint(w, `{"id":42,"state":"OPEN","destination":{"branch":{"name":"epic/feature"}},"links":{"html":{"href":"https://bitbucket.org/test/repo/pull-requests/42"}}}`)
+			case r.Method == http.MethodPost && r.URL.Path == "/2.0/repositories/test/repo/pullrequests":
+				createCalls++
+				w.WriteHeader(http.StatusCreated)
+				fmt.Fprint(w, `{"id":100,"state":"OPEN","destination":{"branch":{"name":"epic/feature"}},"links":{"html":{"href":"https://bitbucket.org/test/repo/pull-requests/100"}}}`)
+			default:
+				t.Fatalf("unexpected Bitbucket API request: %s %s", r.Method, r.URL.String())
+			}
+		}))
+		t.Cleanup(server.Close)
+
+		sctx := newBitbucketSctx(t, server.URL)
+		owned := "https://bitbucket.org/test/repo/pull-requests/42"
+		sctx.Run.PRURL = &owned
+
+		outcome, err := (&PRStep{}).Execute(sctx)
+		if err != nil {
+			t.Fatalf("PRStep.Execute() error = %v, want nil", err)
+		}
+		if outcome.PRURL != owned {
+			t.Fatalf("PRURL = %q, want %q", outcome.PRURL, owned)
+		}
+		if updateCalls != 1 || createCalls != 0 {
+			t.Fatalf("updateCalls=%d createCalls=%d, want 1 and 0", updateCalls, createCalls)
+		}
+	})
 }

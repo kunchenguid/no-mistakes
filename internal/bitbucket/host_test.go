@@ -1,7 +1,12 @@
 package bitbucket
 
 import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/kunchenguid/no-mistakes/internal/scm"
 )
@@ -169,4 +174,151 @@ func TestPipelineBuildNumberFromStatusURL(t *testing.T) {
 			t.Fatalf("pipelineBuildNumberFromStatusURL(%q) = %q, want %q", tt.raw, got, tt.want)
 		}
 	}
+}
+
+func TestHostToPRPopulatesBaseBranch(t *testing.T) {
+	t.Parallel()
+
+	host := NewHost(nil, RepoRef{Workspace: "ws", RepoSlug: "repo"}, false)
+	if got := host.toPR(nil); got != nil {
+		t.Fatalf("toPR(nil) = %#v, want nil", got)
+	}
+
+	got := host.toPR(&PullRequest{
+		ID:         42,
+		URL:        "https://bitbucket.org/ws/repo/pull-requests/42",
+		BaseBranch: "  epic/feature \n",
+	})
+	if got == nil {
+		t.Fatal("toPR() = nil, want PR")
+	}
+	if got.Number != "42" || got.URL != "https://bitbucket.org/ws/repo/pull-requests/42" || got.BaseBranch != "epic/feature" {
+		t.Fatalf("toPR() = %#v, want number 42 and BaseBranch epic/feature", got)
+	}
+}
+
+func TestHostFindPRPopulatesBaseBranch(t *testing.T) {
+	t.Parallel()
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/2.0/repositories/ws/repo/pullrequests" {
+			t.Fatalf("unexpected request: %s %s", r.Method, r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"values":[{"id":42,"state":"OPEN","destination":{"branch":{"name":"  epic/feature  "}},"links":{"html":{"href":"https://bitbucket.org/ws/repo/pull-requests/42"}}}]}`))
+	}))
+	defer server.Close()
+
+	client := &Client{
+		baseURL:    server.URL,
+		email:      "test@example.com",
+		token:      "token",
+		httpClient: &http.Client{Timeout: time.Second},
+	}
+	host := NewHost(client, RepoRef{Workspace: "ws", RepoSlug: "repo"}, false)
+
+	pr, err := host.FindPR(context.Background(), "feature", "")
+	if err != nil {
+		t.Fatalf("FindPR() error = %v", err)
+	}
+	if pr == nil || pr.Number != "42" || pr.BaseBranch != "epic/feature" {
+		t.Fatalf("FindPR() = %#v, want number 42 and BaseBranch epic/feature", pr)
+	}
+}
+
+func TestHostGetPRBaseBranch(t *testing.T) {
+	t.Parallel()
+
+	t.Run("reads and trims destination branch", func(t *testing.T) {
+		t.Parallel()
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodGet || r.URL.Path != "/2.0/repositories/ws/repo/pullrequests/42" {
+				t.Fatalf("unexpected request: %s %s", r.Method, r.URL.Path)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"id":42,"state":"OPEN","destination":{"branch":{"name":"  release/1.0  "}}}`))
+		}))
+		defer server.Close()
+
+		client := &Client{
+			baseURL:    server.URL,
+			email:      "test@example.com",
+			token:      "token",
+			httpClient: &http.Client{Timeout: time.Second},
+		}
+		host := NewHost(client, RepoRef{Workspace: "ws", RepoSlug: "repo"}, false)
+
+		got, err := host.GetPRBaseBranch(context.Background(), &scm.PR{Number: "42"})
+		if err != nil {
+			t.Fatalf("GetPRBaseBranch() error = %v", err)
+		}
+		if got != "release/1.0" {
+			t.Fatalf("GetPRBaseBranch() = %q, want %q", got, "release/1.0")
+		}
+	})
+
+	t.Run("returns empty when destination branch missing", func(t *testing.T) {
+		t.Parallel()
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"id":42,"state":"OPEN"}`))
+		}))
+		defer server.Close()
+
+		client := &Client{
+			baseURL:    server.URL,
+			email:      "test@example.com",
+			token:      "token",
+			httpClient: &http.Client{Timeout: time.Second},
+		}
+		host := NewHost(client, RepoRef{Workspace: "ws", RepoSlug: "repo"}, false)
+
+		got, err := host.GetPRBaseBranch(context.Background(), &scm.PR{Number: "42"})
+		if err != nil {
+			t.Fatalf("GetPRBaseBranch() error = %v", err)
+		}
+		if got != "" {
+			t.Fatalf("GetPRBaseBranch() = %q, want empty", got)
+		}
+	})
+
+	t.Run("rejects invalid PR number", func(t *testing.T) {
+		t.Parallel()
+		host := NewHost(&Client{}, RepoRef{Workspace: "ws", RepoSlug: "repo"}, false)
+		if _, err := host.GetPRBaseBranch(context.Background(), &scm.PR{Number: "not-a-number"}); err == nil {
+			t.Fatal("GetPRBaseBranch() error = nil, want parse error")
+		}
+	})
+
+	t.Run("rejects nil client and nil PR", func(t *testing.T) {
+		t.Parallel()
+		if _, err := NewHost(nil, RepoRef{Workspace: "ws", RepoSlug: "repo"}, false).GetPRBaseBranch(context.Background(), &scm.PR{Number: "42"}); err == nil {
+			t.Fatal("expected error for nil client")
+		}
+		if _, err := NewHost(&Client{}, RepoRef{Workspace: "ws", RepoSlug: "repo"}, false).GetPRBaseBranch(context.Background(), nil); err == nil {
+			t.Fatal("expected error for nil PR")
+		}
+	})
+
+	t.Run("propagates API error", func(t *testing.T) {
+		t.Parallel()
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":{"message":"not found"}}`))
+		}))
+		defer server.Close()
+
+		client := &Client{
+			baseURL:    server.URL,
+			email:      "test@example.com",
+			token:      "token",
+			httpClient: &http.Client{Timeout: time.Second},
+		}
+		host := NewHost(client, RepoRef{Workspace: "ws", RepoSlug: "repo"}, false)
+
+		_, err := host.GetPRBaseBranch(context.Background(), &scm.PR{Number: "42"})
+		if err == nil || !strings.Contains(err.Error(), "status 404") {
+			t.Fatalf("GetPRBaseBranch() error = %v, want status 404", err)
+		}
+	})
 }

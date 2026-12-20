@@ -864,7 +864,7 @@ func TestStartStopsManagedServiceBeforeDetachedFallbackAfterTimeout(t *testing.T
 		}
 		listChecks++
 		if listChecks < 3 {
-			return []daemonProcessInfo{{PID: 4242, Root: p.Root()}}, nil
+			return []daemonProcessInfo{{PID: foreignPID(4242), Root: p.Root()}}, nil
 		}
 		return nil, nil
 	}
@@ -1178,8 +1178,9 @@ func TestManagedStopErrorsStillWaitForCapturedDaemonExit(t *testing.T) {
 				t.Fatal(err)
 			}
 			home := t.TempDir()
+			daemonPID := foreignPID(4242)
 			startedAt := time.Date(2026, 4, 20, 10, 0, 0, 0, time.UTC)
-			writeDaemonPIDRecord(t, p.PIDFile(), daemonPIDFile{PID: 4242, StartedAt: startedAt})
+			writeDaemonPIDRecord(t, p.PIDFile(), daemonPIDFile{PID: daemonPID, StartedAt: startedAt})
 
 			cleanup := stubServiceRuntime(t)
 			defer cleanup()
@@ -1201,15 +1202,15 @@ func TestManagedStopErrorsStillWaitForCapturedDaemonExit(t *testing.T) {
 			oldStartTime := daemonProcessStartTime
 			oldProcessRunning := daemonProcessRunning
 			daemonProcessStartTime = func(pid int) (time.Time, error) {
-				if pid != 4242 {
-					t.Fatalf("daemonProcessStartTime pid = %d, want 4242", pid)
+				if pid != daemonPID {
+					t.Fatalf("daemonProcessStartTime pid = %d, want %d", pid, daemonPID)
 				}
 				return startedAt, nil
 			}
 			probes := 0
 			daemonProcessRunning = func(pid int) (bool, error) {
-				if pid != 4242 {
-					t.Fatalf("daemonProcessRunning pid = %d, want 4242", pid)
+				if pid != daemonPID {
+					t.Fatalf("daemonProcessRunning pid = %d, want %d", pid, daemonPID)
 				}
 				probes++
 				return false, nil
