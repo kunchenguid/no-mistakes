@@ -153,7 +153,7 @@ Default agent for all repos and setup-wizard suggestions. Can be overridden per-
 | Values  | `auto`, `claude`, `codex`, `grok`, `rovodev`, `opencode`, `pi`, `copilot`, `antigravity`, `cursor`, `devin`, `acp:<target>` |
 | Default | `auto`                                                                                      |
 
-`auto` resolves to the first supported native agent or ACP alias in this order: `claude`, `codex`, `grok`, `opencode`, `acli` with `rovodev` support, `pi`, `copilot`, `antigravity`, `cursor`, then `devin`.
+`auto` resolves to the first supported native agent or ACP alias in this order: `claude`, `codex`, `grok`, `opencode`, `rovodev` (`acli` with `rovodev` support, otherwise `rovo`), `pi`, `copilot`, `antigravity`, `cursor`, then `devin`.
 `cursor` is an ACP alias for the `cursor` target with default command `cursor-agent acp`, and `devin` is an ACP alias for the `devin` target with default command `devin acp`.
 With default paths, `auto` only selects an alias when both its command binary (`cursor-agent` or `devin`) and `acpx` resolve; `acp_registry_overrides.<target>` and `acpx_path` replace those respective defaults during availability checks.
 `acp:<target>` uses the user-installed `acpx` binary to run an ACP target, for example `acp:gemini`; `acp:cursor` and `acp:devin` use the same default commands as `cursor` and `devin`.
@@ -242,13 +242,14 @@ Default native binary names when no override is set:
 | `claude`   | `claude`   |
 | `codex`    | `codex`    |
 | `grok`     | `grok`     |
-| `rovodev`  | `acli`     |
+| `rovodev`  | `acli`, otherwise `rovo` |
 | `opencode` | `opencode` |
 | `pi`       | `pi`       |
 | `copilot`  | `copilot`  |
 | `antigravity` | `agy`      |
 
-For `rovodev`, an override whose file name is `rovo` (for example `rovo` on your `PATH` or `/Users/you/.local/bin/rovo`, and `rovo.exe`, `rovo.cmd` or `rovo.bat` on Windows; `~` is not expanded) runs the Rovo CLI as `rovo serve` instead of `acli rovodev serve`.
+Without an override, `rovodev` uses `acli` when it has the `rovodev` subcommand, and otherwise the Rovo CLI (`rovo`) if it is on your `PATH`.
+An override is used as is, without that fallback. For `rovodev`, an override whose file name is `rovo` (for example `rovo` on your `PATH` or `/Users/you/.local/bin/rovo`, and `rovo.exe`, `rovo.cmd` or `rovo.bat` on Windows; `~` is not expanded) runs the Rovo CLI as `rovo serve` instead of `acli rovodev serve`; set one to use the Rovo CLI when both are installed.
 
 ### agent_config
 

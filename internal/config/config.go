@@ -1084,6 +1084,11 @@ type Config struct {
 	Providers Providers
 	// TrustedIgnorePatterns is the default branch's authorized review exclusions.
 	TrustedIgnorePatterns []string
+
+	// rovoDevFallback is set by ResolveAgent when Rovo Dev resolved to the
+	// Rovo CLI because no override is set and acli cannot run it, so that
+	// AgentPathFor returns the binary resolution found.
+	rovoDevFallback string
 }
 
 // ProvidersRaw is the YAML representation of provider-specific settings,
@@ -2154,6 +2159,7 @@ var probeRovoDevSupport = func(ctx context.Context, bin string) (bool, error) {
 // identity, and kept as fallbacks. The lookPath function should behave like
 // exec.LookPath.
 func (c *Config) ResolveAgent(ctx context.Context, lookPath func(string) (string, error)) error {
+	c.rovoDevFallback = ""
 	candidates := c.configuredAgents()
 	if len(candidates) <= 1 {
 		c.Agent = firstAgent(candidates)
@@ -2201,6 +2207,17 @@ func (c *Config) configuredAgents() []types.AgentName {
 func (c *Config) resolveAutoAgent(ctx context.Context, lookPath func(string) (string, error)) (types.AgentName, error) {
 	probed := make([]string, 0, len(nativeAgentProbeOrder)+len(types.ACPAliases())+1)
 	for _, name := range nativeAgentProbeOrder {
+		if name == types.AgentRovoDev {
+			ok, bins, err := c.resolveRovoDev(ctx, lookPath)
+			probed = append(probed, bins...)
+			if err != nil {
+				return "", err
+			}
+			if ok {
+				return name, nil
+			}
+			continue
+		}
 		bin := string(name)
 		if b, ok := defaultBinary[name]; ok {
 			bin = b
@@ -2211,17 +2228,8 @@ func (c *Config) resolveAutoAgent(ctx context.Context, lookPath func(string) (st
 			}
 		}
 		probed = append(probed, bin)
-		resolvedBin, err := lookPath(bin)
+		_, err := lookPath(bin)
 		if err == nil {
-			if name == types.AgentRovoDev && !types.IsRovoCLIBinary(resolvedBin) {
-				ok, probeErr := probeRovoDevSupport(ctx, resolvedBin)
-				if probeErr != nil {
-					return "", probeErr
-				}
-				if !ok {
-					continue
-				}
-			}
 			return name, nil
 		} else if !errors.Is(err, exec.ErrNotFound) && !errors.Is(err, fs.ErrNotExist) {
 			return "", fmt.Errorf("resolve %s agent from %q: %w", name, bin, err)
@@ -2299,24 +2307,58 @@ func (c *Config) resolveConfiguredAgent(ctx context.Context, name types.AgentNam
 		}
 		return name, available, probe, nil
 	}
+	if name == types.AgentRovoDev {
+		ok, bins, err := c.resolveRovoDev(ctx, lookPath)
+		probe := strings.Join(bins, ", ")
+		if err != nil || !ok {
+			return "", false, probe, err
+		}
+		return name, true, probe, nil
+	}
 	bin := c.AgentPathFor(name)
-	resolvedBin, err := lookPath(bin)
-	if err != nil {
+	if _, err := lookPath(bin); err != nil {
 		if errors.Is(err, exec.ErrNotFound) || errors.Is(err, fs.ErrNotExist) {
 			return "", false, bin, nil
 		}
 		return "", false, bin, fmt.Errorf("resolve %s agent from %q: %w", name, bin, err)
 	}
-	if name == types.AgentRovoDev && !types.IsRovoCLIBinary(resolvedBin) {
-		ok, probeErr := probeRovoDevSupport(ctx, resolvedBin)
-		if probeErr != nil {
-			return "", false, bin, probeErr
-		}
-		if !ok {
-			return "", false, bin, nil
-		}
-	}
 	return name, true, bin, nil
+}
+
+// resolveRovoDev reports whether Rovo Dev is runnable and returns the binaries
+// it looked for. An agent_path_override is the only candidate. Otherwise acli
+// is used when it has the rovodev subcommand, and the Rovo CLI, which replaces
+// acli rovodev, when acli is missing or has no such subcommand.
+func (c *Config) resolveRovoDev(ctx context.Context, lookPath func(string) (string, error)) (bool, []string, error) {
+	bin, overridden := c.AgentPathOverride[string(types.AgentRovoDev)]
+	bins := []string{bin}
+	if !overridden {
+		bins = []string{defaultBinary[types.AgentRovoDev], types.RovoCLIBinary}
+	}
+	for i, bin := range bins {
+		resolvedBin, err := lookPath(bin)
+		if err != nil {
+			if errors.Is(err, exec.ErrNotFound) || errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			return false, bins, fmt.Errorf("resolve %s agent from %q: %w", types.AgentRovoDev, bin, err)
+		}
+		if i > 0 {
+			c.rovoDevFallback = bin
+			return true, bins, nil
+		}
+		if !types.IsRovoCLIBinary(resolvedBin) {
+			ok, err := probeRovoDevSupport(ctx, resolvedBin)
+			if err != nil {
+				return false, bins, err
+			}
+			if !ok {
+				continue
+			}
+		}
+		return true, bins, nil
+	}
+	return false, bins, nil
 }
 
 // AgentPath returns the binary path for the configured agent.
@@ -2337,6 +2379,9 @@ func (c *Config) AgentPathFor(name types.AgentName) string {
 		if p, ok := c.AgentPathOverride[string(name)]; ok {
 			return p
 		}
+	}
+	if name == types.AgentRovoDev && c.rovoDevFallback != "" {
+		return c.rovoDevFallback
 	}
 	if b, ok := defaultBinary[name]; ok {
 		return b

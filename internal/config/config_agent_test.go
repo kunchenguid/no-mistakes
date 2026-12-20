@@ -396,7 +396,7 @@ func TestResolveAgent_AutoSkipsRovoDevWithoutSubcommand(t *testing.T) {
 
 	err := cfg.ResolveAgent(context.Background(), func(bin string) (string, error) {
 		switch bin {
-		case "claude", "codex", "grok", "opencode", "pi", "copilot", "agy", "cursor-agent", "devin", "acpx":
+		case "claude", "codex", "grok", "opencode", "rovo", "pi", "copilot", "agy", "cursor-agent", "devin", "acpx":
 			return "", &exec.Error{Name: bin, Err: exec.ErrNotFound}
 		case "acli":
 			return "/usr/bin/acli", nil
@@ -918,5 +918,111 @@ func TestResolveAgent_RovoCLISkipsRovoDevSubcommandProbe(t *testing.T) {
 		if cfg.Agent != types.AgentRovoDev {
 			t.Errorf("ResolveAgent(%s) agent = %q, want %q", agent, cfg.Agent, types.AgentRovoDev)
 		}
+	}
+}
+
+func TestResolveAgent_RovoDevFallsBackToRovoCLIWithoutOverride(t *testing.T) {
+	const (
+		acliPath = "/opt/homebrew/bin/acli"
+		rovoPath = "/Users/me/.local/bin/rovo"
+	)
+	tests := []struct {
+		name     string
+		override string
+		onPath   map[string]string
+		// acliRovoDev is what probing acli's rovodev subcommand reports.
+		acliRovoDev bool
+		// wantBin is the binary Rovo Dev runs through; empty means it is not runnable.
+		wantBin string
+	}{
+		{name: "only rovo", onPath: map[string]string{"rovo": rovoPath}, wantBin: "rovo"},
+		{name: "only rovo.exe on Windows", onPath: map[string]string{"rovo": `C:\Users\me\AppData\Local\Programs\rovo\rovo.exe`}, wantBin: "rovo"},
+		{name: "only rovo.cmd on Windows", onPath: map[string]string{"rovo": `C:\Users\me\AppData\Roaming\npm\rovo.cmd`}, wantBin: "rovo"},
+		{name: "only acli", onPath: map[string]string{"acli": acliPath}, acliRovoDev: true, wantBin: "acli"},
+		{name: "both", onPath: map[string]string{"acli": acliPath, "rovo": rovoPath}, acliRovoDev: true, wantBin: "acli"},
+		{name: "both, acli without rovodev", onPath: map[string]string{"acli": acliPath, "rovo": rovoPath}, wantBin: "rovo"},
+		{name: "only acli, without rovodev", onPath: map[string]string{"acli": acliPath}},
+		{name: "neither", onPath: map[string]string{}},
+		{name: "override is never replaced by rovo", override: "/custom/acli", onPath: map[string]string{"/custom/acli": "/custom/acli", "rovo": rovoPath}},
+	}
+	for _, tt := range tests {
+		for _, agent := range []types.AgentName{types.AgentRovoDev, types.AgentAuto} {
+			t.Run(tt.name+"/"+string(agent), func(t *testing.T) {
+				originalProbe := probeRovoDevSupport
+				probeRovoDevSupport = func(_ context.Context, bin string) (bool, error) {
+					if bin != tt.onPath["acli"] && bin != tt.onPath[tt.override] {
+						t.Fatalf("probed %q for a rovodev subcommand; only acli has one", bin)
+					}
+					return tt.acliRovoDev, nil
+				}
+				t.Cleanup(func() {
+					probeRovoDevSupport = originalProbe
+				})
+
+				cfg := &Config{Agent: agent}
+				if tt.override != "" {
+					cfg.AgentPathOverride = map[string]string{"rovodev": tt.override}
+				}
+				err := cfg.ResolveAgent(context.Background(), func(bin string) (string, error) {
+					if path, ok := tt.onPath[bin]; ok {
+						return path, nil
+					}
+					return "", &exec.Error{Name: bin, Err: exec.ErrNotFound}
+				})
+
+				if tt.wantBin == "" {
+					if err == nil {
+						t.Fatalf("ResolveAgent() resolved %q, want no runnable agent", cfg.Agent)
+					}
+					if !strings.Contains(err.Error(), "no runnable agent found") {
+						t.Fatalf("ResolveAgent() error = %v, want no runnable agent", err)
+					}
+					if tt.override == "" && !strings.Contains(err.Error(), "acli, rovo") {
+						t.Errorf("ResolveAgent() error = %v, want it to name acli and rovo", err)
+					}
+					return
+				}
+				if err != nil {
+					t.Fatalf("ResolveAgent() error = %v", err)
+				}
+				if cfg.Agent != types.AgentRovoDev {
+					t.Fatalf("agent = %q, want %q", cfg.Agent, types.AgentRovoDev)
+				}
+				if got := cfg.AgentPath(); got != tt.wantBin {
+					t.Errorf("AgentPath() = %q, want %q", got, tt.wantBin)
+				}
+			})
+		}
+	}
+}
+
+func TestResolveAgent_ReResolvingDropsAStaleRovoCLIFallback(t *testing.T) {
+	originalProbe := probeRovoDevSupport
+	probeRovoDevSupport = func(context.Context, string) (bool, error) { return true, nil }
+	t.Cleanup(func() {
+		probeRovoDevSupport = originalProbe
+	})
+
+	cfg := &Config{Agent: types.AgentRovoDev}
+	onPath := map[string]string{"rovo": "/Users/me/.local/bin/rovo"}
+	lookPath := func(bin string) (string, error) {
+		if path, ok := onPath[bin]; ok {
+			return path, nil
+		}
+		return "", &exec.Error{Name: bin, Err: exec.ErrNotFound}
+	}
+	if err := cfg.ResolveAgent(context.Background(), lookPath); err != nil {
+		t.Fatalf("ResolveAgent() with only rovo: %v", err)
+	}
+	if got := cfg.AgentPath(); got != "rovo" {
+		t.Fatalf("AgentPath() with only rovo = %q, want rovo", got)
+	}
+
+	onPath["acli"] = "/opt/homebrew/bin/acli"
+	if err := cfg.ResolveAgent(context.Background(), lookPath); err != nil {
+		t.Fatalf("ResolveAgent() with acli back: %v", err)
+	}
+	if got := cfg.AgentPath(); got != "acli" {
+		t.Errorf("AgentPath() with acli back = %q, want acli", got)
 	}
 }
