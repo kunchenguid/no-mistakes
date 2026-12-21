@@ -57,7 +57,7 @@ func TestReplayRefusesScrubbingItsIsolatedRoot(t *testing.T) {
 				t.Fatalf("expected two refused replays: %v", err)
 			}
 			for _, result := range evaluations {
-				if result.Status != "failed" || !strings.Contains(result.Error, "NM_HOME") || !strings.Contains(result.Error, "replay isolation") {
+				if result.Status != "failed" || !strings.Contains(result.Error, "NM_HOME") || !strings.Contains(result.Error, "reserved") {
 					t.Fatalf("unexpected refusal: %+v", result)
 				}
 			}

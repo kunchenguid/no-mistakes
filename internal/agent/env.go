@@ -56,6 +56,7 @@ func validateEnvScrub(names []string, environment runenv.Overlay) error {
 			return fmt.Errorf("agent_env_scrub cannot remove SystemRoot on Windows")
 		}
 		for _, stamp := range []string{
+			"NM_HOME",
 			GateRoleEnvVar,
 			CompactAdviserDisableEnvVar,
 			"GIT_EDITOR",

@@ -14,7 +14,12 @@ import (
 // enabled without its own variables list: ambient ssh agent socket and pid access.
 var DefaultAgentEnvScrubVariables = []string{"SSH_AUTH_SOCK", "SSH_AGENT_PID"}
 
+// agentEnvScrubReserved lists the variables no-mistakes sets or relies on in
+// agent subprocesses. NM_HOME selects the state root an in-agent no-mistakes
+// call reaches; removing it would silently send axi status and logs queries
+// to the default instance instead of the daemon that started the agent.
 var agentEnvScrubReserved = []string{
+	"NM_HOME",
 	"NO_MISTAKES_GATE",
 	"COMPACT_ADVISER_DISABLE",
 	"GIT_EDITOR",
@@ -113,10 +118,8 @@ func resolveAgentEnvScrub(node yaml.Node) ([]string, error) {
 		if runtime.GOOS == "windows" && key == "SYSTEMROOT" {
 			return nil, fmt.Errorf("agent_env_scrub.variables cannot remove SystemRoot on Windows")
 		}
-		for _, stamp := range agentEnvScrubReserved {
-			if key == agentEnvScrubKey(stamp) {
-				return nil, fmt.Errorf("agent_env_scrub.variables: %s cannot be removed; reserved for no-mistakes subprocess settings", stamp)
-			}
+		if stamp, ok := reservedAgentEnvScrubName(name); ok {
+			return nil, fmt.Errorf("agent_env_scrub.variables: %s cannot be removed; reserved for no-mistakes subprocess settings", stamp)
 		}
 		if _, dup := seen[key]; dup {
 			continue
@@ -125,6 +128,17 @@ func resolveAgentEnvScrub(node yaml.Node) ([]string, error) {
 		resolved = append(resolved, name)
 	}
 	return slices.Clip(resolved), nil
+}
+
+// reservedAgentEnvScrubName reports the reserved spelling name matches, if any.
+func reservedAgentEnvScrubName(name string) (string, bool) {
+	key := agentEnvScrubKey(name)
+	for _, stamp := range agentEnvScrubReserved {
+		if key == agentEnvScrubKey(stamp) {
+			return stamp, true
+		}
+	}
+	return "", false
 }
 
 func agentEnvScrubKey(name string) string {

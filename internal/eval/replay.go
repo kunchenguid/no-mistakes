@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -483,11 +482,6 @@ func replayConfig(ctx context.Context, c Case, workDir string) (*config.Config, 
 	localGlobal, err := config.LoadGlobal(localPaths.ConfigFile())
 	if err != nil {
 		return nil, fmt.Errorf("load local config: %w", err)
-	}
-	for _, name := range localGlobal.AgentEnvScrub {
-		if name == "NM_HOME" || (runtime.GOOS == "windows" && strings.EqualFold(name, "NM_HOME")) {
-			return nil, fmt.Errorf("agent_env_scrub cannot remove NM_HOME: reserved for replay isolation")
-		}
 	}
 	global.AgentEnvScrub = localGlobal.AgentEnvScrub
 

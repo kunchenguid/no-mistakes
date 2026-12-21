@@ -236,6 +236,7 @@ func TestAgentEnvScrubOffLeavesTheEnvironmentUnchanged(t *testing.T) {
 
 func TestNewWithOptionsRefusesScrubbingReservedSettings(t *testing.T) {
 	for _, stamp := range []string{
+		"NM_HOME",
 		"NO_MISTAKES_GATE",
 		"COMPACT_ADVISER_DISABLE",
 		"GIT_EDITOR",
@@ -272,6 +273,7 @@ func TestNewWithOptionsRefusesScrubbingReservedSettings(t *testing.T) {
 
 func TestConfigRefusesEveryReservedSettingInAgentEnvScrub(t *testing.T) {
 	for _, stamp := range []string{
+		"NM_HOME",
 		"NO_MISTAKES_GATE",
 		"COMPACT_ADVISER_DISABLE",
 		"GIT_EDITOR",

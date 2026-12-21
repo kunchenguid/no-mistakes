@@ -118,6 +118,14 @@ func TestAgentEnvScrubSystemRoot(t *testing.T) {
 	}
 }
 
+func TestRovoProbeRefusesReservedEnvScrub(t *testing.T) {
+	for _, name := range []string{"NM_HOME", "NO_MISTAKES_GATE"} {
+		if _, err := probeRovoDevSupport(context.Background(), "unused", []string{"SSH_AUTH_SOCK", name}); err == nil || !strings.Contains(err.Error(), name) {
+			t.Errorf("probe with %s in scrub: err = %v, want a refusal naming it", name, err)
+		}
+	}
+}
+
 func TestRovoProbeAppliesEnvScrub(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX probe fixture")

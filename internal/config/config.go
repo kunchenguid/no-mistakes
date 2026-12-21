@@ -2147,6 +2147,9 @@ var probeRovoDevSupport = func(ctx context.Context, bin string, scrub []string) 
 		if runtime.GOOS == "windows" && agentEnvScrubKey(name) == "SYSTEMROOT" {
 			return false, fmt.Errorf("agent_env_scrub cannot remove SystemRoot on Windows")
 		}
+		if stamp, ok := reservedAgentEnvScrubName(name); ok {
+			return false, fmt.Errorf("agent_env_scrub cannot remove %s: reserved for no-mistakes subprocess settings", stamp)
+		}
 		cmd.Env = slices.DeleteFunc(cmd.Env, func(entry string) bool {
 			key, _, _ := strings.Cut(entry, "=")
 			return agentEnvScrubKey(key) == agentEnvScrubKey(name)
