@@ -56,7 +56,7 @@ func TestCodexAgentRunAppliesEnvScrub(t *testing.T) {
 	dir := t.TempDir()
 	capture := filepath.Join(dir, "env.txt")
 	bin := writeFakeCodex(t, dir, `#!/bin/sh
-sh -c 'printf "sock:%s pid:%s gate:%s\n" "${SSH_AUTH_SOCK:+set}" "${SSH_AGENT_PID:+set}" "$NO_MISTAKES_GATE"' > "$CAPTURE_FILE"
+sh -c 'printf "sock:%s pid:%s gate:%s\n" "${SSH_AUTH_SOCK+set}" "${SSH_AGENT_PID+set}" "$NO_MISTAKES_GATE"' > "$CAPTURE_FILE"
 printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"ok"}}'
 printf '%s\n' '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}'
 `, "")

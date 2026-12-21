@@ -39,7 +39,7 @@ func TestNewPipelineAgent_AppliesAgentEnvScrub(t *testing.T) {
 			capture := filepath.Join(dir, "env.txt")
 			bin := filepath.Join(dir, "codex")
 			script := "#!/bin/sh\n" +
-				"sh -c 'printf \"sock:%s pid:%s\\n\" \"${SSH_AUTH_SOCK:+set}\" \"${SSH_AGENT_PID:+set}\"' > \"$CAPTURE_FILE\"\n" +
+				"sh -c 'printf \"sock:%s pid:%s\\n\" \"${SSH_AUTH_SOCK+set}\" \"${SSH_AGENT_PID+set}\"' > \"$CAPTURE_FILE\"\n" +
 				"printf '%s\\n' '{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"ok\"}}'\n" +
 				"printf '%s\\n' '{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}'\n"
 			if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {

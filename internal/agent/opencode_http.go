@@ -36,6 +36,13 @@ func (a *opencodeAgent) ensureServer(ctx context.Context, cwd string, env []stri
 	options := managedServerOptions{}
 	var v2Client opencodeV2Client
 	if v2 {
+		blocked := map[string]bool{}
+		for _, name := range a.scrub {
+			blocked[envKey(name)] = true
+		}
+		if blocked[envKey("OPENCODE_PASSWORD")] && blocked[envKey("OPENCODE_SERVER_PASSWORD")] {
+			return "", fmt.Errorf("agent_env_scrub cannot remove both OpenCode 2 lease password variables")
+		}
 		health = "/api/info"
 		password := rand.Text()
 		v2Client.authorization = "Basic " + base64.StdEncoding.EncodeToString([]byte("opencode:"+password))

@@ -621,17 +621,17 @@ agent_env_scrub:
 | Type      | `enabled: bool`, `variables: []string`         |
 | Default   | Off. When enabled with no `variables`: `SSH_AUTH_SOCK`, `SSH_AGENT_PID` |
 
-- With `enabled: true` and no `variables` list, it removes `SSH_AUTH_SOCK` and `SSH_AGENT_PID`. An agent's shell then cannot use keys held in your ssh agent to connect to a remote host.
+- With `enabled: true` and no `variables` list, it removes `SSH_AUTH_SOCK` and `SSH_AGENT_PID`. This removes ambient environment-based access to your ssh agent; SSH config can still select a socket through `IdentityAgent`.
 - A `variables` list replaces the default list. To keep the ssh agent variables removed, name them too. For example, `[SSH_AUTH_SOCK, SSH_AGENT_PID, GH_TOKEN, GITHUB_TOKEN]` also keeps GitHub tokens from the environment away from agents.
-- Removal happens after the run's [forge profile](#forge_profiles) environment, the non-interactive Git settings, and each adapter's own additions, so none of them can put a removed variable back. On Windows, names match without regard to case.
-- It fails closed. The global config is refused, and no run starts, when `variables` is set without `enabled: true`, when `enabled: true` comes with an empty list, when a name is not a variable name (letters, digits, and `_`, not starting with a digit), or when a name is `NO_MISTAKES_GATE` or `COMPACT_ADVISER_DISABLE`, which no-mistakes always sets on agent subprocesses.
+- Removal happens after the run's [forge profile](#forge_profiles) environment, the non-interactive Git settings, and each adapter's own additions, so none of them can put a removed variable back. On Windows, names match without regard to case, and `SystemRoot` is refused because process startup restores it.
+- It fails closed. The global config is refused, and no run starts, when `variables` is set without `enabled: true`, when `enabled: true` comes with an empty list, when the block or its fields have invalid types (including null), when a name is not a variable name (letters, digits, and `_`, not starting with a digit), or when a name is `NO_MISTAKES_GATE` or `COMPACT_ADVISER_DISABLE`, which no-mistakes always sets on agent subprocesses.
 - `agent_env_scrub` is read from the global config only. Repository config, including the pushed branch's `.no-mistakes.yaml`, can never set it or turn it off; a repository config that names it is refused.
 
 What it does not do:
 
 - It does not change the daemon's own Git, provider CLI, and plugin calls. Push, PR, and CI keep their credentials. It also does not change configured commands such as `commands.test`.
 - It is not a sandbox. It removes environment variables only. An agent can still read every file your user can read, including private key files in `~/.ssh` (a key without a passphrase stays usable) and credential stores such as gh's config directory or the system keychain. For a hard boundary, use OS-level isolation.
-- Work inside an agent that needs a removed variable loses it. For example, an agent's own `git fetch` over ssh can no longer authenticate through the ssh agent.
+- Work inside an agent that needs a removed variable loses it. For example, an agent's own `git fetch` over ssh loses ambient environment-based ssh agent access.
 
 ### forge_profiles
 

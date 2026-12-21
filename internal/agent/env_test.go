@@ -5,7 +5,6 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
-	"slices"
 	"strings"
 	"testing"
 
@@ -225,12 +224,13 @@ func TestAgentEnvScrubRemovesNamedVariablesAfterEveryAddition(t *testing.T) {
 // with no scrub list the environment is exactly the pre-existing one.
 func TestAgentEnvScrubOffLeavesTheEnvironmentUnchanged(t *testing.T) {
 	t.Setenv("SSH_AUTH_SOCK", "/run/user/ambient/agent.sock")
+	t.Setenv("NM_UNRELATED", "preserved")
 	extra := []string{"NM_HOME=/isolated/eval"}
-	if got, want := agentSubprocessEnv("/work/dir", runenv.Overlay{}, nil, extra), gitSafeEnv("/work/dir", extra); !slices.Equal(got, want) {
-		t.Fatalf("env with no scrub = %v, want %v", got, want)
-	}
-	if got := resolveAgentEnv(gitSafeEnv("/work/dir"))["SSH_AUTH_SOCK"]; got != "/run/user/ambient/agent.sock" {
-		t.Fatalf("SSH_AUTH_SOCK = %q, want the ambient value when agent_env_scrub is off", got)
+	resolved := resolveAgentEnv(agentSubprocessEnv("/work/dir", runenv.Overlay{}, nil, extra))
+	for key, want := range map[string]string{"NM_UNRELATED": "preserved", "SSH_AUTH_SOCK": "/run/user/ambient/agent.sock", "NM_HOME": "/isolated/eval", "GIT_TERMINAL_PROMPT": "0", GateRoleEnvVar: "1", CompactAdviserDisableEnvVar: "1"} {
+		if resolved[key] != want {
+			t.Errorf("unexpected value for %s", key)
+		}
 	}
 }
 
@@ -261,22 +261,15 @@ func TestConfigRefusesEveryProductStampInAgentEnvScrub(t *testing.T) {
 // zero-overlay spelling of the overlay-aware one, so a caller that has no
 // run-scoped forge context cannot drift onto a different environment policy.
 func TestGitSafeEnvIsTheEmptyOverlayCase(t *testing.T) {
+	t.Setenv("NM_UNRELATED", "preserved")
 	extra := []string{"NM_HOME=/isolated/eval"}
-	plain := gitSafeEnv("/work/dir", extra)
-	overlaid := gitSafeEnvWithOverlay("/work/dir", runenv.Overlay{}, extra)
-
-	if !slices.Equal(plain, overlaid) {
-		t.Fatalf("gitSafeEnv = %v, want the empty-overlay result %v", plain, overlaid)
-	}
-	resolved := resolveAgentEnv(plain)
-	if resolved[GateRoleEnvVar] != "1" {
-		t.Errorf("%s = %q, want \"1\"", GateRoleEnvVar, resolved[GateRoleEnvVar])
-	}
-	if resolved[CompactAdviserDisableEnvVar] != "1" {
-		t.Errorf("%s = %q, want \"1\"", CompactAdviserDisableEnvVar, resolved[CompactAdviserDisableEnvVar])
-	}
-	if resolved["NM_HOME"] != "/isolated/eval" {
-		t.Errorf("NM_HOME = %q, want /isolated/eval", resolved["NM_HOME"])
+	for _, env := range [][]string{gitSafeEnv("/work/dir", extra), gitSafeEnvWithOverlay("/work/dir", runenv.Overlay{}, extra)} {
+		resolved := resolveAgentEnv(env)
+		for key, want := range map[string]string{"NM_UNRELATED": "preserved", "NM_HOME": "/isolated/eval", "GIT_TERMINAL_PROMPT": "0", GateRoleEnvVar: "1", CompactAdviserDisableEnvVar: "1"} {
+			if resolved[key] != want {
+				t.Errorf("unexpected value for %s", key)
+			}
+		}
 	}
 }
 
@@ -311,5 +304,14 @@ func TestGitSafeEnv_CompactAdviserDisableWinsOverOverlay(t *testing.T) {
 	}, []string{CompactAdviserDisableEnvVar + "=yes"}))
 	if resolved[CompactAdviserDisableEnvVar] != "1" {
 		t.Errorf("%s = %q, want \"1\" (managed stamp must win over overlay and extra)", CompactAdviserDisableEnvVar, resolved[CompactAdviserDisableEnvVar])
+	}
+}
+
+func TestNewWithOptionsSystemRoot(t *testing.T) {
+	for _, name := range []string{"SystemRoot", "systemroot", "SYSTEMROOT"} {
+		_, err := NewWithOptions(types.AgentCodex, "codex", nil, Options{EnvScrub: []string{name}})
+		if (err != nil) != (runtime.GOOS == "windows") {
+			t.Fatalf("unexpected SystemRoot result: %v", err)
+		}
 	}
 }

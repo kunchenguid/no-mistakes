@@ -252,6 +252,7 @@ func replayOne(ctx context.Context, store *Store, c Case, session Session, candi
 		evaluation.CompletedAt = time.Now().Unix()
 		return evaluation
 	}
+
 	cfg.Agent = candidate.Agent
 	cfg.Agents = []types.AgentName{candidate.Agent}
 
@@ -474,6 +475,16 @@ func replayConfig(ctx context.Context, c Case, workDir string) (*config.Config, 
 	if err != nil {
 		return nil, fmt.Errorf("load captured global config: %w", err)
 	}
+	localPaths, err := paths.New()
+	if err != nil {
+		return nil, fmt.Errorf("resolve local config: %w", err)
+	}
+	localGlobal, err := config.LoadGlobal(localPaths.ConfigFile())
+	if err != nil {
+		return nil, fmt.Errorf("load local config: %w", err)
+	}
+	global.AgentEnvScrub = localGlobal.AgentEnvScrub
+
 	repoBytes, err := os.ReadFile(filepath.Join(c.Dir, "config", "repo-config.yaml"))
 	if err != nil {
 		return nil, fmt.Errorf("read captured repo config: %w", err)

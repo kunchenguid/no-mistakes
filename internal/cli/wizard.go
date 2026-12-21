@@ -76,6 +76,7 @@ func (s *wizardAgentSuggester) ensure(ctx context.Context) error {
 		ag, err := s.new(s.cfg.Agent, s.cfg.AgentPath(), s.cfg.AgentArgs(), agent.Options{
 			ACPRegistryOverrides: s.cfg.ACPRegistryOverrides,
 			Profile:              s.cfg.AgentProfile(),
+			EnvScrub:             s.cfg.AgentEnvScrub,
 		})
 		if err != nil {
 			s.err = fmt.Errorf("create agent: %w", err)

@@ -318,7 +318,7 @@ type globalConfigRaw struct {
 	AgentPathOverride         map[string]string          `yaml:"agent_path_override"`
 	AgentArgsOverride         map[string][]string        `yaml:"agent_args_override"`
 	AgentConfig               map[string]agentProfileRaw `yaml:"agent_config"`
-	AgentEnvScrub             agentEnvScrubRaw           `yaml:"agent_env_scrub"`
+	AgentEnvScrub             yaml.Node                  `yaml:"agent_env_scrub"`
 	QuotaRouting              QuotaRoutingRaw            `yaml:"quota_routing"`
 	ReviewAgents              map[string]ReviewAgent     `yaml:"review_agents"`
 	WorktreeRoots             map[string]string          `yaml:"worktree_roots"`
@@ -1736,7 +1736,7 @@ forgejo_axi_path: forgejo-axi
 
 # Optional: remove named environment variables from every agent subprocess.
 # Off by default. With no variables list it removes SSH_AUTH_SOCK and
-# SSH_AGENT_PID, so agent shells cannot use keys held in your ssh agent.
+# SSH_AGENT_PID, removing ambient environment-based ssh agent access.
 # See docs/src/content/docs/reference/global-config.md#agent_env_scrub.
 # agent_env_scrub:
 #   enabled: true
@@ -2136,11 +2136,21 @@ func isACPAgent(name types.AgentName) bool {
 	return ok
 }
 
-var probeRovoDevSupport = func(ctx context.Context, bin string) (bool, error) {
+var probeRovoDevSupport = func(ctx context.Context, bin string, scrub []string) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 
 	cmd := exec.CommandContext(ctx, bin, "rovodev", "--help")
+	cmd.Env = os.Environ()
+	for _, name := range scrub {
+		if runtime.GOOS == "windows" && agentEnvScrubKey(name) == "SYSTEMROOT" {
+			return false, fmt.Errorf("agent_env_scrub cannot remove SystemRoot on Windows")
+		}
+		cmd.Env = slices.DeleteFunc(cmd.Env, func(entry string) bool {
+			key, _, _ := strings.Cut(entry, "=")
+			return agentEnvScrubKey(key) == agentEnvScrubKey(name)
+		})
+	}
 	winproc.Harden(cmd)
 	output, err := cmd.CombinedOutput()
 	if err == nil {
@@ -2232,7 +2242,7 @@ func (c *Config) resolveAutoAgent(ctx context.Context, lookPath func(string) (st
 		resolvedBin, err := lookPath(bin)
 		if err == nil {
 			if name == types.AgentRovoDev && !types.IsRovoCLIBinary(resolvedBin) {
-				ok, probeErr := probeRovoDevSupport(ctx, resolvedBin)
+				ok, probeErr := probeRovoDevSupport(ctx, resolvedBin, c.AgentEnvScrub)
 				if probeErr != nil {
 					return "", probeErr
 				}
@@ -2326,7 +2336,7 @@ func (c *Config) resolveConfiguredAgent(ctx context.Context, name types.AgentNam
 		return "", false, bin, fmt.Errorf("resolve %s agent from %q: %w", name, bin, err)
 	}
 	if name == types.AgentRovoDev && !types.IsRovoCLIBinary(resolvedBin) {
-		ok, probeErr := probeRovoDevSupport(ctx, resolvedBin)
+		ok, probeErr := probeRovoDevSupport(ctx, resolvedBin, c.AgentEnvScrub)
 		if probeErr != nil {
 			return "", false, bin, probeErr
 		}

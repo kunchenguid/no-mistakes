@@ -3,6 +3,7 @@ package agent
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -86,22 +87,17 @@ func TestStartServerWithPortAppliesForgeEnvironment(t *testing.T) {
 func TestStartServerWithPortAppliesEnvScrub(t *testing.T) {
 	dir := t.TempDir()
 	capture := filepath.Join(dir, "env.txt")
-	name := "fake-server"
-	script := "#!/bin/sh\nprintf 'sock:%s pid:%s gate:%s\\n' \"${SSH_AUTH_SOCK:+set}\" \"${SSH_AGENT_PID:+set}\" \"$NO_MISTAKES_GATE\" > \"$CAPTURE_FILE\"\nexit 1\n"
-	if runtime.GOOS == "windows" {
-		name += ".cmd"
-		script = "@echo off\r\nset SOCKSTATE=\r\nset PIDSTATE=\r\nif defined SSH_AUTH_SOCK set SOCKSTATE=set\r\nif defined SSH_AGENT_PID set PIDSTATE=set\r\necho sock:%SOCKSTATE% pid:%PIDSTATE% gate:%NO_MISTAKES_GATE%>\"%CAPTURE_FILE%\"\r\nexit /b 1\r\n"
-	}
-	bin := filepath.Join(dir, name)
-	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+	bin, err := os.Executable()
+	if err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("SSH_AUTH_SOCK", "/run/user/ambient/agent.sock")
 
-	_, err := startServerWithPort(context.Background(), "test", bin, nil, dir, "/healthcheck", 1, newSubprocessContext(runenv.Overlay{
+	_, err = startServerWithPort(context.Background(), "test", bin, []string{"-test.run=^TestManagedServerEnvProbe$"}, dir, "/healthcheck", 1, newSubprocessContext(runenv.Overlay{
 		Set: map[string]string{
-			"CAPTURE_FILE":  capture,
-			"SSH_AGENT_PID": "4242",
+			"CAPTURE_FILE":             capture,
+			"NM_TEST_SERVER_ENV_PROBE": "1",
+			"SSH_AGENT_PID":            "4242",
 		},
 	}, []string{"SSH_AUTH_SOCK", "SSH_AGENT_PID"}), []string{"SSH_AUTH_SOCK=/tmp/adapter.sock"})
 	if err == nil {
@@ -111,7 +107,7 @@ func TestStartServerWithPortAppliesEnvScrub(t *testing.T) {
 	if readErr != nil {
 		t.Fatal(readErr)
 	}
-	if got := strings.TrimSpace(string(data)); got != "sock: pid: gate:1" {
+	if got := strings.TrimSpace(string(data)); got != "sock:false pid:false gate:1" {
 		t.Fatalf("managed server environment = %q, want both ssh agent variables removed and the gate marker kept", got)
 	}
 }
@@ -322,4 +318,17 @@ func TestManagedServerShutdown_RemovesPIDFile(t *testing.T) {
 	if _, err := os.Stat(pidFile); !os.IsNotExist(err) {
 		t.Errorf("pid file should be removed after shutdown, got err=%v", err)
 	}
+}
+
+func TestManagedServerEnvProbe(t *testing.T) {
+	if os.Getenv("NM_TEST_SERVER_ENV_PROBE") != "1" {
+		return
+	}
+	_, sock := os.LookupEnv("SSH_AUTH_SOCK")
+	_, pid := os.LookupEnv("SSH_AGENT_PID")
+	data := fmt.Sprintf("sock:%t pid:%t gate:%s", sock, pid, os.Getenv(GateRoleEnvVar))
+	if err := os.WriteFile(os.Getenv("CAPTURE_FILE"), []byte(data), 0600); err != nil {
+		os.Exit(2)
+	}
+	os.Exit(1)
 }

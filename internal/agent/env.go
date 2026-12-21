@@ -56,6 +56,9 @@ func (c subprocessContext) gitSafeEnv(dir string, extra ...[]string) []string {
 // not happen.
 func validateEnvScrub(names []string) error {
 	for _, name := range names {
+		if runtime.GOOS == "windows" && envKey(name) == "SYSTEMROOT" {
+			return fmt.Errorf("agent_env_scrub cannot remove SystemRoot on Windows")
+		}
 		for _, stamp := range []string{GateRoleEnvVar, CompactAdviserDisableEnvVar} {
 			if envKey(name) == envKey(stamp) {
 				return fmt.Errorf("agent_env_scrub cannot remove %s: no-mistakes sets it on every agent subprocess", stamp)
