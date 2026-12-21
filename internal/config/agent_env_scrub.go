@@ -14,13 +14,31 @@ import (
 // enabled without its own variables list: ambient ssh agent socket and pid access.
 var DefaultAgentEnvScrubVariables = []string{"SSH_AUTH_SOCK", "SSH_AGENT_PID"}
 
-// agentEnvScrubStamps are the variables no-mistakes sets on every agent
-// subprocess after the scrub runs (agent.GateRoleEnvVar and
-// agent.CompactAdviserDisableEnvVar; config cannot import agent). A list that
-// names one could never take effect, so it is refused rather than accepted as
-// a removal that does not happen. internal/agent's
-// TestConfigRefusesEveryProductStampInAgentEnvScrub keeps the two lists equal.
-var agentEnvScrubStamps = []string{"NO_MISTAKES_GATE", "COMPACT_ADVISER_DISABLE"}
+var agentEnvScrubReserved = []string{
+	"NO_MISTAKES_GATE",
+	"COMPACT_ADVISER_DISABLE",
+	"GIT_EDITOR",
+	"GIT_SEQUENCE_EDITOR",
+	"GIT_TERMINAL_PROMPT",
+	"GIT_OPTIONAL_LOCKS",
+	"PWD",
+	"GROK_MEMORY",
+	"GROK_DISABLE_AUTOUPDATER",
+	"GROK_CLAUDE_SKILLS_ENABLED",
+	"GROK_CLAUDE_RULES_ENABLED",
+	"GROK_CLAUDE_AGENTS_ENABLED",
+	"GROK_CLAUDE_MCPS_ENABLED",
+	"GROK_CLAUDE_HOOKS_ENABLED",
+	"GROK_CLAUDE_SESSIONS_ENABLED",
+	"GROK_CURSOR_SKILLS_ENABLED",
+	"GROK_CURSOR_RULES_ENABLED",
+	"GROK_CURSOR_AGENTS_ENABLED",
+	"GROK_CURSOR_MCPS_ENABLED",
+	"GROK_CURSOR_HOOKS_ENABLED",
+	"GROK_CURSOR_SESSIONS_ENABLED",
+	"OPENCODE_PASSWORD",
+	"OPENCODE_SERVER_PASSWORD",
+}
 
 var agentEnvScrubName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
@@ -93,9 +111,9 @@ func resolveAgentEnvScrub(node yaml.Node) ([]string, error) {
 		if runtime.GOOS == "windows" && key == "SYSTEMROOT" {
 			return nil, fmt.Errorf("agent_env_scrub.variables cannot remove SystemRoot on Windows")
 		}
-		for _, stamp := range agentEnvScrubStamps {
+		for _, stamp := range agentEnvScrubReserved {
 			if key == agentEnvScrubKey(stamp) {
-				return nil, fmt.Errorf("agent_env_scrub.variables: %s cannot be removed; no-mistakes sets it on every agent subprocess", stamp)
+				return nil, fmt.Errorf("agent_env_scrub.variables: %s cannot be removed; reserved for no-mistakes subprocess settings", stamp)
 			}
 		}
 		if _, dup := seen[key]; dup {

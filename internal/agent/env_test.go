@@ -196,12 +196,12 @@ func TestAgentEnvScrubRemovesNamedVariablesAfterEveryAddition(t *testing.T) {
 	t.Setenv("HOME", "/home/operator")
 	env := agentSubprocessEnv("/work/dir", runenv.Overlay{
 		Set: map[string]string{"SSH_AGENT_PID": "4242", "GH_CONFIG_DIR": "/profiles/personal"},
-	}, []string{"SSH_AUTH_SOCK", "SSH_AGENT_PID", "GROK_MEMORY"}, []string{"SSH_AUTH_SOCK=/tmp/adapter.sock"}, []string{"GROK_MEMORY=0", "GROK_DISABLE_AUTOUPDATER=1"})
+	}, []string{"SSH_AUTH_SOCK", "SSH_AGENT_PID", "NM_ADAPTER_OPTION"}, []string{"SSH_AUTH_SOCK=/tmp/adapter.sock"}, []string{"NM_ADAPTER_OPTION=0", "GROK_DISABLE_AUTOUPDATER=1"})
 
 	for _, entry := range env {
 		key, _, _ := strings.Cut(entry, "=")
 		switch key {
-		case "SSH_AUTH_SOCK", "SSH_AGENT_PID", "GROK_MEMORY":
+		case "SSH_AUTH_SOCK", "SSH_AGENT_PID", "NM_ADAPTER_OPTION":
 			t.Errorf("scrubbed variable survived: %s", entry)
 		}
 	}
@@ -234,22 +234,66 @@ func TestAgentEnvScrubOffLeavesTheEnvironmentUnchanged(t *testing.T) {
 	}
 }
 
-// TestNewWithOptionsRefusesScrubbingAProductStamp: the stamps are appended
-// after the scrub, so a list naming one would report a removal that never
-// happens. The constructor every caller reaches refuses it.
-func TestNewWithOptionsRefusesScrubbingAProductStamp(t *testing.T) {
-	for _, stamp := range []string{GateRoleEnvVar, CompactAdviserDisableEnvVar} {
-		if _, err := NewWithOptions(types.AgentCodex, "codex", nil, Options{EnvScrub: []string{"SSH_AUTH_SOCK", stamp}}); err == nil || !strings.Contains(err.Error(), stamp) {
-			t.Errorf("NewWithOptions with %s in EnvScrub: err = %v, want a refusal naming it", stamp, err)
+func TestNewWithOptionsRefusesScrubbingReservedSettings(t *testing.T) {
+	for _, stamp := range []string{
+		"NO_MISTAKES_GATE",
+		"COMPACT_ADVISER_DISABLE",
+		"GIT_EDITOR",
+		"GIT_SEQUENCE_EDITOR",
+		"GIT_TERMINAL_PROMPT",
+		"GIT_OPTIONAL_LOCKS",
+		"PWD",
+		"GROK_MEMORY",
+		"GROK_DISABLE_AUTOUPDATER",
+		"GROK_CLAUDE_SKILLS_ENABLED",
+		"GROK_CLAUDE_RULES_ENABLED",
+		"GROK_CLAUDE_AGENTS_ENABLED",
+		"GROK_CLAUDE_MCPS_ENABLED",
+		"GROK_CLAUDE_HOOKS_ENABLED",
+		"GROK_CLAUDE_SESSIONS_ENABLED",
+		"GROK_CURSOR_SKILLS_ENABLED",
+		"GROK_CURSOR_RULES_ENABLED",
+		"GROK_CURSOR_AGENTS_ENABLED",
+		"GROK_CURSOR_MCPS_ENABLED",
+		"GROK_CURSOR_HOOKS_ENABLED",
+		"GROK_CURSOR_SESSIONS_ENABLED",
+		"OPENCODE_PASSWORD",
+		"OPENCODE_SERVER_PASSWORD",
+	} {
+		for _, name := range []types.AgentName{types.AgentClaude, types.AgentCodex, types.AgentGrok, types.AgentRovoDev, types.AgentOpenCode, types.AgentPi, types.AgentCopilot, types.AgentAntigravity, types.AgentName("acp:cursor")} {
+			if _, err := NewWithOptions(name, "unused", nil, Options{EnvScrub: []string{"SSH_AUTH_SOCK", stamp}}); err == nil || !strings.Contains(err.Error(), stamp) {
+				t.Errorf("NewWithOptions %s with %s in EnvScrub: err = %v, want a refusal naming it", name, stamp, err)
+			}
 		}
 	}
 }
 
-// TestConfigRefusesEveryProductStampInAgentEnvScrub keeps config's own copy of
-// the stamp names (config cannot import agent) equal to the constants here, so
-// a bad list fails at config load and not only when the first agent starts.
-func TestConfigRefusesEveryProductStampInAgentEnvScrub(t *testing.T) {
-	for _, stamp := range []string{GateRoleEnvVar, CompactAdviserDisableEnvVar} {
+func TestConfigRefusesEveryReservedSettingInAgentEnvScrub(t *testing.T) {
+	for _, stamp := range []string{
+		"NO_MISTAKES_GATE",
+		"COMPACT_ADVISER_DISABLE",
+		"GIT_EDITOR",
+		"GIT_SEQUENCE_EDITOR",
+		"GIT_TERMINAL_PROMPT",
+		"GIT_OPTIONAL_LOCKS",
+		"PWD",
+		"GROK_MEMORY",
+		"GROK_DISABLE_AUTOUPDATER",
+		"GROK_CLAUDE_SKILLS_ENABLED",
+		"GROK_CLAUDE_RULES_ENABLED",
+		"GROK_CLAUDE_AGENTS_ENABLED",
+		"GROK_CLAUDE_MCPS_ENABLED",
+		"GROK_CLAUDE_HOOKS_ENABLED",
+		"GROK_CLAUDE_SESSIONS_ENABLED",
+		"GROK_CURSOR_SKILLS_ENABLED",
+		"GROK_CURSOR_RULES_ENABLED",
+		"GROK_CURSOR_AGENTS_ENABLED",
+		"GROK_CURSOR_MCPS_ENABLED",
+		"GROK_CURSOR_HOOKS_ENABLED",
+		"GROK_CURSOR_SESSIONS_ENABLED",
+		"OPENCODE_PASSWORD",
+		"OPENCODE_SERVER_PASSWORD",
+	} {
 		_, err := config.LoadGlobalFromBytes([]byte("agent_env_scrub:\n  enabled: true\n  variables: [" + stamp + "]\n"))
 		if err == nil || !strings.Contains(err.Error(), stamp) {
 			t.Errorf("LoadGlobalFromBytes with %s in agent_env_scrub.variables: err = %v, want a refusal naming it", stamp, err)
@@ -312,6 +356,34 @@ func TestNewWithOptionsSystemRoot(t *testing.T) {
 		_, err := NewWithOptions(types.AgentCodex, "codex", nil, Options{EnvScrub: []string{name}})
 		if (err != nil) != (runtime.GOOS == "windows") {
 			t.Fatalf("unexpected SystemRoot result: %v", err)
+		}
+	}
+}
+
+func TestNewWithOptionsRefusesScrubbingRunEnvironment(t *testing.T) {
+	for _, variable := range []string{"GH_TOKEN", "GH_ENTERPRISE_TOKEN", "GH_CONFIG_DIR", "GLAB_CONFIG_DIR"} {
+		for _, name := range []types.AgentName{types.AgentClaude, types.AgentCodex, types.AgentGrok, types.AgentRovoDev, types.AgentOpenCode, types.AgentPi, types.AgentCopilot, types.AgentAntigravity, types.AgentName("acp:cursor")} {
+			t.Run(string(name)+"/"+variable, func(t *testing.T) {
+				for _, key := range []string{variable, strings.ToLower(variable)} {
+					created, err := NewWithOptions(name, "unused", nil, Options{Environment: runenv.Overlay{Set: map[string]string{key: "private-value"}}, EnvScrub: []string{variable}})
+					if created != nil {
+						created.Close()
+					}
+					conflict := key == variable || runtime.GOOS == "windows"
+					if conflict {
+						if err == nil || !strings.Contains(err.Error(), "reserved") || strings.Contains(err.Error(), "private-value") {
+							t.Fatalf("expected safe conflict refusal: %v", err)
+						}
+					} else if err != nil {
+						t.Fatalf("case-sensitive non-conflict refused: %v", err)
+					}
+				}
+				ag, err := NewWithOptions(name, "unused", nil, Options{EnvScrub: []string{variable}})
+				if err != nil {
+					t.Fatalf("ambient-only scrub refused: %v", err)
+				}
+				ag.Close()
+			})
 		}
 	}
 }

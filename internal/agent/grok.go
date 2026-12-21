@@ -83,8 +83,6 @@ func (a *grokAgent) runOnce(ctx context.Context, opts RunOpts) (*Result, error) 
 	args := a.buildArgs(promptPath, opts.JSONSchema, resumeID)
 	cmd := exec.CommandContext(ctx, a.bin, args...)
 	cmd.Dir = opts.CWD
-	// Passed as an addition, not appended after, so agent_env_scrub still
-	// applies to these names.
 	cmd.Env = a.gitSafeEnv(opts.CWD, opts.Env, []string{
 		"GROK_MEMORY=0",
 		"GROK_DISABLE_AUTOUPDATER=1",

@@ -1363,7 +1363,7 @@ func NewWithOptions(name types.AgentName, bin string, extraArgs []string, opts O
 		return nil, err
 	}
 	// The same funnel refuses a scrub list that could never take effect.
-	if err := validateEnvScrub(opts.EnvScrub); err != nil {
+	if err := validateEnvScrub(opts.EnvScrub, opts.Environment); err != nil {
 		return nil, err
 	}
 	sub := newSubprocessContext(opts.Environment, opts.EnvScrub)

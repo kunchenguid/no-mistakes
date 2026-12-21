@@ -68,3 +68,16 @@ func TestNewPipelineAgent_AppliesAgentEnvScrub(t *testing.T) {
 		})
 	}
 }
+
+func TestNewPipelineAgentRefusesScrubbingPinnedIdentity(t *testing.T) {
+	for _, variable := range []string{"GH_TOKEN", "GH_ENTERPRISE_TOKEN", "GH_CONFIG_DIR", "GLAB_CONFIG_DIR"} {
+		cfg := &config.Config{Agent: types.AgentCodex, AgentEnvScrub: []string{variable}}
+		ag, _, err := newPipelineAgent(context.Background(), cfg, t.TempDir(), func(name string) (string, error) { return name, nil }, runenv.Overlay{Set: map[string]string{variable: "private-value"}}, nil)
+		if ag != nil {
+			ag.Close()
+		}
+		if err == nil || !strings.Contains(err.Error(), "reserved") || strings.Contains(err.Error(), "private-value") {
+			t.Fatalf("expected pinned identity refusal: %v", err)
+		}
+	}
+}

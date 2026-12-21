@@ -50,18 +50,43 @@ func (c subprocessContext) gitSafeEnv(dir string, extra ...[]string) []string {
 	return agentSubprocessEnv(dir, c.environment, c.scrub, extra...)
 }
 
-// validateEnvScrub refuses an agent_env_scrub list that names a variable
-// no-mistakes stamps onto every agent subprocess after the scrub runs. Such a
-// name could never be removed, so accepting it would report a removal that did
-// not happen.
-func validateEnvScrub(names []string) error {
+func validateEnvScrub(names []string, environment runenv.Overlay) error {
 	for _, name := range names {
 		if runtime.GOOS == "windows" && envKey(name) == "SYSTEMROOT" {
 			return fmt.Errorf("agent_env_scrub cannot remove SystemRoot on Windows")
 		}
-		for _, stamp := range []string{GateRoleEnvVar, CompactAdviserDisableEnvVar} {
+		for _, stamp := range []string{
+			GateRoleEnvVar,
+			CompactAdviserDisableEnvVar,
+			"GIT_EDITOR",
+			"GIT_SEQUENCE_EDITOR",
+			"GIT_TERMINAL_PROMPT",
+			"GIT_OPTIONAL_LOCKS",
+			"PWD",
+			"GROK_MEMORY",
+			"GROK_DISABLE_AUTOUPDATER",
+			"GROK_CLAUDE_SKILLS_ENABLED",
+			"GROK_CLAUDE_RULES_ENABLED",
+			"GROK_CLAUDE_AGENTS_ENABLED",
+			"GROK_CLAUDE_MCPS_ENABLED",
+			"GROK_CLAUDE_HOOKS_ENABLED",
+			"GROK_CLAUDE_SESSIONS_ENABLED",
+			"GROK_CURSOR_SKILLS_ENABLED",
+			"GROK_CURSOR_RULES_ENABLED",
+			"GROK_CURSOR_AGENTS_ENABLED",
+			"GROK_CURSOR_MCPS_ENABLED",
+			"GROK_CURSOR_HOOKS_ENABLED",
+			"GROK_CURSOR_SESSIONS_ENABLED",
+			"OPENCODE_PASSWORD",
+			"OPENCODE_SERVER_PASSWORD",
+		} {
 			if envKey(name) == envKey(stamp) {
-				return fmt.Errorf("agent_env_scrub cannot remove %s: no-mistakes sets it on every agent subprocess", stamp)
+				return fmt.Errorf("agent_env_scrub cannot remove %s: reserved for no-mistakes subprocess settings", stamp)
+			}
+		}
+		for key := range environment.Set {
+			if envKey(name) == envKey(key) {
+				return fmt.Errorf("agent_env_scrub cannot remove %s: reserved by the run environment", key)
 			}
 		}
 	}
