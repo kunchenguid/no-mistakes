@@ -2363,7 +2363,8 @@ func (c *Config) resolveRovoDev(ctx context.Context, lookPath func(string) (stri
 
 // AgentPath returns the binary path for the configured agent.
 // ACP agents and ACP aliases use acpx_path if set, otherwise acpx.
-// Native agents use agent_path_override if set, otherwise the default binary name.
+// Native agents use agent_path_override if set, otherwise the default binary
+// name, except that rovodev uses the Rovo CLI when ResolveAgent fell back to it.
 func (c *Config) AgentPath() string {
 	return c.AgentPathFor(c.Agent)
 }
