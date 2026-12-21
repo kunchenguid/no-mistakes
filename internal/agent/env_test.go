@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/kunchenguid/no-mistakes/internal/config"
 	"github.com/kunchenguid/no-mistakes/internal/runenv"
 	"github.com/kunchenguid/no-mistakes/internal/types"
 )
@@ -120,11 +121,13 @@ func TestGitSafeEnvIsObservedBySpawnedProcess(t *testing.T) {
 // environment every adapter NewWithOptions can build. Native one-shot adapters
 // spawn their command directly, OpenCode and Rovo Dev hand the same overlay to
 // the shared managed-server launcher, and Cursor plus arbitrary ACP targets go
-// through acpx - so the containment marker, compact-adviser disable flag, and
-// the run-scoped forge overlay are asserted per adapter rather than trusted
-// to stay in sync.
+// through acpx - so the containment marker, compact-adviser disable flag, the
+// run-scoped forge overlay, and the operator's agent_env_scrub list are
+// asserted per adapter rather than trusted to stay in sync.
 func TestEverySupportedAdapterCarriesTheRunOverlayAndGateMarker(t *testing.T) {
 	t.Setenv("GH_TOKEN", "ambient-must-not-leak")
+	t.Setenv("SSH_AUTH_SOCK", "/run/user/ambient/agent.sock")
+	t.Setenv("SSH_AGENT_PID", "4242")
 	t.Setenv(GateRoleEnvVar, "0")
 	t.Setenv(CompactAdviserDisableEnvVar, "0")
 
@@ -147,13 +150,12 @@ func TestEverySupportedAdapterCarriesTheRunOverlayAndGateMarker(t *testing.T) {
 		types.AgentName("acp:some-target"),
 	} {
 		t.Run(string(name), func(t *testing.T) {
-			created, err := NewWithOptions(name, "fake-bin", nil, Options{Environment: overlay})
+			created, err := NewWithOptions(name, "fake-bin", nil, Options{Environment: overlay, EnvScrub: []string{"SSH_AUTH_SOCK", "SSH_AGENT_PID"}})
 			if err != nil {
 				t.Fatalf("NewWithOptions(%s): %v", name, err)
 			}
 			scoped, ok := created.(interface {
 				gitSafeEnv(dir string, extra ...[]string) []string
-				overlay() runenv.Overlay
 			})
 			if !ok {
 				t.Fatalf("%s (%T) does not carry the run-scoped subprocess context", name, created)
@@ -173,17 +175,85 @@ func TestEverySupportedAdapterCarriesTheRunOverlayAndGateMarker(t *testing.T) {
 				t.Errorf("%s = %q, want \"1\"", CompactAdviserDisableEnvVar, got)
 			}
 
-			// The managed-server route reaches its child through this overlay;
-			// TestStartServerWithPortAppliesForgeEnvironment spawns the process
-			// that observes it.
-			handed := scoped.overlay()
-			if got := handed.Set["GH_CONFIG_DIR"]; got != "/profiles/personal" {
-				t.Errorf("overlay handed to the managed-server launcher set GH_CONFIG_DIR=%q", got)
+			for _, scrubbed := range []string{"SSH_AUTH_SOCK", "SSH_AGENT_PID"} {
+				if _, leaked := resolved[scrubbed]; leaked {
+					t.Errorf("agent_env_scrub variable %s survived into the agent environment", scrubbed)
+				}
 			}
-			if len(handed.Unset) != 1 || handed.Unset[0] != "GH_TOKEN" {
-				t.Errorf("overlay handed to the managed-server launcher unsets %v, want [GH_TOKEN]", handed.Unset)
-			}
+			// The managed-server route hands this same subprocess context to
+			// the shared launcher; TestStartServerWithPortAppliesForgeEnvironment
+			// and TestStartServerWithPortAppliesEnvScrub spawn the process that
+			// observes it.
 		})
+	}
+}
+
+// TestAgentEnvScrubRemovesNamedVariablesAfterEveryAddition pins the ordering
+// that makes agent_env_scrub fail closed: a named variable is gone whether it
+// came from the daemon environment, the run overlay, or an adapter addition,
+// while unrelated variables and the two product stamps survive.
+func TestAgentEnvScrubRemovesNamedVariablesAfterEveryAddition(t *testing.T) {
+	t.Setenv("SSH_AUTH_SOCK", "/run/user/ambient/agent.sock")
+	t.Setenv("HOME", "/home/operator")
+	env := agentSubprocessEnv("/work/dir", runenv.Overlay{
+		Set: map[string]string{"SSH_AGENT_PID": "4242", "GH_CONFIG_DIR": "/profiles/personal"},
+	}, []string{"SSH_AUTH_SOCK", "SSH_AGENT_PID", "GROK_MEMORY"}, []string{"SSH_AUTH_SOCK=/tmp/adapter.sock"}, []string{"GROK_MEMORY=0", "GROK_DISABLE_AUTOUPDATER=1"})
+
+	for _, entry := range env {
+		key, _, _ := strings.Cut(entry, "=")
+		switch key {
+		case "SSH_AUTH_SOCK", "SSH_AGENT_PID", "GROK_MEMORY":
+			t.Errorf("scrubbed variable survived: %s", entry)
+		}
+	}
+	resolved := resolveAgentEnv(env)
+	for key, want := range map[string]string{
+		"HOME":                      "/home/operator",
+		"GH_CONFIG_DIR":             "/profiles/personal",
+		"GROK_DISABLE_AUTOUPDATER":  "1",
+		"GIT_TERMINAL_PROMPT":       "0",
+		GateRoleEnvVar:              "1",
+		CompactAdviserDisableEnvVar: "1",
+	} {
+		if got := resolved[key]; got != want {
+			t.Errorf("%s = %q, want %q", key, got, want)
+		}
+	}
+}
+
+// TestAgentEnvScrubOffLeavesTheEnvironmentUnchanged keeps the opt-in contract:
+// with no scrub list the environment is exactly the pre-existing one.
+func TestAgentEnvScrubOffLeavesTheEnvironmentUnchanged(t *testing.T) {
+	t.Setenv("SSH_AUTH_SOCK", "/run/user/ambient/agent.sock")
+	extra := []string{"NM_HOME=/isolated/eval"}
+	if got, want := agentSubprocessEnv("/work/dir", runenv.Overlay{}, nil, extra), gitSafeEnv("/work/dir", extra); !slices.Equal(got, want) {
+		t.Fatalf("env with no scrub = %v, want %v", got, want)
+	}
+	if got := resolveAgentEnv(gitSafeEnv("/work/dir"))["SSH_AUTH_SOCK"]; got != "/run/user/ambient/agent.sock" {
+		t.Fatalf("SSH_AUTH_SOCK = %q, want the ambient value when agent_env_scrub is off", got)
+	}
+}
+
+// TestNewWithOptionsRefusesScrubbingAProductStamp: the stamps are appended
+// after the scrub, so a list naming one would report a removal that never
+// happens. The constructor every caller reaches refuses it.
+func TestNewWithOptionsRefusesScrubbingAProductStamp(t *testing.T) {
+	for _, stamp := range []string{GateRoleEnvVar, CompactAdviserDisableEnvVar} {
+		if _, err := NewWithOptions(types.AgentCodex, "codex", nil, Options{EnvScrub: []string{"SSH_AUTH_SOCK", stamp}}); err == nil || !strings.Contains(err.Error(), stamp) {
+			t.Errorf("NewWithOptions with %s in EnvScrub: err = %v, want a refusal naming it", stamp, err)
+		}
+	}
+}
+
+// TestConfigRefusesEveryProductStampInAgentEnvScrub keeps config's own copy of
+// the stamp names (config cannot import agent) equal to the constants here, so
+// a bad list fails at config load and not only when the first agent starts.
+func TestConfigRefusesEveryProductStampInAgentEnvScrub(t *testing.T) {
+	for _, stamp := range []string{GateRoleEnvVar, CompactAdviserDisableEnvVar} {
+		_, err := config.LoadGlobalFromBytes([]byte("agent_env_scrub:\n  enabled: true\n  variables: [" + stamp + "]\n"))
+		if err == nil || !strings.Contains(err.Error(), stamp) {
+			t.Errorf("LoadGlobalFromBytes with %s in agent_env_scrub.variables: err = %v, want a refusal naming it", stamp, err)
+		}
 	}
 }
 

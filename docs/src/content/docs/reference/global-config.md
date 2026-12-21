@@ -36,6 +36,10 @@ agent_args_override:
     - -c
     - service_tier="priority"
 
+agent_env_scrub:
+  enabled: false
+  # variables: [SSH_AUTH_SOCK, SSH_AGENT_PID]
+
 ci_timeout: "168h"
 
 step_quiet_warning: "10m"
@@ -601,6 +605,33 @@ agent_args_override:
 Do not put a model flag under `opencode` here: these flags go to `opencode serve`, which exits with usage on an unknown option. Use `agent_config.opencode.model` instead.
 
 For Codex, `service_tier` and reasoning effort tune different things: `service_tier` selects the speed or priority lane, while reasoning depth is what [`agent_config`](#agent_config)'s `effort` sets (as `-c model_reasoning_effort`). For immutable selection rules, see [per-run Pi profiles](#per-run-pi-profiles) and [reviewer profiles](#per-run-reviewer-profiles). For repeatable profiles, use separately initialized `NM_HOME` directories; each has its own `config.yaml` and no-mistakes state.
+
+### agent_env_scrub
+
+Optional and off by default. Removes named environment variables from every agent subprocess, for every agent and in every step: native agent CLIs, ACP targets through acpx, managed agent servers (OpenCode, Rovo Dev), and version probes. Every shell and child process the agent starts inherits the reduced environment.
+
+```yaml
+agent_env_scrub:
+  enabled: true
+  # variables: [SSH_AUTH_SOCK, SSH_AGENT_PID]
+```
+
+|           |                                                |
+| --------- | ---------------------------------------------- |
+| Type      | `enabled: bool`, `variables: []string`         |
+| Default   | Off. When enabled with no `variables`: `SSH_AUTH_SOCK`, `SSH_AGENT_PID` |
+
+- With `enabled: true` and no `variables` list, it removes `SSH_AUTH_SOCK` and `SSH_AGENT_PID`. An agent's shell then cannot use keys held in your ssh agent to connect to a remote host.
+- A `variables` list replaces the default list. To keep the ssh agent variables removed, name them too. For example, `[SSH_AUTH_SOCK, SSH_AGENT_PID, GH_TOKEN, GITHUB_TOKEN]` also keeps GitHub tokens from the environment away from agents.
+- Removal happens after the run's [forge profile](#forge_profiles) environment, the non-interactive Git settings, and each adapter's own additions, so none of them can put a removed variable back. On Windows, names match without regard to case.
+- It fails closed. The global config is refused, and no run starts, when `variables` is set without `enabled: true`, when `enabled: true` comes with an empty list, when a name is not a variable name (letters, digits, and `_`, not starting with a digit), or when a name is `NO_MISTAKES_GATE` or `COMPACT_ADVISER_DISABLE`, which no-mistakes always sets on agent subprocesses.
+- `agent_env_scrub` is read from the global config only. Repository config, including the pushed branch's `.no-mistakes.yaml`, can never set it or turn it off; a repository config that names it is refused.
+
+What it does not do:
+
+- It does not change the daemon's own Git, provider CLI, and plugin calls. Push, PR, and CI keep their credentials. It also does not change configured commands such as `commands.test`.
+- It is not a sandbox. It removes environment variables only. An agent can still read every file your user can read, including private key files in `~/.ssh` (a key without a passphrase stays usable) and credential stores such as gh's config directory or the system keychain. For a hard boundary, use OS-level isolation.
+- Work inside an agent that needs a removed variable loses it. For example, an agent's own `git fetch` over ssh can no longer authenticate through the ssh agent.
 
 ### forge_profiles
 

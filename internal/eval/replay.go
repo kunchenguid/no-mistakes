@@ -264,6 +264,7 @@ func replayOne(ctx context.Context, store *Store, c Case, session Session, candi
 		ACPRegistryOverrides:   cfg.ACPRegistryOverrides,
 		DisableProjectSettings: cfg.DisableProjectSettings,
 		Profile:                candidate.Profile(),
+		EnvScrub:               cfg.AgentEnvScrub,
 	})
 	if err != nil {
 		evaluation.Error = safeurl.RedactText(fmt.Sprintf("create candidate agent: %v", err))

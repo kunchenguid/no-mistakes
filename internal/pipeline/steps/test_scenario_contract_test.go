@@ -917,6 +917,45 @@ func commitCIWorkflowOnlyChange(t *testing.T, dir, baseSHA string) string {
 	return gitCmd(t, dir, "rev-parse", "HEAD")
 }
 
+// remoteHostBoundaryRule is the remote-host rule both Test turns must deliver,
+// written out independently of the constant that renders it so a reworded or
+// dropped clause fails here.
+const remoteHostBoundaryRule = "Production hosts, deploy targets, and the operator's ssh keys, ssh agent, and forge credentials are outside the workspace boundary. Never connect to a host this repository or its scripts name (ssh, scp, sftp, rsync, phploy, deploy or sync scripts), even read-only. To exercise a command that names a host, put executable stand-ins for ssh, scp, sftp, and rsync in a disposable directory first on PATH (shell functions do not reach a new shell), check from inside the nested shell that `type -P scp` is the stand-in before the first run, and run the scenario in a private network namespace (for example `bwrap --unshare-net` or `unshare -rn`). If the scenario cannot run that way, report it untested and name the host it needs."
+
+// TestTestStep_BothTurnsDeliverTheRemoteHostBoundary checks the final prompts
+// handed to the agent: the repair turn and the evidence turn that follows it
+// both carry the remote-host rule, because a repair turn reproduces failures
+// too and the incident that motivated the rule was a scenario run against a
+// production host from a nested shell.
+func TestTestStep_BothTurnsDeliverTheRemoteHostBoundary(t *testing.T) {
+	t.Parallel()
+	dir, baseSHA, headSHA := setupGitRepo(t)
+	var prompts []string
+	ag := &mockAgent{name: "test", runFn: func(_ context.Context, opts agent.RunOpts) (*agent.Result, error) {
+		prompts = append(prompts, opts.Prompt)
+		if len(prompts) == 1 {
+			return &agent.Result{Output: json.RawMessage(`{"summary":"fix checkout"}`)}, nil
+		}
+		return &agent.Result{Output: json.RawMessage(passingScenarioFindingsJSON)}, nil
+	}}
+	sctx := newTestContextWithDBRecords(t, ag, dir, baseSHA, headSHA, config.Commands{})
+	sctx.Fixing = true
+	sctx.PreviousFindings = `{"findings":[{"id":"test-1","severity":"error","description":"runbook scenario failed"}]}`
+
+	if _, err := (&TestStep{}).Execute(sctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(prompts) != 2 {
+		t.Fatalf("agent turns = %d, want a repair turn and an evidence turn", len(prompts))
+	}
+	for i, turn := range []string{"repair", "evidence"} {
+		normalized := strings.Join(strings.Fields(prompts[i]), " ")
+		if strings.Count(normalized, remoteHostBoundaryRule) != 1 {
+			t.Errorf("%s prompt must carry the remote-host boundary exactly once %q\nprompt:\n%s", turn, remoteHostBoundaryRule, prompts[i])
+		}
+	}
+}
+
 func TestTestStep_FixPromptTellsAgentToEndBackgroundWork(t *testing.T) {
 	t.Parallel()
 	dir, baseSHA, headSHA := setupGitRepo(t)

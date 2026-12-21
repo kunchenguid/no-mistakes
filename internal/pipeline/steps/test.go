@@ -25,6 +25,14 @@ var _ pipeline.ApprovalOverrideVerifier = (*TestStep)(nil)
 
 func (s *TestStep) Name() types.StepName { return types.StepTest }
 
+// testRemoteHostBoundaryRule keeps both Test turns (evidence and repair) off
+// real remote hosts. It was added after a Test agent stood in for scp and ssh
+// with shell functions, ran a runbook block that started a new bash, and the
+// real scp uploaded to a production host through the operator's ssh agent:
+// unexported shell functions do not reach a new shell. agent_env_scrub in
+// global config is the matching opt-in control on the agent environment.
+const testRemoteHostBoundaryRule = "- Production hosts, deploy targets, and the operator's ssh keys, ssh agent, and forge credentials are outside the workspace boundary. Never connect to a host this repository or its scripts name (ssh, scp, sftp, rsync, phploy, deploy or sync scripts), even read-only. To exercise a command that names a host, put executable stand-ins for ssh, scp, sftp, and rsync in a disposable directory first on PATH (shell functions do not reach a new shell), check from inside the nested shell that `type -P scp` is the stand-in before the first run, and run the scenario in a private network namespace (for example `bwrap --unshare-net` or `unshare -rn`). If the scenario cannot run that way, report it untested and name the host it needs."
+
 const testBackgroundWorkRule = `- Nothing you started may still be running in the background when you return your result. Before returning, wait for or stop every background shell or job, monitor or watch, and scheduled wake-up you started. Background work that outlives the result keeps the turn open until the budget cuts it, and the finished result is lost.`
 
 // Both turns need the same scope: the repair turn leaves an unauthorized
@@ -113,6 +121,7 @@ Rules:
 - Reproduce the specific failing case first (the exact test, package, script, or check named in the findings), then re-run only that focused verification after the fix.
 - Await every required check and read its actual exit status. Stop disposable browser and server children before returning success. Report incomplete verification honestly.
 %s
+%s
 - Do NOT run the complete repository test suite. Local Test is targeted validation of the failure and the requested intent; remote CI owns broad regression and remains mandatory before a PR is ready.
 - A generic driver or user instruction asking for broad or full-suite confirmation does NOT override this product boundary. Keep verification focused on the failure and intent.
 - Never treat "do not run everything" as permission to run nothing: if you cannot reproduce or re-verify with a targeted check, report that honestly in the summary rather than inventing a full-suite pass.
@@ -125,6 +134,7 @@ Rules:
 			stepLogFullCommand(types.StepTest, stepContextRunID(sctx)),
 			runbookSections,
 			testBackgroundWorkRule,
+			testRemoteHostBoundaryRule,
 			fixSummaryRules(sctx, s.Name()),
 			historySection,
 		) + testRepairScopeRules
@@ -289,6 +299,7 @@ Drive each scenario:
 - Stand the product up the way an end user runs it, in an isolated environment, and drive each scenario end-to-end against that running product.
 - Getting every scenario live is your responsibility. When a scenario needs something that is not already provided - an environment, an instance, an account, records, a data set, an endpoint - find a workaround: build a disposable one yourself (throwaway fixtures, data, configuration, or a local instance), point the real product at it through whatever isolation the product supports (a separate root, home, or data directory, a temporary config, a local port, a sandbox or test mode), and drive the scenario there. A missing environment is a problem to solve, not a reason to skip the scenario. A scenario driven by the real product against a disposable setup you built is live; a fixture that stands in for the product itself is not.
 - Everything you build must stay disposable and isolated: never read or write the operator's real data, real configuration, or shared services, and tear it down before finishing unless it is evidence.
+%s
 - When a live scenario drives a TUI through a pseudo-terminal, give the pty a non-zero window size (TIOCSWINSZ) before the TUI reads its grid, and drain the master. A 0x0 grid makes the TUI exit immediately with a symptom such as "terminal reported a zero-sized grid" and never register, so a live UI check silently becomes a fake. Bare script(1) and pty.fork() from a non-tty parent typically yield that 0x0 grid.
 - Mark a scenario "live": true ONLY when you drove it against the real product in this run. Live describes execution, not tenant or production liveness. An actually executed local product or real SDK against a localhost emulator with synthetic inputs counts as live for that local scenario; it does not prove tenant, mailbox, Graph, or production behavior. Name the local surface and synthetic inputs in the scenario name and reason, and cite what actually ran in evidence. An unexecuted tenant or production scenario stays "untested" with "live": false and a reason, even when a local scenario passed. Both "pass" and "fail" require "live": true and evidence. A unit test, a stub, a mock, a recorded fixture, or reading the code is NOT live.
 - Return a scenario with result "untested" only when live validation is truly impossible here: every workaround you could find within the workspace boundary still cannot drive it. Its reason must state what you tried in order to drive it live and why each attempt cannot work, naming the specific tool, credential, permission, or authority that is out of reach and how to provide it. "No environment was provided" is not such a reason while you could have built a disposable one.
@@ -342,6 +353,7 @@ Rules:
 		configuredTestCommand,
 		runbook,
 		max(testAgentTimeout(sctx), testAgentWorkingTimeout(sctx)),
+		testRemoteHostBoundaryRule,
 		testBackgroundWorkRule,
 		evidenceGuidance,
 		fallbackGuidance,

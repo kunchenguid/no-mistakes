@@ -1,6 +1,11 @@
 package agent
 
 import (
+	"fmt"
+	"runtime"
+	"slices"
+	"strings"
+
 	"github.com/kunchenguid/no-mistakes/internal/git"
 	"github.com/kunchenguid/no-mistakes/internal/runenv"
 )
@@ -29,21 +34,35 @@ const GateRoleEnvVar = "NO_MISTAKES_GATE"
 const CompactAdviserDisableEnvVar = "COMPACT_ADVISER_DISABLE"
 
 // subprocessContext centralizes environment policy shared by every agent
-// adapter, including persistent server-backed adapters.
+// adapter, including persistent server-backed adapters. scrub is the
+// operator's agent_env_scrub list: variable names removed from every
+// environment this context builds.
 type subprocessContext struct {
 	environment runenv.Overlay
+	scrub       []string
 }
 
-func newSubprocessContext(environment runenv.Overlay) subprocessContext {
-	return subprocessContext{environment: environment.Clone()}
+func newSubprocessContext(environment runenv.Overlay, scrub []string) subprocessContext {
+	return subprocessContext{environment: environment.Clone(), scrub: slices.Clone(scrub)}
 }
 
 func (c subprocessContext) gitSafeEnv(dir string, extra ...[]string) []string {
-	return gitSafeEnvWithOverlay(dir, c.environment, extra...)
+	return agentSubprocessEnv(dir, c.environment, c.scrub, extra...)
 }
 
-func (c subprocessContext) overlay() runenv.Overlay {
-	return c.environment.Clone()
+// validateEnvScrub refuses an agent_env_scrub list that names a variable
+// no-mistakes stamps onto every agent subprocess after the scrub runs. Such a
+// name could never be removed, so accepting it would report a removal that did
+// not happen.
+func validateEnvScrub(names []string) error {
+	for _, name := range names {
+		for _, stamp := range []string{GateRoleEnvVar, CompactAdviserDisableEnvVar} {
+			if envKey(name) == envKey(stamp) {
+				return fmt.Errorf("agent_env_scrub cannot remove %s: no-mistakes sets it on every agent subprocess", stamp)
+			}
+		}
+	}
+	return nil
 }
 
 // gitSafeEnv returns the environment for a spawned agent subprocess with git
@@ -64,10 +83,40 @@ func gitSafeEnv(dir string, extra ...[]string) []string {
 }
 
 func gitSafeEnvWithOverlay(dir string, overlay runenv.Overlay, extra ...[]string) []string {
+	return agentSubprocessEnv(dir, overlay, nil, extra...)
+}
+
+// agentSubprocessEnv builds the environment of one agent subprocess. The scrub
+// list is removed after the run overlay, the non-interactive Git settings, and
+// every adapter addition, so none of them can restore a removed variable. Only
+// the two product stamps follow it, and validateEnvScrub refuses a list that
+// names one of them.
+func agentSubprocessEnv(dir string, overlay runenv.Overlay, scrub []string, extra ...[]string) []string {
 	base := overlay.Apply(nil)
 	env := git.NonInteractiveEnvFrom(base, dir)
-	if len(extra) > 0 {
-		env = append(env, extra[0]...)
+	for _, entries := range extra {
+		env = append(env, entries...)
 	}
-	return append(git.SubprocessEnvironment(env), GateRoleEnvVar+"=1", CompactAdviserDisableEnvVar+"=1")
+	env = git.SubprocessEnvironment(env)
+	if len(scrub) > 0 {
+		removed := make(map[string]struct{}, len(scrub))
+		for _, name := range scrub {
+			removed[envKey(name)] = struct{}{}
+		}
+		env = slices.DeleteFunc(env, func(entry string) bool {
+			key, _, _ := strings.Cut(entry, "=")
+			_, drop := removed[envKey(key)]
+			return drop
+		})
+	}
+	return append(env, GateRoleEnvVar+"=1", CompactAdviserDisableEnvVar+"=1")
+}
+
+// envKey matches environment variable names the way the platform does:
+// case-insensitively on Windows, exactly elsewhere.
+func envKey(name string) string {
+	if runtime.GOOS == "windows" {
+		return strings.ToUpper(name)
+	}
+	return name
 }

@@ -473,6 +473,7 @@ func newConfiguredAgent(ctx context.Context, cfg *config.Config, evidenceRoot st
 			DisableProjectSettings: cfg.DisableProjectSettings,
 			Profile:                cfg.AgentProfileFor(name),
 			Environment:            environment,
+			EnvScrub:               cfg.AgentEnvScrub,
 		})
 		if err != nil {
 			for _, existing := range created {

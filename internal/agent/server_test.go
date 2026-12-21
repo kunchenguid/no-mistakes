@@ -26,7 +26,7 @@ func TestStartServerWithPort_DetectsEarlyExit(t *testing.T) {
 	}
 
 	start := time.Now()
-	srv, err := startServerWithPort(context.Background(), "test", bin, nil, t.TempDir(), "/healthcheck", 1, runenv.Overlay{})
+	srv, err := startServerWithPort(context.Background(), "test", bin, nil, t.TempDir(), "/healthcheck", 1, newSubprocessContext(runenv.Overlay{}, nil))
 	elapsed := time.Since(start)
 
 	if err == nil {
@@ -60,13 +60,13 @@ func TestStartServerWithPortAppliesForgeEnvironment(t *testing.T) {
 	t.Setenv("GITLAB_TOKEN", "ambient-must-not-leak")
 	t.Setenv(CompactAdviserDisableEnvVar, "0")
 
-	_, err := startServerWithPort(context.Background(), "test", bin, nil, dir, "/healthcheck", 1, runenv.Overlay{
+	_, err := startServerWithPort(context.Background(), "test", bin, nil, dir, "/healthcheck", 1, newSubprocessContext(runenv.Overlay{
 		Set: map[string]string{
 			"CAPTURE_FILE":    capture,
 			"GLAB_CONFIG_DIR": "/profiles/work",
 		},
 		Unset: []string{"GITLAB_TOKEN"},
-	})
+	}, nil))
 	if err == nil {
 		t.Fatal("expected fake server to exit")
 	}
@@ -76,6 +76,43 @@ func TestStartServerWithPortAppliesForgeEnvironment(t *testing.T) {
 	}
 	if got := strings.TrimSpace(string(data)); got != "config:/profiles/work token: disable:1" {
 		t.Fatalf("managed server environment = %q", got)
+	}
+}
+
+// TestStartServerWithPortAppliesEnvScrub spawns a managed server and observes
+// that agent_env_scrub removed the named variables from its environment, even
+// when the ambient environment, the run overlay, and the adapter's own extra
+// environment all carry them.
+func TestStartServerWithPortAppliesEnvScrub(t *testing.T) {
+	dir := t.TempDir()
+	capture := filepath.Join(dir, "env.txt")
+	name := "fake-server"
+	script := "#!/bin/sh\nprintf 'sock:%s pid:%s gate:%s\\n' \"${SSH_AUTH_SOCK:+set}\" \"${SSH_AGENT_PID:+set}\" \"$NO_MISTAKES_GATE\" > \"$CAPTURE_FILE\"\nexit 1\n"
+	if runtime.GOOS == "windows" {
+		name += ".cmd"
+		script = "@echo off\r\nset SOCKSTATE=\r\nset PIDSTATE=\r\nif defined SSH_AUTH_SOCK set SOCKSTATE=set\r\nif defined SSH_AGENT_PID set PIDSTATE=set\r\necho sock:%SOCKSTATE% pid:%PIDSTATE% gate:%NO_MISTAKES_GATE%>\"%CAPTURE_FILE%\"\r\nexit /b 1\r\n"
+	}
+	bin := filepath.Join(dir, name)
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SSH_AUTH_SOCK", "/run/user/ambient/agent.sock")
+
+	_, err := startServerWithPort(context.Background(), "test", bin, nil, dir, "/healthcheck", 1, newSubprocessContext(runenv.Overlay{
+		Set: map[string]string{
+			"CAPTURE_FILE":  capture,
+			"SSH_AGENT_PID": "4242",
+		},
+	}, []string{"SSH_AUTH_SOCK", "SSH_AGENT_PID"}), []string{"SSH_AUTH_SOCK=/tmp/adapter.sock"})
+	if err == nil {
+		t.Fatal("expected fake server to exit")
+	}
+	data, readErr := os.ReadFile(capture)
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if got := strings.TrimSpace(string(data)); got != "sock: pid: gate:1" {
+		t.Fatalf("managed server environment = %q, want both ssh agent variables removed and the gate marker kept", got)
 	}
 }
 
@@ -180,7 +217,7 @@ func TestManagedServerOutputIsSeparatedFromLifecycleFailureSummary(t *testing.T)
 		t.TempDir(),
 		"/healthcheck",
 		1,
-		runenv.Overlay{},
+		newSubprocessContext(runenv.Overlay{}, nil),
 	)
 	if err == nil {
 		t.Fatal("expected managed server startup failure")
@@ -225,7 +262,7 @@ func TestStartServerWithPort_RemovesPIDFileOnEarlyExit(t *testing.T) {
 	SetServerPIDsDir(pidsDir)
 	t.Cleanup(func() { SetServerPIDsDir("") })
 
-	srv, err := startServerWithPort(context.Background(), "test", bin, nil, t.TempDir(), "/healthcheck", 1, runenv.Overlay{})
+	srv, err := startServerWithPort(context.Background(), "test", bin, nil, t.TempDir(), "/healthcheck", 1, newSubprocessContext(runenv.Overlay{}, nil))
 	if err == nil {
 		srv.shutdown()
 		t.Fatal("expected error when server exits before becoming healthy")
