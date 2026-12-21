@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"maps"
@@ -2950,6 +2951,10 @@ func LoadGlobalFromBytes(data []byte) (*GlobalConfig, error) {
 	if err := dec.Decode(&raw); err != nil {
 		return nil, fmt.Errorf("parse global config: %w", err)
 	}
+	var trailing yaml.Node
+	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
+		return nil, fmt.Errorf("parse global config: expected a single YAML document")
+	}
 	var repoOnly struct {
 		AutoFix struct {
 			Gates yaml.Node `yaml:"gates"`
@@ -3386,8 +3391,13 @@ func parseRepoConfig(data []byte) (*RepoConfig, error) {
 		EvidenceDir   yaml.Node `yaml:"evidence_dir"`
 		AgentEnvScrub yaml.Node `yaml:"agent_env_scrub"`
 	}
-	if err := yaml.Unmarshal(data, &globalOnly); err != nil {
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	if err := dec.Decode(&globalOnly); err != nil && !errors.Is(err, io.EOF) {
 		return nil, fmt.Errorf("parse repo config: %w", err)
+	}
+	var trailing yaml.Node
+	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
+		return nil, fmt.Errorf("parse repo config: expected a single YAML document")
 	}
 	if !globalOnly.QuotaRouting.IsZero() {
 		return nil, fmt.Errorf("quota_routing is global-only; configure it in ~/.no-mistakes/config.yaml on this machine")

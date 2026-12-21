@@ -38,6 +38,7 @@ func TestAgentEnvScrubResolvesTheList(t *testing.T) {
 		want       []string
 	}{
 		{"enabled alone uses the ssh agent default", "agent_env_scrub:\n  enabled: true\n", []string{"SSH_AUTH_SOCK", "SSH_AGENT_PID"}},
+		{"explicit sequence tag", "agent_env_scrub: {enabled: true, variables: !!seq [SSH_AUTH_SOCK]}\n", []string{"SSH_AUTH_SOCK"}},
 		{"explicit list replaces the default", "agent_env_scrub:\n  enabled: true\n  variables: [GH_TOKEN, GITHUB_TOKEN]\n", []string{"GH_TOKEN", "GITHUB_TOKEN"}},
 		{"duplicates collapse", "agent_env_scrub:\n  enabled: true\n  variables: [SSH_AUTH_SOCK, SSH_AUTH_SOCK, _PRIVATE1]\n", []string{"SSH_AUTH_SOCK", "_PRIVATE1"}},
 	} {
@@ -65,6 +66,9 @@ func TestAgentEnvScrubFailsClosed(t *testing.T) {
 	}{
 		{"null block", "agent_env_scrub: null\n", "must be a mapping"},
 		{"null enabled", "agent_env_scrub: {enabled: null}\n", "must be a boolean"},
+		{"string-tagged sequence", "agent_env_scrub: {enabled: true, variables: !!str [SSH_AUTH_SOCK]}\n", "must be a list"},
+		{"map-tagged sequence", "agent_env_scrub: {enabled: true, variables: !!map [SSH_AUTH_SOCK]}\n", "must be a list"},
+		{"custom-tagged sequence", "agent_env_scrub: {enabled: true, variables: !custom [SSH_AUTH_SOCK]}\n", "must be a list"},
 		{"null variables", "agent_env_scrub: {enabled: true, variables: null}\n", "must be a list"},
 		{"null entry", "agent_env_scrub: {enabled: true, variables: [GH_TOKEN, null]}\n", "entry 2 must be a string"},
 		{"boolean entry", "agent_env_scrub: {enabled: true, variables: [true]}\n", "entry 1 must be a string"},

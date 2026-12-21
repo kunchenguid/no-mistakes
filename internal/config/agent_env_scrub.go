@@ -75,7 +75,7 @@ func resolveAgentEnvScrub(node yaml.Node) ([]string, error) {
 				return nil, fmt.Errorf("agent_env_scrub.enabled must be a boolean")
 			}
 		case "variables":
-			if value.Kind != yaml.SequenceNode {
+			if value.Kind != yaml.SequenceNode || value.Tag != "!!seq" {
 				return nil, fmt.Errorf("agent_env_scrub.variables must be a list of strings")
 			}
 			raw.Variables = make([]string, len(value.Content))
