@@ -62,6 +62,8 @@ func validateEnvScrub(names []string, environment runenv.Overlay) error {
 			"GIT_SEQUENCE_EDITOR",
 			"GIT_TERMINAL_PROMPT",
 			"GIT_OPTIONAL_LOCKS",
+			"BASH_DEFAULT_TIMEOUT_MS",
+			"BASH_MAX_TIMEOUT_MS",
 			"PWD",
 			"GROK_MEMORY",
 			"GROK_DISABLE_AUTOUPDATER",
