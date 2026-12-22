@@ -306,6 +306,9 @@ Pushes the validated branch to the configured push target.
 A remote branch can move without being rejected when all remote commits are already represented in the validated head, or when a run is intentionally rewriting history it already knew about.
 Any other out-of-band commit stops the push instead of being overwritten.
 Pre-skipping or later skipping Review leaves no approval binding, so Push fails closed unless Push is also skipped.
+The run does not wait until Push to refuse: it stops at the first step boundary after Review becomes skipped, before any later step runs. For a skip requested when the run starts (`--skip review`), that is before the first step runs.
+The Review row then changes from `skipped` to `failed`. Review never ran, so it has no step log; the reason, starting `review skip prevents push`, is recorded as the Review step's error and as the run error.
+To continue, let Review run, or skip Push as well.
 With Push skipped, Test, Document, Lint, and PR can still run.
 
 This step never requires approval - it runs automatically after review, test, document, and lint pass.
