@@ -160,6 +160,10 @@ func (s *CIStep) repairFromFindings(sctx *pipeline.StepContext, host scm.Host, p
 		sctx.Log(err.Error())
 		return outcome, nil
 	}
+	if outcome := nonLinearRepairOutcome(err, targets.Findings, sctx.DeferredFindings); outcome != nil {
+		sctx.Log(err.Error())
+		return outcome, nil
+	}
 	if err != nil {
 		// An ordinary fix failure is cheap to repeat and often works the next
 		// time: the next settled observation re-emits the findings and the
@@ -731,6 +735,25 @@ func unfinishedGitRepairOutcome(err error, findings Findings, deferred string) *
 		Action:      types.ActionAskUser,
 	})
 	return ciRepairParkOutcome(findings, deferred, unfinished.Error())
+}
+
+// nonLinearRepairOutcome parks a repair whose commits were refused because they
+// are not a linear chain on the recorded head. The refused commits stay in the
+// worktree and nothing is recorded or published, so resuming the monitor would
+// wait on checks for a local head that can never report (issue #1756).
+func nonLinearRepairOutcome(err error, findings Findings, deferred string) *pipeline.StepOutcome {
+	if !errors.Is(err, errAgentCommitsNotLinear) {
+		return nil
+	}
+	description := err.Error() + "; the refused commits are kept in the run worktree and were not published"
+	items := append([]Finding{}, findings.Items...)
+	findings.Items = append(items, Finding{
+		ID:          "ci-repair-not-linear",
+		Severity:    types.FindingSeverityError,
+		Description: description,
+		Action:      types.ActionAskUser,
+	})
+	return ciRepairParkOutcome(findings, deferred, description)
 }
 
 func (s *CIStep) commitRepair(sctx *pipeline.StepContext, summary string, producer *agent.Result) (ciRepairResult, error) {

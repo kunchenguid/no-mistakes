@@ -1645,6 +1645,67 @@ func TestCIStep_FixAgentCutMidRebaseRecordsNoPartialHead(t *testing.T) {
 	}
 }
 
+// TestCIStep_NonLinearRepairParksInsteadOfWaitingOnAnUnpublishedHead covers
+// issue #1756: when a fix round leaves commits that are not a linear chain on
+// the recorded head (here the agent merged a side branch), publishing refuses
+// them. The step must park with the refusal as an ask-user finding, keep the
+// refused commits in the worktree, and record nothing, rather than resume
+// monitoring a local head that was never pushed and so can never get checks.
+func TestCIStep_NonLinearRepairParksInsteadOfWaitingOnAnUnpublishedHead(t *testing.T) {
+	t.Parallel()
+	dir, baseSHA, headSHA := setupGitRepo(t)
+	env := fakeCIGH(t, "OPEN", `[{"name":"test","state":"FAILURE","bucket":"fail","app":"github-actions"}]`)
+	var merged string
+	round := 0
+	ag := &mockAgent{
+		name: "merging-repair",
+		runFn: func(context.Context, agent.RunOpts) (*agent.Result, error) {
+			round++
+			side := fmt.Sprintf("side-%d", round)
+			gitCmd(t, dir, "checkout", "-q", "-b", side)
+			agentCommit(t, dir, side+".txt", side)
+			gitCmd(t, dir, "checkout", "-q", "-")
+			agentCommit(t, dir, fmt.Sprintf("repair-%d.txt", round), "fixed")
+			gitCmd(t, dir, "merge", "-q", "--no-ff", "-m", "merge "+side, side)
+			merged = gitCmd(t, dir, "rev-parse", "HEAD")
+			return &agent.Result{Output: json.RawMessage(`{"summary":"merged the side branch","code_change_needed":true}`)}, nil
+		},
+	}
+	prURL := "https://github.com/test/repo/pull/1756"
+	sctx := newTestContextWithDBRecords(t, ag, dir, baseSHA, headSHA, config.Commands{})
+	sctx.Env = env
+	sctx.Run.PRURL = &prURL
+	sctx.Config.CITimeout = 5 * time.Second
+	sctx.Config.AutoFix = config.AutoFix{CI: 3}
+
+	outcome, err := driveCI(t, &CIStep{waitForNextPoll: func(context.Context, time.Duration) error { return nil }}, sctx)
+	if err != nil || outcome == nil || !outcome.NeedsApproval {
+		t.Fatalf("outcome = %#v, %v; want the refused repair parked for a decision", outcome, err)
+	}
+	if len(ag.calls) != 1 {
+		t.Fatalf("fix agent ran %d times, want one round before the park", len(ag.calls))
+	}
+	findings, err := types.ParseFindingsJSON(outcome.Findings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var refusal Finding
+	for _, item := range findings.Items {
+		if item.ID == "ci-repair-not-linear" {
+			refusal = item
+		}
+	}
+	if refusal.Action != types.ActionAskUser || !strings.Contains(refusal.Description, "not a linear chain") {
+		t.Fatalf("findings = %#v, want an ask-user finding naming the non-linear refusal", findings.Items)
+	}
+	if got := gitCmd(t, dir, "rev-parse", "HEAD"); got != merged {
+		t.Fatalf("HEAD = %s, want the refused commits %s kept in the worktree", got, merged)
+	}
+	if sctx.Run.HeadSHA != headSHA {
+		t.Fatalf("run head = %s, want the refused head left unrecorded at %s", sctx.Run.HeadSHA, headSHA)
+	}
+}
+
 type mockReviewHost struct {
 	scm.Host
 	calls    int
