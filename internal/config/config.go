@@ -231,6 +231,11 @@ type GlobalConfig struct {
 	StepQuietWarning  time.Duration `yaml:"-"`
 	AgentTimeout      time.Duration `yaml:"-"`
 	AgentCrashRetries int           `yaml:"-"`
+	// RerunResume lets a rerun continue the branch's failed or superseded
+	// run from its failed step when the same-SHA fence holds. Global-only
+	// like AgentCrashRetries: it decides how much validation a run may
+	// reuse, so no pushed branch may enable it.
+	RerunResume bool `yaml:"-"`
 	// MaxConcurrentRuns caps how many pipeline runs may execute at once on
 	// this machine. A newly submitted run past the cap waits in the pending
 	// queue in submission order until a running run finishes, fails, or is
@@ -320,6 +325,7 @@ type globalConfigRaw struct {
 	StepQuietWarning          string                     `yaml:"step_quiet_warning"`
 	AgentTimeout              string                     `yaml:"agent_timeout"`
 	AgentCrashRetries         int                        `yaml:"agent_crash_retries"`
+	RerunResume               bool                       `yaml:"rerun_resume"`
 	MaxConcurrentRuns         int                        `yaml:"max_concurrent_runs"`
 	ReviewAgentTimeout        string                     `yaml:"review_agent_timeout"`
 	TestAgentTimeout          string                     `yaml:"test_agent_timeout"`
@@ -835,6 +841,9 @@ type CIRaw struct {
 	RevalidateRepairs *bool `yaml:"revalidate_repairs"`
 	// ReviewBotComments is "" when unset; see CI.ReviewBotComments.
 	ReviewBotComments string `yaml:"review_bot_comments"`
+	// ReviewBotCommentsEarly is a pointer for the same reason as
+	// RevalidateRepairs: a repository must be able to opt back out.
+	ReviewBotCommentsEarly *bool `yaml:"review_bot_comments_early"`
 	// RebaseBehind is a pointer for the same reason as RevalidateRepairs.
 	RebaseBehind *bool `yaml:"rebase_behind"`
 	// CarryReviewOnReplay is a pointer for the same reason as RevalidateRepairs.
@@ -908,6 +917,22 @@ type CI struct {
 	// while leaving an unresolved comment, most often on the pipeline's own
 	// CI repair commit, which no human has reviewed yet.
 	ReviewBotComments string
+	// ReviewBotCommentsEarly makes the CI step surface a review bot's
+	// unresolved comments as soon as the bot's own check has completed on the
+	// current head, instead of after every other check on the head has
+	// completed too.
+	//
+	// false (default): the comments are read only once every check has
+	// completed, as ReviewBotComments describes.
+	//
+	// true: while other checks are still running, the step reads the comments
+	// of every registered bot whose check completed on the current head and
+	// hands them to the same findings machinery at once. A bot that has not
+	// registered a check on the head yet is never read early, because its
+	// threads can belong to an earlier head. A later red check still gets its
+	// own round once it completes. Opt-in because it changes when a round
+	// starts and costs one more provider read per poll while checks run.
+	ReviewBotCommentsEarly bool
 	// RebaseBehind opts the CI monitor into rebasing a green GitHub PR that
 	// reports mergeStateStatus BEHIND (its base requires branches to be up to
 	// date) through the merge-conflict repair, which revalidates from Review.
@@ -1026,6 +1051,7 @@ type Config struct {
 	StepQuietWarning          time.Duration
 	AgentTimeout              time.Duration
 	AgentCrashRetries         int
+	RerunResume               bool
 	AgentTimeoutsConfigured   bool
 	ReviewAgentTimeout        time.Duration
 	TestAgentTimeout          time.Duration
@@ -1493,8 +1519,9 @@ type Eval struct {
 // settings (worktree.retention, worktree.max_runs). Pointer fields distinguish
 // "not set" (nil) from explicit zero values, matching EvidenceRaw.
 type WorktreeRaw struct {
-	Retention *string `yaml:"retention"`
-	MaxRuns   *int    `yaml:"max_runs"`
+	Retention        *string `yaml:"retention"`
+	MaxRuns          *int    `yaml:"max_runs"`
+	AwaitingAgentTTL *string `yaml:"awaiting_agent_ttl"`
 }
 
 // Worktree is the resolved local run-worktree retention config. A run's own
@@ -1508,6 +1535,10 @@ type WorktreeRaw struct {
 type Worktree struct {
 	Retention time.Duration
 	MaxRuns   int
+	// AwaitingAgentTTL is the opt-in idle limit for a run parked at a gate
+	// awaiting the driving agent (issue #1867): past it, the daemon cancels the
+	// run so its worktree is released. Zero, the default, never cancels.
+	AwaitingAgentTTL time.Duration
 }
 
 // QuotaRoutingRaw is the on-disk YAML shape of the quota_routing block.
@@ -1739,6 +1770,10 @@ agent_timeout: "30m"
 # Requires unchanged head, base, config, clean worktree and evidence.
 agent_crash_retries: 0
 
+# Let rerun continue a failed or superseded run from its failed step (opt-in).
+# Requires unchanged head, base, config and evidence; else full validation.
+rerun_resume: false
+
 # Optional cap on how many pipeline runs execute at once on this machine.
 # Past the cap, newly submitted runs wait in submission order (pending)
 # until a running run finishes, fails, or is cancelled. 0 means unlimited.
@@ -1884,10 +1919,13 @@ log_level: info
 # bounds evidence: retention ages leftover directories out (default 24 hours)
 # and max_runs caps how many survive regardless of age (default 20). Set
 # retention to "unlimited", or either to 0, to disable that bound. Global-only,
-# like test.evidence's retention settings.
+# like test.evidence's retention settings. awaiting_agent_ttl (off unless set)
+# cancels a run parked at a gate with no response for longer than the limit,
+# so its worktree is released; a worktree with uncommitted changes is kept.
 # worktree:
 #   retention: 24h
 #   max_runs: 20
+#   awaiting_agent_ttl: 168h
 
 # Maximum follow-up auto-fix attempts per step (0 = disabled after the initial pass)
 # Document fixes are attempted during the initial document pass.
@@ -1934,6 +1972,13 @@ ci:
   # instead of reporting checks-passed. A repository that sets
   # ci.review_bot_comments on its own default branch overrides this value.
   review_bot_comments: on_failure
+  # Whether the CI step surfaces a registered review bot's unresolved comments
+  # as soon as the bot's own check has completed on the current head, instead
+  # of waiting for every other check to complete. Defaults to false. A later
+  # red check still gets its own round. A repository that sets
+  # ci.review_bot_comments_early on its own default branch overrides this
+  # value.
+  review_bot_comments_early: false
   # Whether the CI monitor rebases a green GitHub PR that GitHub reports BEHIND
   # because its base requires branches to be up to date. Defaults to false: the
   # PR reports checks-passed and waits for a human to bring it up to date. Set
@@ -2198,7 +2243,7 @@ func (c *Config) resolveAutoAgent(ctx context.Context, lookPath func(string) (st
 		probed = append(probed, bin)
 		resolvedBin, err := lookPath(bin)
 		if err == nil {
-			if name == types.AgentRovoDev {
+			if name == types.AgentRovoDev && !types.IsRovoCLIBinary(resolvedBin) {
 				ok, probeErr := probeRovoDevSupport(ctx, resolvedBin)
 				if probeErr != nil {
 					return "", probeErr
@@ -2292,7 +2337,7 @@ func (c *Config) resolveConfiguredAgent(ctx context.Context, name types.AgentNam
 		}
 		return "", false, bin, fmt.Errorf("resolve %s agent from %q: %w", name, bin, err)
 	}
-	if name == types.AgentRovoDev {
+	if name == types.AgentRovoDev && !types.IsRovoCLIBinary(resolvedBin) {
 		ok, probeErr := probeRovoDevSupport(ctx, resolvedBin)
 		if probeErr != nil {
 			return "", false, bin, probeErr
@@ -3026,6 +3071,7 @@ func LoadGlobalFromBytes(data []byte) (*GlobalConfig, error) {
 		return nil, fmt.Errorf("agent_crash_retries must be between 0 and 3")
 	}
 	cfg.AgentCrashRetries = raw.AgentCrashRetries
+	cfg.RerunResume = raw.RerunResume
 	if raw.MaxConcurrentRuns < 0 {
 		return nil, fmt.Errorf("max_concurrent_runs must be 0 or greater (0 means unlimited)")
 	}
@@ -3973,6 +4019,28 @@ func applyWorktreeOverrides(dst *Worktree, src *WorktreeRaw) {
 	if src.MaxRuns != nil && *src.MaxRuns >= 0 {
 		dst.MaxRuns = *src.MaxRuns
 	}
+	if src.AwaitingAgentTTL != nil {
+		if d, err := parseAwaitingAgentTTL(*src.AwaitingAgentTTL); err == nil {
+			dst.AwaitingAgentTTL = d
+		}
+	}
+}
+
+// parseAwaitingAgentTTL interprets worktree.awaiting_agent_ttl. Empty, the
+// keywords "off"/"none"/"never"/"unlimited", or a non-positive duration
+// resolve to 0, which leaves parked runs waiting indefinitely (today's
+// behavior).
+func parseAwaitingAgentTTL(value string) (time.Duration, error) {
+	trimmed := strings.ToLower(strings.TrimSpace(value))
+	switch trimmed {
+	case "", "unlimited", "none", "off", "never":
+		return 0, nil
+	}
+	d, err := time.ParseDuration(trimmed)
+	if err != nil {
+		return 0, fmt.Errorf("worktree.awaiting_agent_ttl: parse %q: %w", value, err)
+	}
+	return max(d, 0), nil
 }
 
 // parseWorktreeRetention interprets worktree.retention with the same keyword
@@ -4010,6 +4078,11 @@ func validateWorktreeRaw(raw WorktreeRaw) error {
 	}
 	if raw.MaxRuns != nil && *raw.MaxRuns < 0 {
 		return fmt.Errorf("worktree.max_runs must be 0 (keep every leftover) or greater, got %d", *raw.MaxRuns)
+	}
+	if raw.AwaitingAgentTTL != nil {
+		if _, err := parseAwaitingAgentTTL(*raw.AwaitingAgentTTL); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -4233,6 +4306,9 @@ func applyCIOverrides(dst *CI, src *CIRaw) {
 	}
 	if v := strings.TrimSpace(src.ReviewBotComments); v != "" {
 		dst.ReviewBotComments = v
+	}
+	if src.ReviewBotCommentsEarly != nil {
+		dst.ReviewBotCommentsEarly = *src.ReviewBotCommentsEarly
 	}
 	if src.RebaseBehind != nil {
 		dst.RebaseBehind = *src.RebaseBehind
@@ -4478,6 +4554,7 @@ func merge(global *GlobalConfig, repo *RepoConfig, override *RepositoryOverride)
 		StepQuietWarning:          global.StepQuietWarning,
 		AgentTimeout:              global.AgentTimeout,
 		AgentCrashRetries:         global.AgentCrashRetries,
+		RerunResume:               global.RerunResume,
 		AgentTimeoutsConfigured:   global.AgentTimeoutsConfigured,
 		ReviewAgentTimeout:        global.ReviewAgentTimeout,
 		TestAgentTimeout:          global.TestAgentTimeout,

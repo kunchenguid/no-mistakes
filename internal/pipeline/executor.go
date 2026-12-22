@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -94,6 +95,10 @@ type Executor struct {
 	// retrySource is the failed run Execute continues instead of starting the
 	// pipeline from the beginning (SetRetrySource).
 	retrySource string
+	// resumeSource marks retrySource as a rerun's resume (SetResumeSource),
+	// proven with PlanResumeCheckpoint instead of PlanRetryCheckpoint.
+	resumeSource       bool
+	validationResolver func(*StepContext) (*db.ValidationStamp, error)
 	// deliveryRetry is set once planRetry proves the retry source already
 	// pushed: the continuation then never publishes a repair.
 	deliveryRetry bool
@@ -211,6 +216,17 @@ func (e *Executor) SetSkippedSteps(steps []types.StepName) {
 // source's record no longer matches them.
 func (e *Executor) SetRetrySource(sourceRunID string) {
 	e.retrySource = sourceRunID
+}
+
+func (e *Executor) SetValidationResolver(resolve func(*StepContext) (*db.ValidationStamp, error)) {
+	e.validationResolver = resolve
+}
+
+// SetResumeSource is SetRetrySource for a rerun under rerun_resume: Execute
+// re-proves the source with PlanResumeCheckpoint.
+func (e *Executor) SetResumeSource(sourceRunID string) {
+	e.retrySource = sourceRunID
+	e.resumeSource = true
 }
 
 // NewExecutor creates a pipeline executor.
@@ -566,12 +582,26 @@ func (e *Executor) Execute(ctx context.Context, run *db.Run, repo *db.Repo, work
 	start := 0
 	var carried []*db.StepResult
 	if e.retrySource != "" {
-		checkpoint, err := e.planRetry(run)
+		checkpoint, err := e.planRetry(ctx, run, repo)
 		if err != nil {
-			return e.failRun(run, repo, err, ctx)
+			if !e.resumeSource {
+				return e.failRun(run, repo, err, ctx)
+			}
+			slog.Info("resume checkpoint refused; validating from the start", "run_id", run.ID, "error", err)
+			dir := filepath.Join(filepath.Dir(e.runEvidenceDir(run.ID)), run.ID)
+			if clearErr := e.db.ClearRunResume(run.ID, dir); clearErr != nil {
+				return e.failRun(run, repo, clearErr, ctx)
+			}
+			run.EvidenceDir, run.ReviewApprovedHeadSHA = &dir, nil
+			if clearErr := os.RemoveAll(reviewqa.Dir(dir)); clearErr != nil {
+				return e.failRun(run, repo, clearErr, ctx)
+			}
+			ctx = agent.WithEvidenceRoot(ctx, dir)
+			e.retrySource, e.resumeSource = "", false
+		} else {
+			start, carried = checkpoint.Index, checkpoint.Steps
+			e.deliveryRetry = checkpoint.Delivery
 		}
-		start, carried = checkpoint.Index, checkpoint.Steps
-		e.deliveryRetry = checkpoint.Delivery
 	}
 
 	// Record every requested skip before any step can park. Recovery and
@@ -670,7 +700,7 @@ func (e *Executor) Execute(ctx context.Context, run *db.Run, repo *db.Repo, work
 // adopts what the source carries forward: its per-run skips of steps that never
 // ran, and the review approval of a carried Review step, which still names the
 // head that step approved.
-func (e *Executor) planRetry(run *db.Run) (*RetryCheckpoint, error) {
+func (e *Executor) planRetry(ctx context.Context, run *db.Run, repo *db.Repo) (*RetryCheckpoint, error) {
 	source, err := e.db.GetRun(e.retrySource)
 	if err != nil {
 		return nil, fmt.Errorf("retry run %s: read the failed run: %w", e.retrySource, err)
@@ -678,7 +708,21 @@ func (e *Executor) planRetry(run *db.Run) (*RetryCheckpoint, error) {
 	if source == nil {
 		return nil, fmt.Errorf("retry run %s: the failed run is not recorded", e.retrySource)
 	}
-	checkpoint, err := PlanRetryCheckpoint(e.db, source, e.steps)
+	var checkpoint *RetryCheckpoint
+	if e.resumeSource {
+		checkpoint, err = PlanResumeCheckpoint(e.db, source, e.steps)
+		if err == nil {
+			var stamp *db.ValidationStamp
+			if e.validationResolver != nil {
+				stamp, err = e.validationResolver(&StepContext{Ctx: ctx, Run: run, Repo: repo, Config: e.config, WorkDir: e.workDir})
+			}
+			if err == nil {
+				err = ProveResumeStamps(ctx, checkpoint, stamp, e.runEvidenceDir(source.ID))
+			}
+		}
+	} else {
+		checkpoint, err = PlanRetryCheckpoint(e.db, source, e.steps)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("retry run %s: %w", e.retrySource, err)
 	}
@@ -700,6 +744,44 @@ func (e *Executor) planRetry(run *db.Run) (*RetryCheckpoint, error) {
 		}
 	}
 	return checkpoint, nil
+}
+
+func (e *Executor) saveValidationStamp(ctx context.Context, stepID string, stamp *db.ValidationStamp) {
+	var encoded *string
+	if stamp != nil {
+		head, err := git.HeadSHA(ctx, e.workDir)
+		if err == nil && head == stamp.HeadSHA {
+			if data, err := json.Marshal(stamp); err == nil {
+				value := string(data)
+				encoded = &value
+			}
+		}
+	}
+	if err := e.db.SetStepValidationStamp(stepID, encoded); err != nil {
+		slog.Warn("validation stamp unavailable; rerun will fully validate", "step_id", stepID, "error", err)
+	}
+}
+
+func (e *Executor) recordValidationStamp(ctx context.Context, run *db.Run, sr *db.StepResult) {
+	if e.config == nil || !e.config.RerunResume {
+		return
+	}
+	row, err := e.db.GetStepResult(sr.ID)
+	if err != nil || row == nil || row.Status != types.StepStatusCompleted {
+		return
+	}
+	var stamp db.ValidationStamp
+	if row.ValidationStamp == nil || json.Unmarshal([]byte(*row.ValidationStamp), &stamp) != nil {
+		return
+	}
+	if sr.StepName == types.StepTest {
+		stamp.EvidenceDigest, err = EvidenceDigest(ctx, e.runEvidenceDir(run.ID))
+		if err != nil {
+			e.saveValidationStamp(ctx, sr.ID, nil)
+			return
+		}
+	}
+	e.saveValidationStamp(ctx, sr.ID, &stamp)
 }
 
 func (e *Executor) stepIndex(name types.StepName) (int, error) {
@@ -747,7 +829,10 @@ type stepExecutionState struct {
 	// gate parked as fix_review and the answer round has to keep that context or
 	// the two answer paths disagree about the step's durable status. That is
 	// what skipFixExecution above is for.
-	answering              bool
+	answering bool
+	// monitoring re-enters a step whose parked gate was answered with approve
+	// or skip while the step is still observing (ApprovalContinuer).
+	monitoring             bool
 	completingCoverage     bool
 	coverageRound          *db.StepRound
 	previousFindings       string
@@ -856,7 +941,11 @@ func (e *Executor) Resume(ctx context.Context, run *db.Run, repo *db.Repo, workD
 			ClearUncertifiedPipelineRangeIfCertified(ctx, e.db, repo.ID, run.Branch, reviewedHead, workDir)
 			return nil
 		}
-		return e.db.CompleteStepWithStatus(gate.stepResult.ID, types.StepStatusCompleted, recoveredExitCode(gate.stepResult), duration, recoveredLogPath(gate.stepResult))
+		if err := e.db.CompleteStepWithStatus(gate.stepResult.ID, types.StepStatusCompleted, recoveredExitCode(gate.stepResult), duration, recoveredLogPath(gate.stepResult)); err != nil {
+			return err
+		}
+		e.recordValidationStamp(ctx, run, gate.stepResult)
+		return nil
 	}
 	completeReconciledGate := func() error {
 		if err := completeRecoveredGate(); err != nil {
@@ -959,6 +1048,37 @@ func (e *Executor) Resume(ctx context.Context, run *db.Run, repo *db.Repo, workD
 		approvalFields["selected_findings_count"] = selectedCount
 	}
 	telemetry.Track("approval", approvalFields)
+	if (response.action == types.ActionApprove || response.action == types.ActionSkip) && continuesAfterApproval(gate.step, reconcileCtx, gate.findings) {
+		e.recordDeclinedRound(gate.lastRoundID, gate.findings, gate.step.Name(), gate.round)
+		if err := e.applyApprovalOverride(gate.step, gate.stepResult.ID, response); err != nil {
+			return e.failRun(run, repo, err, ctx)
+		}
+		if dbErr := e.db.UpdateStepStatus(gate.stepResult.ID, types.StepStatusRunning); dbErr != nil {
+			return e.failRun(run, repo, fmt.Errorf("return recovered step %s to running: %w", gate.step.Name(), dbErr), ctx)
+		}
+		e.emitStepEvent(ipc.EventStepStarted, run, repo, gate.step.Name(), string(types.StepStatusRunning))
+		skipRemaining, restartFrom, err := e.executeStep(ctx, gate.step, gate.stepResult, run, repo, workDir, logDir, stepExecutionState{
+			roundNum:        gate.round,
+			autoFixAttempts: gate.autoFixes,
+			executionMS:     duration,
+			currentRoundID:  gate.lastRoundID,
+			monitoring:      true,
+		})
+		if err != nil {
+			return e.failRun(run, repo, err, ctx)
+		}
+		if skipRemaining {
+			return e.skipRecoveredRemainder(run, repo, gate.index+1)
+		}
+		if restartFrom != "" {
+			restartIndex, indexErr := e.prepareRestart(run.ID, restartFrom, gate.index)
+			if indexErr != nil {
+				return e.failRun(run, repo, fmt.Errorf("step %s requested invalid restart from %s", gate.step.Name(), restartFrom), ctx)
+			}
+			return e.executeRecoveredRemainder(ctx, run, repo, workDir, logDir, restartIndex, true)
+		}
+		return e.executeRecoveredRemainder(ctx, run, repo, workDir, logDir, gate.index+1, false)
+	}
 	switch response.action {
 	case types.ActionApprove:
 		e.recordDeclinedRound(gate.lastRoundID, gate.findings, gate.step.Name(), gate.round)
@@ -1628,6 +1748,8 @@ func (e *Executor) executeStep(ctx context.Context, step Step, sr *db.StepResult
 	// round - which IsFixRound then reads as one.
 	case state.answering:
 		nextTrigger = "answer"
+	case state.monitoring:
+		nextTrigger = "monitor"
 	case sctx.Fixing:
 		nextTrigger = "auto_fix"
 	case state.retrying:
@@ -1654,11 +1776,18 @@ rounds:
 		if stepName == types.StepCI && e.ciMonitorLifecycle != nil {
 			e.ciMonitorLifecycle(run.ID, true)
 		}
+		sctx.ValidationStamp = nil
+		if e.config != nil && e.config.RerunResume && e.validationResolver != nil {
+			sctx.ValidationStamp, _ = e.validationResolver(sctx)
+		}
 		reviewStartingHeadSHA := run.HeadSHA
 		sctx.ReviewStartingHeadSHA = reviewStartingHeadSHA
 		outcome, err := e.executeWithCrashRetry(step, sctx, &crashRetriesRemaining)
 		if stepName == types.StepCI && e.ciMonitorLifecycle != nil {
 			e.ciMonitorLifecycle(run.ID, false)
+		}
+		if e.config != nil && e.config.RerunResume {
+			e.saveValidationStamp(ctx, sr.ID, sctx.ValidationStamp)
 		}
 		sctx.CoverageContinuation = nil
 		if refusal := ProtectedPathOutcome(err); refusal != nil {
@@ -1674,6 +1803,7 @@ rounds:
 				if dbErr := e.db.CompleteStep(sr.ID, 0, durationMS, logPath); dbErr != nil {
 					return false, "", dbErr
 				}
+				e.recordValidationStamp(ctx, run, sr)
 				e.emitStepEventWithFindingsAndError(ipc.EventStepCompleted, run, repo, stepName, string(types.StepStatusCompleted), "", "", &durationMS)
 				return false, "", ErrHandoff
 			}
@@ -1960,6 +2090,26 @@ rounds:
 			}
 			telemetry.Track("approval", approvalFields)
 
+			if (response.action == types.ActionApprove || response.action == types.ActionSkip) && continuesAfterApproval(step, sctx, effectiveFindings) {
+				e.recordDeclinedRound(currentRoundID, effectiveFindings, stepName, roundNum)
+				if err := e.applyApprovalOverride(step, sr.ID, response); err != nil {
+					return false, "", err
+				}
+				phaseStart = time.Now()
+				writeLog(fmt.Sprintf("%s answered; the step keeps monitoring after round %d", response.action, roundNum))
+				if dbErr := markRunning(); dbErr != nil {
+					slog.Warn("failed to return step status to running", "step", stepName, "error", dbErr)
+				}
+				sctx.Fixing = false
+				sctx.AutoFixRound = false
+				sctx.FinalizingAnswers = false
+				sctx.SkipFixExecution = false
+				sctx.PreviousFindings = ""
+				sctx.DeferredFindings = ""
+				nextTrigger = "monitor"
+				continue rounds
+			}
+
 			switch response.action {
 			case types.ActionApprove:
 				// Approved - execution already frozen in executionMS, reset phaseStart
@@ -2127,6 +2277,7 @@ done:
 	} else if err := e.db.CompleteStepWithStatus(sr.ID, status, finalExitCode, durationMS, logPath); err != nil {
 		return false, "", fmt.Errorf("complete step %s: %w", stepName, err)
 	}
+	e.recordValidationStamp(ctx, run, sr)
 	e.emitStepEventWithFindingsAndError(ipc.EventStepCompleted, run, repo, stepName, string(status), "", "", &durationMS)
 	if stepName == types.StepCI && !stepSkipped && ciReadyNoCIOnCompletion != nil {
 		ciReadinessChanged(true, *ciReadyNoCIOnCompletion)
@@ -2134,9 +2285,9 @@ done:
 	return skipRemaining, restartFrom, nil
 }
 
-// applyApprovalOverride is the single place both ActionApprove sites (the
-// live wait in executeStep and the daemon-restart recovery path in Resume)
-// route through before completing a step on approval. It records the
+// applyApprovalOverride is the single place every approval site (the live wait
+// in executeStep and the daemon-restart recovery path in Resume) routes through
+// before completing or continuing a step on approval. It records the
 // unresolved condition RespondWithOverrides verified while the gate was parked
 // (db.SetStepOverrideReason), so the completion is an explicit override instead
 // of a silent plain pass. ApprovalOverrideVerifier owns the error and refusal
@@ -2324,6 +2475,11 @@ func restoreRecordedNotes(recorded, stated, other map[string]string) map[string]
 		merged[id] = note
 	}
 	return merged
+}
+
+func continuesAfterApproval(step Step, sctx *StepContext, findingsJSON string) bool {
+	continuer, ok := step.(ApprovalContinuer)
+	return ok && continuer.ContinueAfterApproval(sctx, findingsJSON)
 }
 
 // recordDeclinedRound persists an approve, skip, or abort resolution as a real
@@ -2664,7 +2820,7 @@ func (e *Executor) failRun(run *db.Run, repo *db.Repo, err error, ctxs ...contex
 		}
 	}
 	runStatus := types.RunFailed
-	if errMsg == types.RunCancelReasonAbortedByUser || errMsg == types.RunCancelReasonSuperseded {
+	if errMsg == types.RunCancelReasonAbortedByUser || errMsg == types.RunCancelReasonSuperseded || errMsg == types.RunCancelReasonAwaitingAgentTimeout {
 		runStatus = types.RunCancelled
 	}
 	verifiedHead, verified := e.reconcileTerminalRunHead(run)

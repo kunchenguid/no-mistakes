@@ -238,6 +238,10 @@ var terminalNeedles = []struct {
 	{"quota_exceeded", "quota exceeded"},
 	{"quota exhausted", "quota exhausted"},
 	{"quota_exhausted", "quota exhausted"},
+	// Pi relays a spent ChatGPT/Codex subscription as "Codex error: The
+	// usage limit has been reached" with exit 0, so this wording is its only
+	// quota signal.
+	{"usage limit has been reached", "usage limit reached"},
 }
 
 // classifyTransient reports whether an error message looks like a transient
@@ -321,7 +325,7 @@ func isTerminalRetryError(msg string) bool {
 // IsQuotaExhaustionError reports whether an error is a recognised
 // subscription-quota exhaustion: the same terminal needle set the retry
 // layer has always classified (free usage limit, insufficient quota, quota
-// exceeded/exhausted) plus claude's typed usage-limit response. Only these
+// exceeded/exhausted, usage limit reached) plus claude's typed usage-limit response. Only these
 // concrete shapes may trigger the quota-aware mid-run switch - transient
 // overload, unavailability, and parse failures never do.
 func IsQuotaExhaustionError(err error) bool {

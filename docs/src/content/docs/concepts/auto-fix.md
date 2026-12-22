@@ -123,6 +123,8 @@ Each execution of a step (initial run or follow-up auto-fix run) is recorded as 
 A round stores its findings, duration, any selected finding IDs and whether that selection came from the user or auto-fix filtering, the merged finding payload actually sent to the fix agent for that round, and any one-line fix summary from that execution.
 That merged payload can include per-finding user notes and user-authored findings added from the TUI or AXI interface.
 AXI status uses the same round history and the persisted auto-fix limit to show the active fix attempt, for example `auto-fix 1/3` or `fix 2`.
+The `auto-fix N/M` label counts only rounds whose selection came from the automatic fix loop, so it matches the executor's limit.
+A fix you start yourself is counted only in the `fix N` total, not against the automatic limit.
 The step log records a marker when each automatic or user-triggered fix round starts.
 The generated PR can surface this recorded evidence; the [pipeline steps reference](/no-mistakes/reference/pipeline-steps/#pr) owns the PR body composition and size-limit contract.
 The full round history remains available in the run log.

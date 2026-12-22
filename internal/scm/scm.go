@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -817,38 +818,60 @@ func teaLoginForHost(host string) (string, bool) {
 
 // teaConfigPath resolves tea 0.x's config.yml. tea 0.x has no CLI-specific
 // override env var (unlike glab's GLAB_CONFIG_DIR or gh's GH_CONFIG_DIR); it
-// persists to $XDG_CONFIG_HOME/tea, falling back to ~/.config/tea. It returns
-// "" when no home/config directory can be determined.
+// persists to tea under its XDG config home (see teaDefaultConfigDirs). It
+// returns "" when no home/config directory can be determined.
 func teaConfigPath() string {
-	dir := teaDefaultConfigDir()
-	if dir == "" {
-		return ""
-	}
-	return filepath.Join(dir, "config.yml")
+	return teaConfigFile("", "config.yml")
 }
 
 // teaHostsPath resolves tea 1.0's hosts.yml, which honors TEA_CONFIG_DIR
 // before the same default directory tea 0.x uses.
 func teaHostsPath() string {
-	dir := os.Getenv("TEA_CONFIG_DIR")
-	if dir == "" {
-		dir = teaDefaultConfigDir()
-	}
-	if dir == "" {
-		return ""
-	}
-	return filepath.Join(dir, "hosts.yml")
+	return teaConfigFile(os.Getenv("TEA_CONFIG_DIR"), "hosts.yml")
 }
 
-func teaDefaultConfigDir() string {
+// teaConfigFile returns name inside dir when dir is set; otherwise the first
+// of teaDefaultConfigDirs that holds name, else name in the first of them.
+func teaConfigFile(dir, name string) string {
+	if dir != "" {
+		return filepath.Join(dir, name)
+	}
+	dirs := teaDefaultConfigDirs()
+	if len(dirs) == 0 {
+		return ""
+	}
+	for _, d := range dirs {
+		path := filepath.Join(d, name)
+		if _, err := os.Stat(path); err == nil {
+			return path
+		}
+	}
+	return filepath.Join(dirs[0], name)
+}
+
+// teaGOOS is runtime.GOOS, a variable so tests can exercise the macOS lookup
+// on any platform.
+var teaGOOS = runtime.GOOS
+
+// teaDefaultConfigDirs lists where tea keeps its config, most preferred first.
+// Both tea generations put it under adrg/xdg's config home: $XDG_CONFIG_HOME
+// when set, else ~/Library/Application Support on macOS and ~/.config on
+// Linux. Other platforms read only ~/.config/tea, as before. macOS falls back
+// to ~/.config/tea, the only place this lookup used to read, so a setup that
+// copied or linked tea's config there keeps working.
+func teaDefaultConfigDirs() []string {
 	if dir := os.Getenv("XDG_CONFIG_HOME"); dir != "" {
-		return filepath.Join(dir, "tea")
+		return []string{filepath.Join(dir, "tea")}
 	}
 	home, err := os.UserHomeDir()
 	if err != nil || home == "" {
-		return ""
+		return nil
 	}
-	return filepath.Join(home, ".config", "tea")
+	dotConfig := filepath.Join(home, ".config", "tea")
+	if teaGOOS == "darwin" {
+		return []string{filepath.Join(home, "Library", "Application Support", "tea"), dotConfig}
+	}
+	return []string{dotConfig}
 }
 
 func (p Provider) CLIName() string {

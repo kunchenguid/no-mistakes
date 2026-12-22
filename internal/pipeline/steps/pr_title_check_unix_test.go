@@ -260,7 +260,7 @@ func TestPRTitleCheck_LongOutputStaysWholeInTheStepLogAndBoundedInFeedback(t *te
 		if strings.Contains(text, middle) {
 			t.Errorf("%s carries the omitted middle of the check output", name)
 		}
-		for _, want := range []string{"TITLE_CHECK_HEAD", "TITLE_CHECK_TAIL", "no-mistakes axi logs --step pr --full"} {
+		for _, want := range []string{"TITLE_CHECK_HEAD", "TITLE_CHECK_TAIL", "no-mistakes axi logs --run " + sctx.Run.ID + " --step pr --full"} {
 			if !strings.Contains(text, want) {
 				t.Errorf("%s lacks %q", name, want)
 			}

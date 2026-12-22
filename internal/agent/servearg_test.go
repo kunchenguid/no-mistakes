@@ -6,7 +6,7 @@ import (
 )
 
 func TestBuildRovodevServeArgs_Default(t *testing.T) {
-	got := buildRovodevServeArgs(nil, 51234)
+	got := buildRovodevServeArgs("acli", nil, 51234)
 	want := []string{"rovodev", "serve", "--disable-session-token", "51234"}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("buildRovodevServeArgs(nil) = %v, want %v", got, want)
@@ -14,7 +14,7 @@ func TestBuildRovodevServeArgs_Default(t *testing.T) {
 }
 
 func TestBuildRovodevServeArgs_ExtraArgsInserted(t *testing.T) {
-	got := buildRovodevServeArgs([]string{"--profile", "work"}, 51234)
+	got := buildRovodevServeArgs("/usr/local/bin/acli", []string{"--profile", "work"}, 51234)
 	want := []string{
 		"rovodev", "serve",
 		"--profile", "work",
@@ -22,6 +22,16 @@ func TestBuildRovodevServeArgs_ExtraArgsInserted(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("buildRovodevServeArgs = %v, want %v", got, want)
+	}
+}
+
+func TestBuildRovodevServeArgs_RovoCLI(t *testing.T) {
+	for _, bin := range []string{"rovo", "/Users/me/.local/bin/rovo", "rovo.cmd", "ROVO.EXE"} {
+		got := buildRovodevServeArgs(bin, []string{"--profile", "work"}, 51234)
+		want := []string{"serve", "--profile", "work", "--disable-session-token", "51234"}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("buildRovodevServeArgs(%q) = %v, want %v", bin, got, want)
+		}
 	}
 }
 

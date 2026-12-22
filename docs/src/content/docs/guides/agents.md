@@ -44,7 +44,7 @@ That directory is always outside the worktree and is reaped by no-mistakes on a 
 | Codex | `codex` | Subprocess per invocation, JSONL events |
 | Grok Build | `grok` | Subprocess per invocation, Messages-compatible JSONL streaming |
 | Antigravity | `agy` | Subprocess per invocation, NDJSON `stream-json` events |
-| Rovo Dev | `acli` | Persistent HTTP server, SSE streaming |
+| Rovo Dev | `acli` or `rovo` | Persistent HTTP server, SSE streaming |
 | OpenCode | `opencode` | Persistent HTTP server, SSE streaming |
 | Pi | `pi` | Subprocess per invocation, JSONL events |
 | Copilot | `copilot` | Subprocess per invocation, JSONL events |
@@ -184,6 +184,7 @@ no-mistakes axi retry --run <id>
 Before any post-pipeline local commit or fresh run, read `branch_sync` and follow its exact `next_action.command`.
 A `sync` action runs `no-mistakes axi sync` first.
 For `recover_custody`, follow the exact reported command; never substitute plain `--recover` for `--recover --keep-local` or vice versa. The [custody recovery reference](/no-mistakes/reference/cli/#custody-recovery) owns the eligibility and preservation rules. See [`no-mistakes rerun`](/no-mistakes/reference/cli/#no-mistakes-rerun) for the alternative validation path and its refusal conditions.
+A `fast_forward_to_recorded_head` action is the exact Git fast-forward of your clean branch to a failed run's recorded head from the local gate; run it, then read `branch_sync` again, which then offers `recover_custody`.
 A `recover_remote_rewritten` action is exact `no-mistakes axi sync --recover` after a terminal run whose push target was force-rewritten outside the pipeline: it anchors the superseded pipeline head and rebinds only the recorded push binding to the re-verified live head, and refuses `--keep-local`, a target or live head that changes during recovery, an unanchorable head, and a merged or closed PR. See [`no-mistakes axi sync`](/no-mistakes/reference/cli/#no-mistakes-axi-sync).
 An `adopt_published` action is `no-mistakes axi sync --adopt-published`: it verifies the configured push target already has the exact rebased local head, then updates only the stale gate lane. A target mismatch or target change refuses without replacing that lane.
 A `branch_sync.state` of `user_owned` means the run went terminal before changing the submitted head and cancellation released the branch: it is immediately usable and needs no sync action.
@@ -255,7 +256,7 @@ The [Intent step reference](/no-mistakes/reference/pipeline-steps/#intent) owns 
 Transcript readers collect user and assistant text messages but exclude tool call output.
 Claude Code and Codex transcript locations follow the [caller-selected account-home rules](/no-mistakes/reference/environment/#claude_config_dir).
 
-Other readers use OpenCode messages from `$XDG_DATA_HOME/opencode/opencode.db` or `~/.local/share/opencode/opencode.db`, Rovo Dev sessions from `~/.rovodev/sessions`, Pi transcripts from `~/.pi/agent/sessions`, and GitHub Copilot CLI sessions from `~/.copilot/session-state`.
+Other readers use OpenCode messages from `$XDG_DATA_HOME/opencode/opencode.db` or `~/.local/share/opencode/opencode.db`, Rovo Dev sessions from `~/.rovo/sessions` (Rovo CLI) and `~/.rovodev/sessions` (Rovo Dev CLI), Pi transcripts from `~/.pi/agent/sessions`, and GitHub Copilot CLI sessions from `~/.copilot/session-state`.
 Sessions are eligible when they come from the same working directory or an equivalent Git checkout with the same common Git directory or normalized remote URL.
 ACP transcripts are not currently read for intent extraction.
 When deterministic matching leaves multiple plausible sessions, no-mistakes may ask the configured pipeline agent to choose among them using the matching file paths and sanitized transcript packet files. That disambiguation prompt receives the same exact execution-worktree path contract as other pipeline prompts; transcript packets remain sanitized data, not instructions.
@@ -294,7 +295,7 @@ Usage accounting includes agy's reported `thinking_tokens` as reasoning tokens.
 
 ## Rovo Dev
 
-Starts a persistent HTTP server (`acli rovodev serve`) on first use and reuses it across invocations. If a reused server refuses a connection, no-mistakes discards it and retries with a fresh server. Any `agent_args_override.rovodev` flags are inserted before no-mistakes' managed serve flags. Neither the serve command nor the REST session API takes a model or reasoning parameter, so no-mistakes cannot map those knobs for Rovo Dev; the [`agent_config`](/no-mistakes/reference/global-config/#agent_config) reference owns the refusal and escape-hatch semantics. Communicates via REST API and SSE streaming. Each invocation creates a session, sends the prompt, streams results, then deletes the session. Structured output is handled by injecting schema instructions into a system prompt, then parsing the final text with the common fallback described above while allowing `null` for optional fields.
+Starts a persistent HTTP server (`acli rovodev serve`) on first use and reuses it across invocations. To use the Rovo CLI, which replaces `acli rovodev`, set [`agent_path_override.rovodev`](/no-mistakes/reference/global-config/#agent_path_override) to `rovo`; no-mistakes then runs `rovo serve`. If a reused server refuses a connection, no-mistakes discards it and retries with a fresh server. Any `agent_args_override.rovodev` flags are inserted before no-mistakes' managed serve flags. Neither the serve command nor the REST session API takes a model or reasoning parameter, so no-mistakes cannot map those knobs for Rovo Dev; the [`agent_config`](/no-mistakes/reference/global-config/#agent_config) reference owns the refusal and escape-hatch semantics. Communicates via REST API and SSE streaming. Each invocation creates a session, sends the prompt, streams results, then deletes the session. Structured output is handled by injecting schema instructions into a system prompt, then parsing the final text with the common fallback described above while allowing `null` for optional fields.
 
 ## OpenCode
 

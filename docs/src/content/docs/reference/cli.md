@@ -20,6 +20,7 @@ no-mistakes --skip test,lint
 Unlike `no-mistakes attach`, bare `no-mistakes` only auto-attaches to an active run on the current branch.
 `--skip` only applies when bare `no-mistakes` starts a new pipeline run through the wizard; it does not skip a step on an already-active run.
 The only valid `--skip` step names are `intent`, `rebase`, `review`, `test`, `document`, `lint`, `push`, `pr`, and `ci`. Repository gate names are refused.
+Skipping `review` while `push` is still scheduled fails the run before any step runs, because Push only publishes a head that Review approved; to continue, let Review run or skip `push` as well. See [Push](/no-mistakes/reference/pipeline-steps/#push).
 
 ## no-mistakes init
 
@@ -177,6 +178,7 @@ Explicit intent is the user's goal or request, not a description of the diff.
 no-mistakes uses the supplied text instead of transcript inference; see [Intent input](#intent-input) for transports and whitespace handling.
 Err on the side of completeness: include the goal, important decisions and tradeoffs, constraints or approaches ruled in or out, and explicit requests that might otherwise look surprising in the diff.
 When starting a new run, `axi run` refuses the default branch and uncommitted working trees with actionable errors instead of auto-branching or auto-committing.
+`--skip` accepts the same step names as bare `no-mistakes --skip`. Skipping `review` while `push` is still scheduled fails the run before any step runs, because Push only publishes a head that Review approved: the Review row changes from `skipped` to `failed` with no step log, and the `review skip prevents push` reason is the step and run error. Let Review run, or skip `push` as well (`--skip review,push`); see [Push](/no-mistakes/reference/pipeline-steps/#push).
 Ordinary reattachment to an in-flight run does not require intent input and never replaces that run's intent, even if new text is supplied. [Strict launch receipts](#strict-launch-receipts) require the original intent bytes on every retry, using any of the input transports below.
 
 ### Intent input
@@ -555,6 +557,9 @@ When a clean local branch and the pipeline-pushed head are diverged but the loca
 Genuine divergence still reports `safety: blocked_diverged` and changes nothing during ordinary synchronization. Its `next_action.command` is `git checkout --detach <pushed-sha>`, which needs no approval, moves no branch ref, and loses no work; the local branch stays where it was.
 Under `--recover`, the possible worktree mutation is a strict fast-forward to the preserved pipeline head, or an adoption of a preserved head proven to carry every local change, both after relation-specific preservation checks. The bound-archive exception described below never changes the worktree at all.
 A terminal run whose recorded head was never verified (for example a Review fix and a Test fix followed by a Document fetch failure) is verified by recovery itself only from fresh gate state: either the live gate branch is an equal-tree rewrite of the exact reviewed result, or the recorded head extends the live gate branch as the reviewed result plus the pipeline's own later commits while the clean local checkout already sits exactly at it. Recovery never moves a worktree onto an unverified head; a behind or dirty worktree, a rebased head, a missing review authority, or a moved gate branch stays `blocked_recover_unverified_head`.
+Status reports that same refusal instead of offering `recover_custody`, so it never advertises a recovery that refuses.
+When the only missing premise is that the clean branch sits behind the recorded head, the refusal carries `next_action.code: fast_forward_to_recorded_head` with the exact `git fetch no-mistakes <head> && git merge --ff-only <head>` command, which you run yourself before `no-mistakes axi sync --recover`.
+When reaching the recorded head from a clean branch is not a fast-forward (a rebased branch, or local commits on top of the submitted head), the refusal names that recovery from this head is unsupported, names the local, recorded, reviewed, and gate heads, and carries no next action.
 When the local gate branch is exactly at a newer same-branch pushed binding and Git proves that an older terminal run's unpublished preserved head is its ancestor, branch synchronization selects the newer binding; missing gate evidence, non-ancestor heads, or different or ambiguous target provenance remain blocked.
 Synchronization verifies the run's push target and exact feature ref. The [Push step](/no-mistakes/reference/pipeline-steps/#push) owns target routing.
 Dirty, in-progress, ahead, genuinely diverged, detached, wrong-branch, offline, changed-target, rewritten, deleted, legacy, or retired states fail closed without destructive recovery.
@@ -576,6 +581,8 @@ A custody-returned branch can later be rebased and force-with-lease pushed to it
 
 A run that goes terminal (cancelled, failed, handed off, or completed without a push stage) after moving the pipeline head leaves the branch `pipeline_owned`. Status offers `next_action.code: recover_custody` only when recovery can establish the same eligibility it will enforce: an equal or ahead local head proves the source locally and can create the local anchor when the gate is unavailable, but any existing gate recovery ref must still match the recorded head; importing a missing preserved head requires an exact run-specific gate anchor (or legacy commit evidence that can be anchored), a clean worktree, and either local ancestry or the content-preservation proof described below. The keep-local alternatives below have separate eligibility rules. An eligible state reports `safety: blocked_pipeline_owned_recoverable`, the run's terminal `pipeline.status`, and the exact `submitted_head`/`current_head`/`relation` ownership facts.
 A run whose terminalization verifies that the managed worktree head never changed from the submitted head releases the branch instead: the terminal outcome, including cancellation, ends ownership; status reports `state: user_owned` with the same exact ownership facts and no `next_action`; the branch and head are immediately usable for any separately authorized delivery; and nothing blocks a direct push or PR.
+A run that failed before recording any step or push and never recorded review authority holds no pipeline commit: when its recorded head is still the submitted head and the clean local branch is at or ahead of it, recovery anchors that head and returns custody even if the live gate branch has since moved elsewhere.
+
 Without positive evidence that the submitted head stayed unchanged, custody is not guessed away. Conflicting evidence, import cases with a dirty worktree, and genuinely divergent history that does not qualify for a keep-local offer retain manual-reconciliation guidance instead of being labeled as a missing preserved head. When a verified recorded head is absent from both the invoking worktree and an accessible local gate, with compatible recovery refs, status reports `safety: blocked_recover_preserved_head_missing` with `next_action.code: recover_custody` and `no-mistakes axi sync --recover --keep-local`: that flag is the operator's explicit choice to keep the current local head and discard the missing preserved commits. An unavailable gate remains blocked because absence cannot be established there.
 While a run is still active, it reports `state: pipeline_owned`, the exact submitted/current heads and their relation, and `next_action.code: continue_active_run` with `no-mistakes axi status`, even when its head has not moved yet.
 `--recover` verifies the run is terminal, anchors the preserved head under `refs/no-mistakes/recover/<run>` in the invoking repository, and stamps custody returned so a fresh run can start.
@@ -859,7 +866,11 @@ cancels it before starting over. Treat rerun as a between-runs action after a
 failed or cancelled outcome; use `axi run` for separate local fixes, and do not
 use rerun to bypass a gate. When the run failed only because an agent invocation
 failed, [`no-mistakes axi retry`](#no-mistakes-axi-retry) continues it from the
-failed step instead of repeating every completed step.
+failed step instead of repeating every completed step. With the opt-in global
+[`rerun_resume`](/no-mistakes/reference/global-config/#rerun_resume), rerun itself
+continues a run that failed or was superseded in Review, Test, Document or Lint
+from that step, for any cause, whenever the same-SHA fence holds, and validates
+from step 1 otherwise.
 
 | Flag | Type | Default | Description |
 | ---- | ---- | ------- | ----------- |

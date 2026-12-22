@@ -785,6 +785,9 @@ func TestDefaultConfigYAML_MatchesGoDefaults(t *testing.T) {
 	if got := ciDefaults().CopilotReviewRequests; got != 0 {
 		t.Errorf("Go ci.copilot_review_requests default = %d, want the opt-in default 0", got)
 	}
+	if raw.CI.ReviewBotCommentsEarly == nil || *raw.CI.ReviewBotCommentsEarly != ciDefaults().ReviewBotCommentsEarly {
+		t.Errorf("YAML ci.review_bot_comments_early = %v, Go default = %t", raw.CI.ReviewBotCommentsEarly, ciDefaults().ReviewBotCommentsEarly)
+	}
 	if raw.CI.ReleaseAfterChecksPass == nil || *raw.CI.ReleaseAfterChecksPass != ciDefaults().ReleaseAfterChecksPass {
 		t.Errorf("YAML ci.release_after_checks_pass = %v, Go default = %t", raw.CI.ReleaseAfterChecksPass, ciDefaults().ReleaseAfterChecksPass)
 	}

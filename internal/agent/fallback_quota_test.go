@@ -189,6 +189,7 @@ func TestFallbackQuotaSwitchRecognizesEveryExistingQuotaShape(t *testing.T) {
 		"insufficient quota":       errors.New("codex failed: insufficient quota"),
 		"exceeded current quota":   errors.New("codex failed: You exceeded your current quota, please check your plan and billing details"),
 		"quota exhausted":          errors.New("grok failed: quota exhausted"),
+		"pi codex usage limit":     errors.New("pi reported error: Codex error: The usage limit has been reached"),
 		"claude usage limit event": &claudeAPIError{Status: 429, usageLimitReached: true, Message: "rate limited"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -206,12 +207,33 @@ func TestIsQuotaExhaustionError_RejectsNonQuotaErrors(t *testing.T) {
 		"transient":        errors.New("claude failed: overloaded_error"),
 		"unavailable":      errors.New(`claude start: executable file not found`),
 		"structured parse": errors.New(`codex output parse: invalid JSON`),
+		"rate limit":       errors.New("pi reported error: Codex error: The rate limit has been reached"),
+		"usage report":     errors.New("pi reported error: usage limit is 80% consumed"),
 	} {
 		t.Run(name, func(t *testing.T) {
 			if IsQuotaExhaustionError(err) {
 				t.Fatalf("IsQuotaExhaustionError(%v) = true, want false", err)
 			}
 		})
+	}
+}
+
+func TestFallbackQuotaSwitchMovesPastPiOnItsCodexUsageLimit(t *testing.T) {
+	pi := &quotaTestAgent{name: "pi", run: func(RunOpts) (*Result, error) {
+		return nil, errors.New("pi reported error: Codex error: The usage limit has been reached")
+	}}
+	claude := &quotaTestAgent{name: "claude", run: func(RunOpts) (*Result, error) {
+		return &Result{Text: "ok"}, nil
+	}}
+	result, err := NewFallback([]Agent{pi, claude}, WithQuotaSwitch("")).Run(context.Background(), RunOpts{})
+	if err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if result == nil || result.Text != "ok" {
+		t.Fatalf("Run() result = %+v, want claude's ok", result)
+	}
+	if pi.calls != 1 || claude.calls != 1 {
+		t.Fatalf("calls = pi %d claude %d, want 1/1", pi.calls, claude.calls)
 	}
 }
 

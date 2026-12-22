@@ -282,7 +282,7 @@ func TestStopDetachedDaemonFallsBackToPIDWhenSocketIsBroken(t *testing.T) {
 	if err := p.EnsureDirs(); err != nil {
 		t.Fatal(err)
 	}
-	const pid = 424242
+	pid := foreignPID(424242)
 	startedAt := time.Date(2026, 4, 20, 10, 0, 0, 0, time.UTC)
 	writeDaemonPIDRecord(t, p.PIDFile(), daemonPIDFile{PID: pid, StartedAt: startedAt})
 	ln, err := net.Listen("unix", p.Socket())

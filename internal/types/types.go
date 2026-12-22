@@ -4,6 +4,7 @@ import (
 	"database/sql/driver"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"strings"
 )
 
@@ -41,6 +42,10 @@ const (
 	RunCancelReasonAbortedByUser  = "cancelled: aborted by user"
 	RunCancelReasonSuperseded     = "cancelled: superseded by new push"
 	RunCIMonitorInterruptedReason = "ci monitor interrupted by daemon restart; PR remains open"
+
+	// RunCancelReasonAwaitingAgentTimeout is recorded when a run parked at a
+	// gate outlived the opt-in worktree.awaiting_agent_ttl with no response.
+	RunCancelReasonAwaitingAgentTimeout = "cancelled: awaiting_agent_timeout"
 )
 
 // UserAbortStepError returns the error recorded on a step an operator aborted
@@ -334,6 +339,16 @@ const (
 	AgentDevin       AgentName = "devin"
 	AgentAntigravity AgentName = "antigravity"
 )
+
+// IsRovoCLIBinary reports whether bin is the Rovo CLI (`rovo`), which runs
+// Rovo Dev's commands directly instead of under `acli rovodev`.
+func IsRovoCLIBinary(bin string) bool {
+	base := strings.ToLower(filepath.Base(bin))
+	for _, ext := range []string{".exe", ".cmd", ".bat"} {
+		base = strings.TrimSuffix(base, ext)
+	}
+	return base == "rovo"
+}
 
 // ACPAlias describes a first-class agent name that resolves to an ACP target.
 type ACPAlias struct {

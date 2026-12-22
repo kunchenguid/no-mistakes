@@ -596,6 +596,27 @@ printf '%s\n' '{"type":"message_end","message":{"role":"assistant","stopReason":
 	}
 }
 
+func TestPiAgent_RunReportsCodexUsageLimitAsQuotaExhaustion(t *testing.T) {
+	dir := t.TempDir()
+	bin := writeFakePi(t, dir, `#!/bin/sh
+cat > /dev/null
+printf '%s\n' '{"type":"message_end","message":{"role":"assistant","stopReason":"error","errorMessage":"Codex error: The usage limit has been reached"}}'
+`, strings.Join([]string{
+		"@echo off",
+		"more > nul",
+		"echo {\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"stopReason\":\"error\",\"errorMessage\":\"Codex error: The usage limit has been reached\"}}",
+	}, "\r\n"))
+
+	pa := &piAgent{bin: bin}
+	_, err := pa.Run(context.Background(), RunOpts{Prompt: "review", CWD: t.TempDir()})
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	if !IsQuotaExhaustionError(err) {
+		t.Fatalf("IsQuotaExhaustionError(%v) = false, want true", err)
+	}
+}
+
 func TestPiAgent_RunRejectsEmptyOutput(t *testing.T) {
 	dir := t.TempDir()
 	bin := writeFakePi(t, dir, `#!/bin/sh
