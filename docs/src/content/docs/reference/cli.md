@@ -20,6 +20,7 @@ no-mistakes --skip test,lint
 Unlike `no-mistakes attach`, bare `no-mistakes` only auto-attaches to an active run on the current branch.
 `--skip` only applies when bare `no-mistakes` starts a new pipeline run through the wizard; it does not skip a step on an already-active run.
 The only valid `--skip` step names are `intent`, `rebase`, `review`, `test`, `document`, `lint`, `push`, `pr`, and `ci`. Repository gate names are refused.
+Skipping `review` while `push` is still scheduled fails the run before any step runs, because Push only publishes a head that Review approved; to continue, let Review run or skip `push` as well. See [Push](/no-mistakes/reference/pipeline-steps/#push).
 
 ## no-mistakes init
 
@@ -177,6 +178,7 @@ Explicit intent is the user's goal or request, not a description of the diff.
 no-mistakes uses the supplied text instead of transcript inference; see [Intent input](#intent-input) for transports and whitespace handling.
 Err on the side of completeness: include the goal, important decisions and tradeoffs, constraints or approaches ruled in or out, and explicit requests that might otherwise look surprising in the diff.
 When starting a new run, `axi run` refuses the default branch and uncommitted working trees with actionable errors instead of auto-branching or auto-committing.
+`--skip` accepts the same step names as bare `no-mistakes --skip`. Skipping `review` while `push` is still scheduled fails the run before any step runs, because Push only publishes a head that Review approved: the Review row changes from `skipped` to `failed` with no step log, and the `review skip prevents push` reason is the step and run error. Let Review run, or skip `push` as well (`--skip review,push`); see [Push](/no-mistakes/reference/pipeline-steps/#push).
 Ordinary reattachment to an in-flight run does not require intent input and never replaces that run's intent, even if new text is supplied. [Strict launch receipts](#strict-launch-receipts) require the original intent bytes on every retry, using any of the input transports below.
 
 ### Intent input
