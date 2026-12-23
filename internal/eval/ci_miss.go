@@ -23,13 +23,13 @@ const goldSourceCIFalseNegative = "recorded-ci-false-negative"
 
 // isCIFalseNegativeCategory reports whether a CI finding category names a real
 // code defect Review could have caught: a failing check the provider attributes
-// to the job (ci-check) or a review bot's comment about the change
-// (ci-review-bot). A ci-transient failure is a provider/infra outcome no code
+// to the job (ci-check, or ci-report-only when the repository keeps it out of
+// automatic repair) or a review bot's comment about the change (ci-review-bot). A ci-transient failure is a provider/infra outcome no code
 // change clears, and a merge conflict is not a defect Review reads for, so both
 // are excluded.
 func isCIFalseNegativeCategory(category string) bool {
 	switch category {
-	case types.FindingCategoryCICheck, types.FindingCategoryCIReviewBot:
+	case types.FindingCategoryCICheck, types.FindingCategoryCIReportOnly, types.FindingCategoryCIReviewBot:
 		return true
 	default:
 		return false

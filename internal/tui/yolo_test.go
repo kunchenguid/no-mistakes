@@ -60,7 +60,7 @@ func TestModel_Yolo_RefusalGatesSendNoAutomaticResponse(t *testing.T) {
 
 // TestModel_Yolo_OpenReviewQuestionSendsNoAutomaticResponse is the TUI half of
 // the carve-out `axi --yes` has. An open question is an ask-user finding on the
-// ordinary channel, so without the guard stepHasActionableFindings counts it,
+// ordinary channel, so without the guard stepHasUnattendedWork counts it,
 // the selection picks it up, and the FIXER receives the question text as work -
 // then the rereview re-emits the still-open question and yolo approves the
 // fix_review gate as already-fixed. Both loop iterations matter: the first is

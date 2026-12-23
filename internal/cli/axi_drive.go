@@ -1452,12 +1452,14 @@ func ciReadyToMerge(rv runView) bool {
 // in which case the gate is approved so the run converges instead of looping on
 // a finding the fix cannot clear. Gates with only non-actionable findings, no
 // findings, or actionable findings that carry no IDs (which a fix would resolve
-// to zero selections) are approved.
+// to zero selections) are approved. Report-only CI checks are left out of both
+// the decision and the selection (types.ForUnattendedFix).
 func gateResolution(gate stepView, alreadyFixed bool) (types.ApprovalAction, []string) {
 	if alreadyFixed || gate.Status == string(types.StepStatusFixReview) {
 		return types.ActionApprove, nil
 	}
 	parsed, err := types.ParseFindingsJSON(gate.FindingsJSON)
+	parsed = types.ForUnattendedFix(parsed)
 	if err != nil || !types.HasActionableFindings(parsed) {
 		return types.ActionApprove, nil
 	}

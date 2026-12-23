@@ -135,7 +135,7 @@ func (m Model) maybeAutoApproveCmd() tea.Cmd {
 	// Only an answer settles an open review question, so yolo has no standing
 	// consent to give - exactly as --yes does not. Without this, the question
 	// is an ask-user finding on the ordinary channel, so
-	// stepHasActionableFindings counts it, resetFindingSelection selects it,
+	// stepHasUnattendedWork counts it, selectUnattendedFindings selects it,
 	// and the FIXER is handed the question text as work; the rereview re-emits
 	// the still-open question and the fix_review gate is then approved as
 	// already-fixed. A human's own approve or fix keypress stays allowed, which
@@ -154,9 +154,9 @@ func (m Model) maybeAutoApproveCmd() tea.Cmd {
 	if !m.approvalReady(step) {
 		return nil
 	}
-	if step.Status != types.StepStatusFixReview && !m.yoloFixed[step.StepName] && m.stepHasActionableFindings(step.StepName) {
+	if step.Status != types.StepStatusFixReview && !m.yoloFixed[step.StepName] && m.stepHasUnattendedWork(step.StepName) {
 		m.yoloFixed[step.StepName] = true
-		m.resetFindingSelection(step.StepName)
+		m.selectUnattendedFindings(step.StepName)
 		return m.respondCmd(types.ActionFix)
 	}
 	m.yoloApproved[step.StepName] = true

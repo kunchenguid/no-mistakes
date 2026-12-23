@@ -4,12 +4,19 @@ import (
 	"github.com/kunchenguid/no-mistakes/internal/types"
 )
 
-// stepHasActionableFindings reports whether the step's findings (agent-produced
-// plus any user-added) include at least one finding a fix agent could act on,
-// i.e. anything other than a purely informational "no-op". Yolo uses this to
-// decide between fixing a gate's findings and approving it as-is.
-func (m Model) stepHasActionableFindings(step types.StepName) bool {
-	return types.HasActionableFindings(types.Findings{Items: m.findingItems(step)})
+// stepHasUnattendedWork reports whether yolo has anything to send to the fixer.
+func (m Model) stepHasUnattendedWork(step types.StepName) bool {
+	return types.HasActionableFindings(types.ForUnattendedFix(types.Findings{Items: m.findingItems(step)}))
+}
+
+// selectUnattendedFindings selects what yolo may send to the fixer.
+func (m *Model) selectUnattendedFindings(step types.StepName) {
+	m.resetFindingSelection(step)
+	for _, item := range m.findingItems(step) {
+		if item.Category == types.FindingCategoryCIReportOnly {
+			delete(m.findingSelections[step], item.ID)
+		}
+	}
 }
 
 func (m Model) awaitingActionState() (showSelectionActions bool, allowFix bool, selectedCount int, totalCount int) {

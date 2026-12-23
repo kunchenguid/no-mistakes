@@ -861,10 +861,17 @@ type CIRaw struct {
 	// Instructions is repository-only guidance for the CI fixer; see
 	// CI.Instructions.
 	Instructions string `yaml:"instructions"`
+	// ReportOnlyChecks is repository-only; see CI.ReportOnlyChecks.
+	ReportOnlyChecks []string `yaml:"report_only_checks"`
 }
 
 // CI holds the resolved CI-step settings.
 type CI struct {
+	// ReportOnlyChecks names checks, by exact check-run name or status
+	// context, whose failure is reported and parks for a person without an
+	// automatic fix round. It never covers a check the provider does not
+	// positively report as optional (scm.Check.Optional).
+	ReportOnlyChecks []string
 	// RequiredReviews names external reviewers whose completion gates readiness.
 	RequiredReviews []string
 	// RequiredReviewAppID pins the host-local CodeRabbit GitHub App identity (GHES only).
@@ -2982,6 +2989,9 @@ func LoadGlobalFromBytes(data []byte) (*GlobalConfig, error) {
 	if strings.TrimSpace(raw.CI.Instructions) != "" {
 		return nil, fmt.Errorf("ci.instructions is repository-only; configure it on the trusted default branch")
 	}
+	if len(raw.CI.ReportOnlyChecks) > 0 {
+		return nil, fmt.Errorf("ci.report_only_checks is repository-only; configure it on the trusted default branch")
+	}
 	if raw.Test.InstructionsFile != "" {
 		return nil, fmt.Errorf("test.instructions_file is repository-only; configure it on the trusted default branch")
 	}
@@ -4450,6 +4460,12 @@ func merge(global *GlobalConfig, repo *RepoConfig, override *RepositoryOverride)
 	// Like test.instructions, the guidance describes one repository, so it is
 	// never taken from global config; repo is already trusted-only here.
 	ci.Instructions = strings.TrimSpace(repo.CI.Instructions)
+	// Check names belong to one repository, so this is never global either.
+	for _, name := range repo.CI.ReportOnlyChecks {
+		if name = strings.TrimSpace(name); name != "" {
+			ci.ReportOnlyChecks = append(ci.ReportOnlyChecks, name)
+		}
+	}
 
 	// The repo value is trusted-only (EffectiveRepoConfig sourced it from the
 	// default branch), so a maintainer's chosen integration shape and sign-off

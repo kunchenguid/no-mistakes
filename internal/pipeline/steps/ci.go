@@ -549,6 +549,7 @@ func (s *CIStep) Execute(sctx *pipeline.StepContext) (outcome *pipeline.StepOutc
 	behindBaseTip := ""
 	mergeabilityBlockedReason := ""
 	var timeoutFailingChecks []scm.CheckTarget
+	var timeoutReportOnly map[scm.CheckTarget]bool
 	lastCheckHeadSHA := sctx.Run.HeadSHA
 	var timeoutExternalReviews []scm.Check
 	timeoutMergeConflict := false
@@ -564,7 +565,7 @@ func (s *CIStep) Execute(sctx *pipeline.StepContext) (outcome *pipeline.StepOutc
 		sctx.Log("CI timeout reached")
 		var outcome *pipeline.StepOutcome
 		if len(timeoutFailingChecks) > 0 || timeoutMergeConflict {
-			outcome = ciFailureOutcome(timeoutFailingChecks, timeoutMergeConflict, "CI timed out with known failures still present")
+			outcome = ciFailureOutcome(timeoutFailingChecks, timeoutReportOnly, timeoutMergeConflict, "CI timed out with known failures still present")
 		} else if mergeabilityBlockedReason != "" {
 			outcome = ciMergeabilityOutcome("mergeability check timed out", mergeabilityBlockedReason)
 		} else {
@@ -869,6 +870,12 @@ func (s *CIStep) Execute(sctx *pipeline.StepContext) (outcome *pipeline.StepOutc
 			// stays the set the fix agent is asked to repair.
 			reportedIssues := mergeCheckNames(failing, unresolvedCancelled)
 			timeoutFailingChecks = terminalCheckTargetsForNames(checks, mergeCheckNames(reportedIssues, awaitingRerun))
+			timeoutReportOnly = map[scm.CheckTarget]bool{}
+			for _, check := range checks {
+				if check.Failing() && reportOnlyCheck(reportOnlyChecks(sctx), check) {
+					timeoutReportOnly[scm.CheckTarget{Name: check.Name, ProviderID: check.ProviderID}] = true
+				}
+			}
 			// Synthetic review requirements are decisions, including at timeout;
 			// never hand their IDs to the generic job-repair outcome.
 			for _, check := range checks {
@@ -959,6 +966,7 @@ func (s *CIStep) Execute(sctx *pipeline.StepContext) (outcome *pipeline.StepOutc
 					findings := ciObservationFindings(ciIssues{
 						provider:            host.Provider(),
 						requiredReviews:     requiredReviews(sctx),
+						reportOnly:          reportOnlyChecks(sctx),
 						checks:              checks,
 						failing:             failing,
 						unresolvedCancelled: unresolvedCancelled,
@@ -970,6 +978,7 @@ func (s *CIStep) Execute(sctx *pipeline.StepContext) (outcome *pipeline.StepOutc
 					if hold := humanHoldMessage(checks); hold != "" {
 						sctx.Log(hold)
 					}
+					logListedRequiredChecks(sctx, checks)
 					sctx.Log(fmt.Sprintf("issues detected: %s", findings.Summary))
 					return ciObservationOutcome(findings), nil
 				}

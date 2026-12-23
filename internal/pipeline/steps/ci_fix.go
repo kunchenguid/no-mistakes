@@ -83,7 +83,7 @@ func (s *CIStep) repairFromFindings(sctx *pipeline.StepContext, host scm.Host, p
 	}
 	var failingFindings Findings
 	for _, finding := range targets.Findings.Items {
-		if finding.Category == types.FindingCategoryCICheck {
+		if isFailingCheckFinding(finding) {
 			failingFindings.Items = append(failingFindings.Items, finding)
 		}
 	}
@@ -121,7 +121,7 @@ func (s *CIStep) repairFromFindings(sctx *pipeline.StepContext, host scm.Host, p
 			remaining := types.FindingsMetadata(targets.Findings)
 			remaining.Summary = ""
 			for _, finding := range targets.Findings.Items {
-				if finding.Category != types.FindingCategoryCICheck {
+				if !isFailingCheckFinding(finding) {
 					remaining.Items = append(remaining.Items, finding)
 				}
 			}
@@ -219,6 +219,10 @@ func (s *CIStep) repairFromFindings(sctx *pipeline.StepContext, host scm.Host, p
 	}
 	sctx.Log("CI fix produced no changes, resuming monitoring...")
 	return nil, nil
+}
+
+func isFailingCheckFinding(finding Finding) bool {
+	return finding.Category == types.FindingCategoryCICheck || finding.Category == types.FindingCategoryCIReportOnly
 }
 
 // autoFixCI runs the agent to fix CI failures and/or merge conflicts, then

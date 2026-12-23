@@ -102,6 +102,9 @@ const (
 	FindingCategoryCIBehindBase    = "ci-behind-base"
 	FindingCategoryCITransient     = "ci-transient"
 	FindingCategoryCIReviewBot     = "ci-review-bot"
+	// FindingCategoryCIReportOnly is a failing check that trusted
+	// ci.report_only_checks keeps out of automatic repair.
+	FindingCategoryCIReportOnly = "ci-report-only"
 )
 
 // FindingCategoryReviewQuestion marks the synthetic finding the review step
@@ -577,6 +580,16 @@ func HasActionableFindings(findings Findings) bool {
 		}
 	}
 	return false
+}
+
+// ForUnattendedFix drops the report-only check findings. An unattended
+// resolver (axi --yes, TUI yolo) decides and selects from what is left, so only
+// a person can send one of those checks to the fixer.
+func ForUnattendedFix(findings Findings) Findings {
+	findings.Items = slices.DeleteFunc(slices.Clone(findings.Items), func(item Finding) bool {
+		return item.Category == FindingCategoryCIReportOnly
+	})
+	return findings
 }
 
 // HasReviewQuestion reports whether a gate is parked on a question its

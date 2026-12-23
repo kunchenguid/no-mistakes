@@ -1494,6 +1494,8 @@ func printFakeCommitChecks(raw string, args []string) {
 		// GraphQL rollup reports it (checkSuite.app.slug). Empty omits it.
 		App   string `json:"app"`
 		AppID int64  `json:"app_id"`
+		// Required is GitHub's isRequired; omitted leaves it unanswered.
+		Required *bool `json:"required"`
 	}
 	if err := json.Unmarshal([]byte(raw), &checks); err != nil {
 		fmt.Println(raw)
@@ -1535,6 +1537,9 @@ func printFakeCommitChecks(raw string, args []string) {
 		}
 		if check.App != "" {
 			node["checkSuite"] = map[string]any{"app": map[string]any{"slug": check.App, "databaseId": check.AppID}}
+		}
+		if check.Required != nil {
+			node["isRequired"] = *check.Required
 		}
 		nodes = append(nodes, node)
 	}

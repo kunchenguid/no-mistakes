@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -44,7 +45,9 @@ type ciIssues struct {
 	// requiredReviews is the trusted ci.required_reviews list; it alone
 	// enables an opt-in review bot.
 	requiredReviews []string
-	checks          []scm.Check
+	// reportOnly is the trusted ci.report_only_checks list.
+	reportOnly []string
+	checks     []scm.Check
 	// failing is the sorted list of fail-bucket check names. It may carry a
 	// name more than once when same-named checks fail together.
 	failing []string
@@ -81,6 +84,9 @@ type ciIssues struct {
 //     auto-fix error: the repair half fetches its logs by provider identity and the fix
 //     agent, not this classifier, decides whether the code caused it (its
 //     no-code-change conclusion parks for a decision);
+//   - such a failing check that ci.report_only_checks names and the provider
+//     reports as optional is an ask-user warning instead, so it parks without
+//     an automatic fix round;
 //   - a merge conflict is an auto-fix error whose repair always revalidates;
 //   - a green PR behind a base that requires up-to-date branches takes the
 //     same rebase repair;
@@ -102,6 +108,7 @@ type ciIssues struct {
 func ciObservationFindings(issues ciIssues) Findings {
 	var items []Finding
 	codeChecks := 0
+	reportOnly := 0
 	externalReviews := 0
 	var botChecks []reviewBotCheck
 	bots := scm.ReviewBotsFor(issues.requiredReviews)
@@ -119,6 +126,18 @@ func ciObservationFindings(issues ciIssues) Findings {
 		}
 		if known {
 			botChecks = append(botChecks, reviewBotCheck{check: check, bot: bot})
+			continue
+		}
+		if reportOnlyCheck(issues.reportOnly, check) {
+			reportOnly++
+			items = append(items, Finding{
+				Severity:    types.FindingSeverityWarning,
+				Action:      types.ActionAskUser,
+				Category:    types.FindingCategoryCIReportOnly,
+				Check:       check.Name,
+				CheckID:     check.ProviderID,
+				Description: ciCheckDescription(check) + reportOnlyNote,
+			})
 			continue
 		}
 		codeChecks++
@@ -170,6 +189,11 @@ func ciObservationFindings(issues ciIssues) Findings {
 	default:
 		parts = append(parts, fmt.Sprintf("%d CI checks failing", codeChecks))
 	}
+	if reportOnly == 1 {
+		parts = append(parts, "1 report-only CI check failing")
+	} else if reportOnly > 1 {
+		parts = append(parts, fmt.Sprintf("%d report-only CI checks failing", reportOnly))
+	}
 	if issues.mergeConflict {
 		parts = append(parts, "PR has merge conflicts with the base branch")
 	}
@@ -183,6 +207,31 @@ func ciObservationFindings(issues ciIssues) Findings {
 		parts = append(parts, transientSummary)
 	}
 	return Findings{Summary: strings.Join(parts, "; "), Items: items}
+}
+
+const reportOnlyNote = " - report-only (ci.report_only_checks), so no automatic fix"
+
+// reportOnlyCheck requires the provider's own word that the check is optional:
+// a standing list must never hide a failure that blocks the merge.
+func reportOnlyCheck(names []string, check scm.Check) bool {
+	return check.Optional && slices.Contains(names, check.Name)
+}
+
+func reportOnlyChecks(sctx *pipeline.StepContext) []string {
+	if sctx.Config == nil {
+		return nil
+	}
+	return sctx.Config.CI.ReportOnlyChecks
+}
+
+// logListedRequiredChecks says why a listed failure was not treated as
+// report-only; without it the setting looks ignored.
+func logListedRequiredChecks(sctx *pipeline.StepContext, checks []scm.Check) {
+	for _, check := range checks {
+		if check.Failing() && !check.Optional && slices.Contains(reportOnlyChecks(sctx), check.Name) {
+			sctx.Log(fmt.Sprintf("warning: %q is listed in ci.report_only_checks but the provider does not report it as optional, so it keeps normal handling", check.Name))
+		}
+	}
 }
 
 // ciObservationOutcome is the step outcome for a settled observation. A

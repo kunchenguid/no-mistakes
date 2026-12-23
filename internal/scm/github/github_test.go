@@ -1993,7 +1993,7 @@ func githubCommitChecksCommand(host, repo, headSHA string) string {
 		args = append(args, "--hostname", host)
 	}
 	args = append(args, "graphql", "-f", "query="+commitChecksQuery,
-		"-F", "owner="+parts[0], "-F", "name="+parts[1], "-F", "oid="+headSHA)
+		"-F", "owner="+parts[0], "-F", "name="+parts[1], "-F", "oid="+headSHA, "-F", "number=123")
 	return strings.Join(args, " ")
 }
 

@@ -335,14 +335,18 @@ func checkTargetTrackingKey(target scm.CheckTarget) string {
 // ciFailureOutcome parks the step over issues that are still present when
 // the idle timeout ends monitoring. Nothing here is a fresh observation the
 // executor could act on, so every item is ask-user.
-func ciFailureOutcome(failing []scm.CheckTarget, mergeConflict bool, summary string) *pipeline.StepOutcome {
+func ciFailureOutcome(failing []scm.CheckTarget, reportOnly map[scm.CheckTarget]bool, mergeConflict bool, summary string) *pipeline.StepOutcome {
 	findings := Findings{Summary: summary}
 	for _, target := range failing {
+		category := types.FindingCategoryCICheck
+		if reportOnly[target] {
+			category = types.FindingCategoryCIReportOnly
+		}
 		findings.Items = append(findings.Items, Finding{
 			Severity:    "warning",
 			Description: fmt.Sprintf("CI check failing: %s", target.Name),
 			Action:      types.ActionAskUser,
-			Category:    types.FindingCategoryCICheck,
+			Category:    category,
 			Check:       target.Name,
 			CheckID:     target.ProviderID,
 		})
