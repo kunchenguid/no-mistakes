@@ -3023,9 +3023,9 @@ func RunHeadUnmoved(state State) bool {
 }
 
 // classifyCustodyReturned reports a branch whose stranded terminal run was
-// explicitly recovered and never had a push binding. A diverged local head is
-// not ready to start a fresh run until the gate lane has safely adopted the
-// already-published rewrite, and adoption is offered only for a lane
+// explicitly recovered and never had a push binding. A diverged local head that
+// does not fast-forward the gate lane is not ready to start a fresh run until
+// the lane has safely adopted the already-published rewrite, and adoption is offered only for a lane
 // AdoptPublished accepts; all other relationships remain informative only.
 func (s *Service) classifyCustodyReturned(ctx context.Context, state *State) {
 	state.State = StateCustodyReturned
@@ -3038,7 +3038,7 @@ func (s *Service) classifyCustodyReturned(ctx context.Context, state *State) {
 			state.NextAction = &NextAction{Code: "run_pipeline", Command: `no-mistakes axi run --intent "<what the user set out to accomplish>"`}
 			return
 		}
-		if lane.missing {
+		if lane.missing || isAncestor(ctx, s.workDir(), lane.head, state.Local.Head) {
 			// No stale lane can reject the submission, and the recovered head
 			// was anchored when custody returned: a fresh run is unblocked.
 			state.Safety = "custody_returned"
@@ -3077,8 +3077,8 @@ type adoptableLane struct {
 // recommends an adoption the lane already rules out (issue #1915). Exactly two
 // lane heads qualify: the recovered pipeline head, and the run's own submitted
 // head, which is where the lane stays when a run ends before its first push
-// and custody returns with --keep-local. Any other head was put there by
-// something this run cannot account for. Recovery anchors that conflict with
+// and custody returns with --keep-local. Any other head is refused.
+// Recovery anchors that conflict with
 // the heads adoption has to preserve refuse too.
 func (s *Service) proveAdoptableLane(ctx context.Context, state State) adoptableLane {
 	if strings.TrimSpace(s.GateDir) == "" {

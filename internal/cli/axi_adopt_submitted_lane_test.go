@@ -124,14 +124,16 @@ func TestAxiSyncAdoptPublishedOverSubmittedLaneStartsFreshRun(t *testing.T) {
 func TestAxiSyncCheckBlocksOnUnadoptableLane(t *testing.T) {
 	f := newCLIRecoverFixture(t)
 	rebaseReturnedCustodyBranch(t, f, f.remote, true)
-	cliGit(t, f.gate, "update-ref", "refs/heads/feature/recover", f.base)
+	tree := cliGit(t, f.gate, "rev-parse", f.base+"^{tree}")
+	foreign := cliGit(t, f.gate, "-c", "user.name=Other", "-c", "user.email=other@example.com", "commit-tree", tree, "-p", f.base, "-m", "independent lane work")
+	cliGit(t, f.gate, "update-ref", "refs/heads/feature/recover", foreign)
 
 	out, err := executeCmd("axi", "sync", "--check")
 	var ee *exitError
 	if err == nil || !asExitError(err, &ee) || ee.code != 1 {
 		t.Fatalf("check = %v, want exit 1\n%s", err, out)
 	}
-	for _, want := range []string{"safety: blocked_gate_lane_not_adoptable", "code: inspect_and_reconcile_manually", f.base} {
+	for _, want := range []string{"safety: blocked_gate_lane_not_adoptable", "code: inspect_and_reconcile_manually", foreign} {
 		if !strings.Contains(out, want) {
 			t.Errorf("check missing %q:\n%s", want, out)
 		}

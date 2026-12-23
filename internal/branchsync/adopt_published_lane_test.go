@@ -39,6 +39,13 @@ func publishedRewriteOverSubmittedLane(t *testing.T, f *recoverFixture, publish 
 	return mustRun(t, f.local, "rev-parse", "HEAD")
 }
 
+func moveLaneToIndependentWork(t *testing.T, f *recoverFixture) {
+	t.Helper()
+	tree := mustRun(t, f.gate, "rev-parse", f.base+"^{tree}")
+	foreign := mustRun(t, f.gate, "-c", "user.name=Other", "-c", "user.email=other@example.com", "commit-tree", tree, "-p", f.base, "-m", "independent lane work")
+	mustRun(t, f.gate, "update-ref", recoverBranchRef, foreign)
+}
+
 func requireAdoptOffered(t *testing.T, state State) {
 	t.Helper()
 	if state.State != StateCustodyReturned || state.NextAction == nil || state.NextAction.Code != "adopt_published" {
@@ -96,15 +103,63 @@ func TestCustodyReturnedWithoutAGateLaneOffersAFreshRun(t *testing.T) {
 	}
 }
 
+// A plain push fast-forwards a lane the local head descends from, so ordinary
+// commits after a keep-local return need a fresh run, not lane adoption.
+func TestCustodyReturnedWithAFastForwardableLaneOffersAFreshRun(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name               string
+		commitBeforeReturn bool
+	}{
+		{"lane at the submitted head", false},
+		{"lane at a later kept head", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			f := newRecoverFixture(t, types.RunCancelled)
+			commit := func(content string) string {
+				mustWrite(t, filepath.Join(f.local, "local.txt"), content)
+				mustRun(t, f.local, "add", "local.txt")
+				mustRun(t, f.local, "commit", "-m", "local work")
+				return mustRun(t, f.local, "rev-parse", "HEAD")
+			}
+			kept := f.submitted
+			if tt.commitBeforeReturn {
+				kept = commit("before return\n")
+			}
+			if state := f.service.Recover(f.ctx, true); !state.Recovered {
+				t.Fatalf("return custody: %#v", state)
+			}
+			if got := mustRun(t, f.gate, "rev-parse", recoverBranchRef); got != kept {
+				t.Fatalf("gate lane = %s, want kept head %s", got, kept)
+			}
+			head := commit("after return\n")
+
+			status := f.service.Refresh(f.ctx)
+			if status.Relation != RelationDiverged || status.Safety != "custody_returned" || status.Error != "" ||
+				status.NextAction == nil || status.NextAction.Code != "run_pipeline" {
+				t.Fatalf("status = %#v", status)
+			}
+			mustRun(t, f.local, "push", f.gate, "HEAD:"+recoverBranchRef)
+			for ref, want := range map[string]string{
+				recoverBranchRef:              head,
+				custody.RecoveryRef(f.run.ID): f.preserved,
+			} {
+				if got := mustRun(t, f.gate, "rev-parse", ref); got != want {
+					t.Errorf("gate %s = %s, want %s", ref, got, want)
+				}
+			}
+		})
+	}
+}
+
 // The printed inspection command must run even when the worktree has never
 // seen the lane head.
 func TestUnadoptableLaneInspectionCommandRuns(t *testing.T) {
 	t.Parallel()
 	f := newRecoverFixture(t, types.RunCancelled)
 	publishedRewriteOverSubmittedLane(t, f, true)
-	tree := mustRun(t, f.gate, "rev-parse", f.base+"^{tree}")
-	foreign := mustRun(t, f.gate, "-c", "user.name=Other", "-c", "user.email=other@example.com", "commit-tree", tree, "-p", f.base, "-m", "independent lane work")
-	mustRun(t, f.gate, "update-ref", recoverBranchRef, foreign)
+	moveLaneToIndependentWork(t, f)
 	mustRun(t, f.local, "remote", "add", "no-mistakes", f.gate)
 	status := f.service.Refresh(f.ctx)
 	if status.NextAction == nil {
@@ -128,7 +183,7 @@ func TestStatusNeverOffersAnAdoptionTheGateLaneRulesOut(t *testing.T) {
 		mutate              func(*testing.T, *recoverFixture)
 	}{
 		{"unrecorded lane head", "blocked_adopt_published_gate_changed", "matches neither", func(t *testing.T, f *recoverFixture) {
-			mustRun(t, f.gate, "update-ref", recoverBranchRef, f.base)
+			moveLaneToIndependentWork(t, f)
 		}},
 		{"conflicting submitted-head anchor", "blocked_adopt_published_preserve_failed", "recover-gate/", func(t *testing.T, f *recoverFixture) {
 			mustRun(t, f.gate, "update-ref", custody.RecoveryGateRef(f.run.ID), f.base)
