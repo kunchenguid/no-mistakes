@@ -5,7 +5,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/charmbracelet/x/ansi"
 	"github.com/kunchenguid/no-mistakes/internal/branchsync"
 	"github.com/kunchenguid/no-mistakes/internal/telemetry"
 )
@@ -87,9 +86,7 @@ func renderLocalBranchStatus(state *branchsync.State, refreshing bool, width int
 	if width < 40 {
 		width = 80
 	}
-	if availableKeepLocalRecovery(state) {
-		message = ansi.Wrap(message, width-4, "")
-	}
+	message = strings.Join(wrapText(message, width-4), "\n")
 	return renderBoxWithFooter("Local branch", message, width, footer)
 }
 
