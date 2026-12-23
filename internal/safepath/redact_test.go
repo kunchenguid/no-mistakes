@@ -118,6 +118,11 @@ func TestRedactText_ConventionalHomeRoots(t *testing.T) {
 			want: "-I~/include",
 		},
 		{
+			name: "include-flag-attached path after a space",
+			in:   "gcc -I/home/testuser/include",
+			want: "gcc -I~/include",
+		},
+		{
 			name: "every occurrence, not just the first",
 			in: "rootdir: /home/testuser/svc\n" +
 				"cachedir: /home/testuser/svc/.pytest_cache\n" +
@@ -212,6 +217,14 @@ func TestRedactText_LeavesUnrelatedTextIntact(t *testing.T) {
 			name: "nix system profile",
 			in:   "/nix/var/nix/profiles/default/bin/nix-env --version",
 		},
+		{
+			name: "url whose host ends in a flag-like suffix before a home root",
+			in:   "https://nix-a/home/testuser/x",
+		},
+		{
+			name: "url whose host ends in a flag-like suffix before a per-user root",
+			in:   "https://nix-a/etc/profiles/per-user/testuser/bin/zsh",
+		},
 	}
 
 	for _, tt := range tests {
@@ -244,6 +257,8 @@ func TestRedactText_NixPerUserAccountNeverSurvives(t *testing.T) {
 		`{"shell":"`,
 		`line1\n`,
 		"-I",
+		"cc -I",
+		`\n-L`,
 		"#!",
 		"(",
 		"`",

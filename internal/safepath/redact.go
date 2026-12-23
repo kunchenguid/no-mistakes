@@ -39,17 +39,19 @@ import (
 const Placeholder = "~"
 
 // pathStart is what may precede an absolute path a conventional-root pattern
-// matches, captured so the replacement re-emits it unchanged: a single
-// boundary byte - which may be the ':' of a colon-separated list - or a
-// one-letter flag prefix such as "-I" glued to the path, or the two bytes of a
-// JSON string escape (\n, \r, \t), which is what puts a path at the start of a
-// line inside JSON-escaped captured output. It exists because RE2 has no
-// lookbehind and the alternative - allowing any preceding bytes - would
-// rewrite the "/users/" segment of an ordinary URL such as
-// https://api.github.com/users/octocat. A pattern that must also match a
-// file:// URL spells the scheme out, for the one case where a slash
-// legitimately precedes the root.
-const pathStart = `(^|-[A-Za-z]|\\[nrt]|[^A-Za-z0-9_./\\-])`
+// matches, captured so the replacement re-emits it unchanged: the start of the
+// text, a single boundary byte - which may be the ':' of a colon-separated
+// list - or the two bytes of a JSON string escape (\n, \r, \t), which is what
+// puts a path at the start of a line inside JSON-escaped captured output; any
+// of them optionally followed by a one-letter flag prefix such as "-I" glued
+// to the path. It exists because RE2 has no lookbehind and the alternative -
+// allowing any preceding bytes - would rewrite the "/users/" segment of an
+// ordinary URL such as https://api.github.com/users/octocat. The flag prefix
+// needs that boundary too, or a URL segment ending in "-a" would read as one
+// (https://nix-a/home/<user>). A pattern that must also match a file:// URL
+// spells the scheme out, for the one case where a slash legitimately precedes
+// the root.
+const pathStart = `((?:^|\\[nrt]|[^A-Za-z0-9_./\\-])(?:-[A-Za-z])?)`
 
 // accountSegment is the path segment that names the account. It stops at a
 // separator, whitespace, and the quote, bracket, list, and shell punctuation
