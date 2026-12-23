@@ -85,6 +85,61 @@ func TestCIStep_GreenChecksReleaseWithoutWaitingForTheMerge(t *testing.T) {
 	}
 }
 
+func TestCIStep_RequiredCheckMustRegisterAndPassBeforeRelease(t *testing.T) {
+	t.Parallel()
+	dir, base, head := stepstest.SetupGitRepo(t)
+	const fast = `{"name":"fast","bucket":"pass"}`
+	env, _ := stepstest.FakeCIGHLoggedSequence(t, "OPEN", []string{
+		`[` + fast + `]`,
+		`[` + fast + `,{"name":"slow","bucket":"pending"}]`,
+		`[` + fast + `,{"name":"slow","bucket":"pass"}]`,
+	}, "MERGEABLE", "")
+	sctx := stepstest.NewTestContextWithDBRecords(t, nil, dir, base, head, config.Commands{})
+	url := "https://github.com/test/repo/pull/42"
+	sctx.Run.PRURL = &url
+	sctx.Env = append(env, "FAKE_CLI_REQUIRED_CONTEXT=slow", "FAKE_CLI_PR_HEAD_SHA="+head)
+	sctx.Config.CI.ReleaseAfterChecksPass = true
+	waits := 0
+	step := (&steps.CIStep{}).SetWaitForNextPoll(func(context.Context, time.Duration) error {
+		waits++
+		if waits > 2 {
+			t.Fatal("still waiting after the required check passed")
+		}
+		return nil
+	})
+	out, err := step.Execute(sctx)
+	if err != nil || out == nil || out.CIReadyNoCI == nil || *out.CIReadyNoCI || waits != 2 {
+		t.Fatalf("waits=%d outcome=%+v err=%v, want release only after missing and pending polls", waits, out, err)
+	}
+}
+
+func TestCIStep_UnreadableRequiredChecksParkInsteadOfReleasing(t *testing.T) {
+	t.Parallel()
+	dir, base, head := stepstest.SetupGitRepo(t)
+	// Even if gh exits zero with partial data, null protection alongside a
+	// GraphQL error is not evidence of an unprotected branch.
+	const partial = `{"errors":[{"type":"FORBIDDEN","path":["repository","pullRequest","baseRef","refUpdateRule"]}],` +
+		`"data":{"repository":{"pullRequest":{"baseRef":{"refUpdateRule":null,"rules":{"nodes":[],"pageInfo":{"hasNextPage":false}}}},` +
+		`"object":{"statusCheckRollup":{"contexts":{"nodes":[{"__typename":"CheckRun","name":"fast","conclusion":"SUCCESS"}]}}}}}}`
+	sctx := stepstest.NewTestContextWithDBRecords(t, nil, dir, base, head, config.Commands{})
+	url := "https://github.com/test/repo/pull/42"
+	sctx.Run.PRURL = &url
+	sctx.Env = append(stepstest.FakeCIGH(t, "OPEN", partial), "FAKE_CLI_PR_HEAD_SHA="+head)
+	sctx.Config.CI.ReleaseAfterChecksPass = true
+	waits := 0
+	step := (&steps.CIStep{}).SetWaitForNextPoll(func(context.Context, time.Duration) error {
+		waits++
+		if waits >= steps.ConsecutiveCheckErrorLimit() {
+			t.Fatal("kept polling after persistent required-check read failures")
+		}
+		return nil
+	})
+	out, err := step.Execute(sctx)
+	if err != nil || out == nil || !out.NeedsApproval || out.CIReadyNoCI != nil || !strings.Contains(out.Findings, "GraphQL errors reading head and required checks") {
+		t.Fatalf("outcome=%+v err=%v, want a required-check read finding", out, err)
+	}
+}
+
 // TestCIStep_TrustedNoCIReleasesWithoutWaiting is the same opt-in release for
 // the other readiness path: a trusted default-branch no_ci declaration with zero
 // registered checks. The declaration stays inspectable on the release line.

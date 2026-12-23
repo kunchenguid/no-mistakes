@@ -1499,6 +1499,7 @@ func printFakeCommitChecks(raw string, args []string) {
 		fmt.Println(raw)
 		return
 	}
+	required := os.Getenv("FAKE_CLI_REQUIRED_CONTEXT")
 	nodes := make([]map[string]any, 0, len(checks))
 	for _, check := range checks {
 		status := check.Status
@@ -1531,6 +1532,7 @@ func printFakeCommitChecks(raw string, args []string) {
 		}
 		node := map[string]any{
 			"__typename": "CheckRun", "databaseId": check.ID, "name": check.Name, "status": status,
+			"isRequired": check.Name == required,
 			"conclusion": conclusion, "completedAt": check.CompletedAt, "detailsUrl": link,
 		}
 		if check.App != "" {
@@ -1538,9 +1540,17 @@ func printFakeCommitChecks(raw string, args []string) {
 		}
 		nodes = append(nodes, node)
 	}
+	var protection any
+	if required != "" {
+		protection = map[string]any{"requiredStatusCheckContexts": []string{required}}
+	}
 	response := map[string]any{
 		"data": map[string]any{
 			"repository": map[string]any{
+				"pullRequest": map[string]any{"baseRef": map[string]any{
+					"refUpdateRule": protection,
+					"rules":         map[string]any{"nodes": []any{}, "pageInfo": map[string]any{"hasNextPage": false}},
+				}},
 				"object": map[string]any{
 					"statusCheckRollup": map[string]any{
 						"contexts": map[string]any{

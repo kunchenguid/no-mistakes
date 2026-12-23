@@ -513,7 +513,7 @@ func (h *Host) GetChecks(ctx context.Context, pr *scm.PR) ([]scm.Check, error) {
 	}
 	var checks []scm.Check
 	if headSHA != "" {
-		checks, err = h.getCommitChecks(ctx, headSHA)
+		checks, err = h.getCommitChecks(ctx, pr, headSHA)
 	} else {
 		checks, err = h.getPRChecks(ctx, selector)
 	}
@@ -598,7 +598,33 @@ func (h *Host) getPRChecks(ctx context.Context, selector string) ([]scm.Check, e
 // carries its check suite's app slug: that is the structural identity the CI
 // step uses to tell a third-party review bot's check (scm.ReviewBots) from the
 // repository's own Actions jobs, without matching check names.
-const commitChecksQuery = `query($owner:String!,$name:String!,$oid:String!,$cursor:String){repository(owner:$owner,name:$name){object(expression:$oid){... on Commit{statusCheckRollup{contexts(first:100,after:$cursor){nodes{__typename ... on CheckRun{databaseId name status conclusion completedAt startedAt detailsUrl checkSuite{app{slug databaseId}}} ... on StatusContext{id context state targetUrl}} pageInfo{hasNextPage endCursor}}}}}}}`
+// refUpdateRule exposes classic protection to non-admins. rules covers active
+// repository and organization rulesets. Neither depends on mergeStateStatus,
+// which can also be blocked on a review.
+const commitChecksQuery = `query($owner:String!,$name:String!,$number:Int!,$oid:String!,$cursor:String,$ruleCursor:String){
+  repository(owner:$owner,name:$name){
+    pullRequest(number:$number){
+      baseRef{
+        refUpdateRule{requiredStatusCheckContexts}
+        rules(first:100,after:$ruleCursor){
+          nodes{type parameters{... on RequiredStatusChecksParameters{requiredStatusChecks{context integrationId}}}}
+          pageInfo{hasNextPage endCursor}
+        }
+      }
+    }
+    object(expression:$oid){... on Commit{statusCheckRollup{
+      contexts(first:100,after:$cursor){
+        nodes{
+          __typename
+          ... on RequirableByPullRequest{isRequired(pullRequestNumber:$number)}
+          ... on CheckRun{databaseId name status conclusion completedAt startedAt detailsUrl checkSuite{app{slug databaseId}}}
+          ... on StatusContext{id context state targetUrl}
+        }
+        pageInfo{hasNextPage endCursor}
+      }
+    }}}
+  }
+}`
 
 const reviewThreadsQuery = `query($owner:String!,$name:String!,$number:Int!,$cursor:String){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100,after:$cursor){nodes{id isResolved comments(first:100){` + reviewCommentsSelection + `}} pageInfo{hasNextPage endCursor}}}}}`
 
@@ -627,36 +653,45 @@ type reviewCommentConnection struct {
 	} `json:"pageInfo"`
 }
 
-func (h *Host) getCommitChecks(ctx context.Context, headSHA string) ([]scm.Check, error) {
-	repo := h.repoSlug()
-	parts := strings.Split(repo, "/")
-	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
-		return nil, fmt.Errorf("resolve GitHub repository for commit checks: invalid repository %q", repo)
+func (h *Host) getCommitChecks(ctx context.Context, pr *scm.PR, headSHA string) ([]scm.Check, error) {
+	owner, name, number, err := h.prCoordinates(pr)
+	if err != nil {
+		return nil, err
 	}
 	var checks []scm.Check
-	cursor := ""
+	var required []requiredCheck
+	registered := make(map[requiredCheck]bool)
+	cursor, ruleCursor := "", ""
 	for {
 		args := []string{"api"}
 		if h.host != "" {
 			args = append(args, "--hostname", h.host)
 		}
 		args = append(args, "graphql", "-f", "query="+commitChecksQuery,
-			"-F", "owner="+parts[0], "-F", "name="+parts[1], "-F", "oid="+strings.TrimSpace(headSHA))
+			"-F", "owner="+owner, "-F", "name="+name, "-F", "oid="+strings.TrimSpace(headSHA), "-F", "number="+strconv.Itoa(number))
+		if ruleCursor != "" {
+			args = append(args, "-f", "ruleCursor="+ruleCursor)
+		}
 		if cursor != "" {
 			args = append(args, "-F", "cursor="+cursor)
 		}
 		out, detail, err := stdoutOnly(h.cmd(ctx, "gh", args...))
 		if err != nil {
-			return nil, fmt.Errorf("gh api checks for head commit: %s: %w", detail, err)
+			return nil, fmt.Errorf("gh api checks for head commit and required checks: %s: %w", detail, err)
 		}
 		var response struct {
-			Data struct {
+			Errors []json.RawMessage `json:"errors"`
+			Data   struct {
 				Repository *struct {
+					PullRequest struct {
+						BaseRef checkBaseRef `json:"baseRef"`
+					} `json:"pullRequest"`
 					Object *struct {
 						Rollup *struct {
 							Contexts struct {
 								Nodes []struct {
 									Type        string `json:"__typename"`
+									IsRequired  *bool  `json:"isRequired"`
 									DatabaseID  int64  `json:"databaseId"`
 									ID          string `json:"id"`
 									Name        string `json:"name"`
@@ -686,13 +721,32 @@ func (h *Host) getCommitChecks(ctx context.Context, headSHA string) ([]scm.Check
 			} `json:"data"`
 		}
 		if err := json.Unmarshal(out, &response); err != nil {
-			return nil, fmt.Errorf("parse checks for head commit: %w", err)
+			return nil, fmt.Errorf("parse head and required checks: %w", err)
+		}
+		if len(response.Errors) > 0 {
+			return nil, errors.New("GitHub returned GraphQL errors reading head and required checks")
 		}
 		if response.Data.Repository == nil || response.Data.Repository.Object == nil {
 			return nil, errors.New("head commit check discovery returned no commit")
 		}
+		// Finish the rules connection before consuming the first rollup page.
+		// The two cursors advance independently.
+		if cursor == "" {
+			page, next, err := response.Data.Repository.PullRequest.BaseRef.requiredChecks()
+			if err != nil {
+				return nil, err
+			}
+			required = append(required, page...)
+			if next != "" {
+				if next == ruleCursor {
+					return nil, errors.New("required checks returned a repeated rules cursor")
+				}
+				ruleCursor = next
+				continue
+			}
+		}
 		if response.Data.Repository.Object.Rollup == nil {
-			return checks, nil
+			break
 		}
 		contexts := response.Data.Repository.Object.Rollup.Contexts
 		for _, node := range contexts.Nodes {
@@ -740,16 +794,34 @@ func (h *Host) getCommitChecks(ctx context.Context, headSHA string) ([]scm.Check
 			if check.Name == "" || check.Bucket == "" {
 				return nil, errors.New("head commit check discovery returned an incomplete context")
 			}
+			// Only a commit context can satisfy a requirement. A workflow
+			// summary added later can have the same name but no job at all.
+			if len(required) > 0 && node.IsRequired == nil {
+				return nil, errors.New("GitHub omitted required check membership for a head context")
+			}
+			if node.IsRequired != nil && *node.IsRequired {
+				registered[requiredCheck{Context: check.Name}] = true
+				if check.AppID > 0 {
+					registered[requiredCheck{Context: check.Name, IntegrationID: check.AppID}] = true
+				}
+			}
 			checks = append(checks, check)
 		}
 		if !contexts.PageInfo.HasNextPage {
-			return checks, nil
+			break
 		}
 		if contexts.PageInfo.EndCursor == "" || contexts.PageInfo.EndCursor == cursor {
 			return nil, errors.New("head commit check discovery returned an invalid page cursor")
 		}
 		cursor = contexts.PageInfo.EndCursor
 	}
+	for _, want := range required {
+		if !registered[want] {
+			checks = append(checks, scm.Check{Name: want.Context, HeadSHA: headSHA, State: "EXPECTED", Bucket: scm.CheckBucketPending})
+			registered[want] = true
+		}
+	}
+	return checks, nil
 }
 
 func (h *Host) repoSlug() string {
