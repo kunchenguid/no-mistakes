@@ -396,9 +396,10 @@ func TestReturnedCustodyWithLaneWorkIsNotAnError(t *testing.T) {
 
 func TestCustodyReturnedStatusNamesGateLaneWork(t *testing.T) {
 	for safety, want := range map[string]string{
-		"custody_returned":                    "Start a fresh run when ready",
-		"recovery_required":                   "--adopt-published",
-		branchsync.SafetyGateLaneNotAdoptable: "cannot adopt this head",
+		"custody_returned":                     "Start a fresh run when ready",
+		"recovery_required":                    "--adopt-published",
+		branchsync.SafetyGateLaneNotAdoptable:  "cannot adopt this head",
+		branchsync.SafetyGateLaneRunReconciles: "A fresh run reconciles it",
 	} {
 		state := branchsync.State{State: branchsync.StateCustodyReturned, Safety: safety}
 		if got := stripANSI(renderLocalBranchStatus(&state, false, 400)); !strings.Contains(got, want) {

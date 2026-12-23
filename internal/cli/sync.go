@@ -404,6 +404,9 @@ func printHumanSyncState(cmd *cobra.Command, state branchsync.State) {
 	if state.Error != "" {
 		fmt.Fprintf(w, "  blocked:  %s\n", state.Error)
 	}
+	if state.Note != "" {
+		fmt.Fprintf(w, "  note:     %s\n", state.Note)
+	}
 }
 
 func humanSyncSummary(state branchsync.State) string {
@@ -434,6 +437,9 @@ func humanSyncSummary(state branchsync.State) string {
 		}
 		if state.Safety == branchsync.SafetyGateLaneNotAdoptable {
 			return "custody returned, but the gate lane cannot adopt this head; inspect the lane before starting a fresh run"
+		}
+		if state.Safety == branchsync.SafetyGateLaneRunReconciles {
+			return "custody returned; the gate lane holds a different head - a fresh run reconciles it or refuses without losing work"
 		}
 		if state.Safety == "gate_ready" {
 			return "the published rebased head is present in this gate lane; start a fresh run when ready"
@@ -595,7 +601,8 @@ func syncStateSuccessful(state branchsync.State, check bool) bool {
 	}
 	// A recovered branch has no pending synchronization: custody is with the
 	// operator and the next step is a fresh run, not a blocked exit code. A gate
-	// lane that needs manual reconciliation is the exception.
+	// lane that cannot be read or whose recovery anchors conflict is the
+	// exception.
 	if state.State == branchsync.StateCustodyReturned {
 		return state.Safety != branchsync.SafetyGateLaneNotAdoptable
 	}
@@ -668,6 +675,8 @@ func branchSyncField(state branchsync.State) toON.Field {
 	}
 	if state.Error != "" {
 		fields = append(fields, toON.Field{Key: "note", Value: state.Error})
+	} else if state.Note != "" {
+		fields = append(fields, toON.Field{Key: "note", Value: state.Note})
 	}
 	if state.NextAction != nil {
 		fields = append(fields, toON.Field{Key: "next_action", Value: toON.NewObject(

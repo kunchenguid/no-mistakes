@@ -64,6 +64,11 @@ const (
 	// SafetyGateLaneNotAdoptable marks a custody-returned branch whose diverged
 	// gate lane AdoptPublished would refuse to replace.
 	SafetyGateLaneNotAdoptable = "blocked_gate_lane_not_adoptable"
+
+	// SafetyGateLaneRunReconciles marks a custody-returned branch whose gate
+	// lane holds a head the run did not record. Adoption does not apply; a fresh
+	// run archives and replaces that lane, or refuses without changing it.
+	SafetyGateLaneRunReconciles = "gate_lane_run_reconciles"
 )
 
 // State is the shared branch synchronization contract rendered by CLI, AXI,
@@ -86,7 +91,9 @@ type State struct {
 	Recovered  bool
 	Recovery   *RecoveryEvidence
 	NextAction *NextAction
-	Error      string
+	// Note is advisory detail about a state that is not blocked.
+	Note  string
+	Error string
 }
 
 type LocalState struct {
@@ -3023,10 +3030,11 @@ func RunHeadUnmoved(state State) bool {
 }
 
 // classifyCustodyReturned reports a branch whose stranded terminal run was
-// explicitly recovered and never had a push binding. A diverged local head that
-// does not fast-forward the gate lane is not ready to start a fresh run until
-// the lane has safely adopted the already-published rewrite, and adoption is offered only for a lane
-// AdoptPublished accepts; all other relationships remain informative only.
+// explicitly recovered and never had a push binding. Adoption is offered only
+// for a diverged lane AdoptPublished accepts. A lane at an unrecorded head goes
+// to a fresh run, whose own reconciliation proves containment or refuses; that
+// proof fetches objects into the gate, so it never runs here. All other
+// relationships remain informative only.
 func (s *Service) classifyCustodyReturned(ctx context.Context, state *State) {
 	state.State = StateCustodyReturned
 	state.Error = ""
@@ -3046,12 +3054,18 @@ func (s *Service) classifyCustodyReturned(ctx context.Context, state *State) {
 			return
 		}
 		if lane.refusal != "" {
-			state.Safety = SafetyGateLaneNotAdoptable
-			state.Error = lane.refusal
 			command := "no-mistakes axi status"
 			if lane.head != "" {
 				command = "git fetch no-mistakes " + lane.head + " && git log --oneline --left-right HEAD..." + lane.head
 			}
+			if lane.head != "" && !lane.anchorConflict {
+				state.Safety = SafetyGateLaneRunReconciles
+				state.Note = fmt.Sprintf("%s; a fresh run archives and replaces the lane when its work survives in the local head, and otherwise refuses without losing work; if it refuses, inspect the lane with `%s`", lane.refusal, command)
+				state.NextAction = &NextAction{Code: "run_pipeline", Command: `no-mistakes axi run --intent "<what the user set out to accomplish>"`}
+				return
+			}
+			state.Safety = SafetyGateLaneNotAdoptable
+			state.Error = lane.refusal
 			state.NextAction = &NextAction{Code: "inspect_and_reconcile_manually", Command: command}
 			return
 		}
@@ -3251,6 +3265,7 @@ func blockedPlan(state State, resultState, safety, message string) State {
 	state.Safety = safety
 	state.Changed = false
 	state.NextAction = nil
+	state.Note = ""
 	state.Error = message
 	return state
 }

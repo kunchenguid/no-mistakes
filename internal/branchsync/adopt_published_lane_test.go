@@ -155,18 +155,19 @@ func TestCustodyReturnedWithAFastForwardableLaneOffersAFreshRun(t *testing.T) {
 
 // The printed inspection command must run even when the worktree has never
 // seen the lane head.
-func TestUnadoptableLaneInspectionCommandRuns(t *testing.T) {
+func TestUnrecordedLaneInspectionCommandRuns(t *testing.T) {
 	t.Parallel()
 	f := newRecoverFixture(t, types.RunCancelled)
 	publishedRewriteOverSubmittedLane(t, f, true)
 	moveLaneToIndependentWork(t, f)
 	mustRun(t, f.local, "remote", "add", "no-mistakes", f.gate)
 	status := f.service.Refresh(f.ctx)
-	if status.NextAction == nil {
-		t.Fatalf("status = %#v", status)
+	quoted := strings.Split(status.Note, "`")
+	if len(quoted) != 3 {
+		t.Fatalf("status = %#v, want a note quoting one command", status)
 	}
 	var out string
-	for _, command := range strings.Split(status.NextAction.Command, " && ") {
+	for _, command := range strings.Split(quoted[1], " && ") {
 		out = mustRun(t, f.local, strings.Fields(command)[1:]...)
 	}
 	if !strings.Contains(out, "independent lane work") {
@@ -182,9 +183,6 @@ func TestStatusNeverOffersAnAdoptionTheGateLaneRulesOut(t *testing.T) {
 		name, refusal, note string
 		mutate              func(*testing.T, *recoverFixture)
 	}{
-		{"unrecorded lane head", "blocked_adopt_published_gate_changed", "matches neither", func(t *testing.T, f *recoverFixture) {
-			moveLaneToIndependentWork(t, f)
-		}},
 		{"conflicting submitted-head anchor", "blocked_adopt_published_preserve_failed", "recover-gate/", func(t *testing.T, f *recoverFixture) {
 			mustRun(t, f.gate, "update-ref", custody.RecoveryGateRef(f.run.ID), f.base)
 		}},
@@ -216,6 +214,29 @@ func TestStatusNeverOffersAnAdoptionTheGateLaneRulesOut(t *testing.T) {
 				t.Fatalf("refusal changed gate refs:\n%s\nwant:\n%s", after, before)
 			}
 		})
+	}
+}
+
+// Status points an unrecorded lane at a fresh run without touching the gate,
+// while adoption itself still refuses it.
+func TestStatusOffersAFreshRunForAnUnrecordedLane(t *testing.T) {
+	t.Parallel()
+	f := newRecoverFixture(t, types.RunCancelled)
+	publishedRewriteOverSubmittedLane(t, f, true)
+	moveLaneToIndependentWork(t, f)
+	lane := mustRun(t, f.gate, "rev-parse", recoverBranchRef)
+	before := mustRun(t, f.gate, "for-each-ref")
+
+	status := f.service.Refresh(f.ctx)
+	if status.State != StateCustodyReturned || status.Safety != SafetyGateLaneRunReconciles || status.Error != "" ||
+		!strings.Contains(status.Note, lane) || status.NextAction == nil || status.NextAction.Code != "run_pipeline" {
+		t.Fatalf("status = %#v", status)
+	}
+	if state := f.service.AdoptPublished(f.ctx); state.Changed || state.Safety != "blocked_adopt_published_gate_changed" || state.Note != "" {
+		t.Fatalf("adoption = %#v", state)
+	}
+	if after := mustRun(t, f.gate, "for-each-ref"); after != before {
+		t.Fatalf("gate refs changed:\n%s\nwant:\n%s", after, before)
 	}
 }
 

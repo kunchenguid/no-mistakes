@@ -61,6 +61,28 @@ func TestAxiSyncAdoptPublishedOverSubmittedLaneStartsFreshRun(t *testing.T) {
 		t.Fatalf("adopt: %v\n%s", err, out)
 	}
 
+	env, fresh, reruns := newFreshRunEnv(t, f, p, d, rewritten)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	runID, err := triggerRun(ctx, env, "feature/recover", nil, "validate replacement", "", false, "", nil)
+	if err != nil || runID != fresh.ID || *reruns != 1 {
+		t.Fatalf("fresh run = %q after %d reruns, err=%v", runID, *reruns, err)
+	}
+	for ref, want := range map[string]string{
+		branchRef:                                  rewritten,
+		"refs/no-mistakes/recover/" + f.runID:      f.preserved,
+		"refs/no-mistakes/recover-gate/" + f.runID: f.submitted,
+	} {
+		if got := cliGit(t, f.gate, "rev-parse", ref); got != want {
+			t.Errorf("gate %s = %s, want %s", ref, got, want)
+		}
+	}
+}
+
+// newFreshRunEnv serves the daemon calls triggerRun makes for a submission of
+// head and counts the reruns it requests.
+func newFreshRunEnv(t *testing.T, f cliRecoverFixture, p *paths.Paths, d *db.DB, head string) (*axiEnv, *ipc.RunInfo, *int) {
+	t.Helper()
 	repo, err := d.GetRepo(f.repoID)
 	if err != nil || repo == nil {
 		t.Fatalf("get repo: %v", err)
@@ -74,18 +96,18 @@ func TestAxiSyncAdoptPublishedOverSubmittedLaneStartsFreshRun(t *testing.T) {
 	srv.Handle(ipc.MethodGetRunsForHead, func(context.Context, json.RawMessage) (interface{}, error) {
 		return &ipc.GetRunsResult{}, nil
 	})
-	// The gate already holds the adopted head, so the no-op push starts the
-	// run through the existing rerun request.
-	reruns := 0
-	fresh := &ipc.RunInfo{ID: "01MADOPTEDTRIGGER0000000000", RepoID: repo.ID, Branch: "feature/recover", HeadSHA: rewritten, Status: types.RunRunning}
+	// No daemon hook watches this gate, so the push starts the run through the
+	// existing rerun request.
+	reruns := new(int)
+	fresh := &ipc.RunInfo{ID: "01MADOPTEDTRIGGER0000000000", RepoID: repo.ID, Branch: "feature/recover", HeadSHA: head, Status: types.RunRunning}
 	srv.Handle(ipc.MethodGetActiveRun, func(context.Context, json.RawMessage) (interface{}, error) {
-		if reruns == 0 {
+		if *reruns == 0 {
 			return &ipc.GetActiveRunResult{}, nil
 		}
 		return &ipc.GetActiveRunResult{Run: fresh}, nil
 	})
 	srv.Handle(ipc.MethodRerun, func(context.Context, json.RawMessage) (interface{}, error) {
-		reruns++
+		*reruns++
 		return &ipc.RerunResult{RunID: fresh.ID}, nil
 	})
 	done := make(chan error, 1)
@@ -100,40 +122,116 @@ func TestAxiSyncAdoptPublishedOverSubmittedLaneStartsFreshRun(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	defer client.Close()
-	env := &axiEnv{p: p, d: d, repo: repo, cfg: config.DefaultGlobalConfig(), client: client}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	runID, err := triggerRun(ctx, env, "feature/recover", nil, "validate replacement", "", false, "", nil)
-	if err != nil || runID != fresh.ID || reruns != 1 {
-		t.Fatalf("fresh run = %q after %d reruns, err=%v", runID, reruns, err)
-	}
-	for ref, want := range map[string]string{
-		branchRef:                                  rewritten,
-		"refs/no-mistakes/recover/" + f.runID:      f.preserved,
-		"refs/no-mistakes/recover-gate/" + f.runID: f.submitted,
+	t.Cleanup(func() { client.Close() })
+	return &axiEnv{p: p, d: d, repo: repo, cfg: config.DefaultGlobalConfig(), client: client}, fresh, reruns
+}
+
+// A kept local head that is later rebased leaves the lane at a head the run
+// never recorded. Status must send it to a fresh run, which replaces the lane
+// only when its work survives in the submitted head.
+func TestAxiSyncCheckSendsAnUnrecordedLaneToAFreshRun(t *testing.T) {
+	branchRef := "refs/heads/feature/recover"
+	for _, tt := range []struct {
+		name     string
+		dropWork bool
+	}{
+		{"clean rebase is accepted", false},
+		{"lost lane work is refused", true},
 	} {
-		if got := cliGit(t, f.gate, "rev-parse", ref); got != want {
-			t.Errorf("gate %s = %s, want %s", ref, got, want)
-		}
+		t.Run(tt.name, func(t *testing.T) {
+			f := newCLIRecoverFixture(t)
+			p, err := paths.New()
+			if err != nil {
+				t.Fatal(err)
+			}
+			d, err := db.Open(p.DB())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer d.Close()
+			if err := d.UpdateRunStatusWithVerifiedHead(f.runID, types.RunCancelled, f.preserved); err != nil {
+				t.Fatal(err)
+			}
+			commit := func(name string) string {
+				if err := os.WriteFile(filepath.Join(f.local, name), []byte(name+"\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				cliGit(t, f.local, "add", name)
+				cliGit(t, f.local, "commit", "-m", "add "+name)
+				return cliGit(t, f.local, "rev-parse", "HEAD")
+			}
+			kept := commit("kept.txt")
+			if out, err := executeCmd("axi", "sync", "--recover", "--keep-local"); err != nil {
+				t.Fatalf("return custody: %v\n%s", err, out)
+			}
+			cliGit(t, f.local, "checkout", "main")
+			commit("upstream.txt")
+			cliGit(t, f.local, "checkout", "feature/recover")
+			if tt.dropWork {
+				cliGit(t, f.local, "reset", "--hard", f.submitted)
+			}
+			cliGit(t, f.local, "rebase", "main")
+			head := cliGit(t, f.local, "rev-parse", "HEAD")
+
+			out, err := executeCmd("axi", "sync", "--check")
+			if err != nil {
+				t.Fatalf("check: %v\n%s", err, out)
+			}
+			for _, want := range []string{"safety: gate_lane_run_reconciles", "code: run_pipeline", kept} {
+				if !strings.Contains(out, want) {
+					t.Errorf("check missing %q:\n%s", want, out)
+				}
+			}
+			if strings.Contains(out, "error:") || strings.Contains(out, "code: adopt_published") {
+				t.Errorf("check reports a blocked lane or adoption:\n%s", out)
+			}
+			human, err := executeCmd("sync", "--check")
+			if err != nil || !strings.Contains(human, kept) || strings.Contains(human, "blocked:") {
+				t.Errorf("human check: %v\n%s", err, human)
+			}
+
+			env, fresh, reruns := newFreshRunEnv(t, f, p, d, head)
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			runID, err := triggerRun(ctx, env, "feature/recover", nil, "validate rebase", "", false, "", nil)
+			wantLane := head
+			if tt.dropWork {
+				wantLane = kept
+				if err == nil || !strings.Contains(err.Error(), kept) || *reruns != 0 {
+					t.Fatalf("fresh run = %q after %d reruns, err=%v, want a refusal naming %s", runID, *reruns, err, kept)
+				}
+			} else {
+				if err != nil || runID != fresh.ID {
+					t.Fatalf("fresh run = %q, err=%v", runID, err)
+				}
+				if got := cliGit(t, f.gate, "rev-parse", "refs/tags/no-mistakes-abandoned/feature/recover/"+kept); got != kept {
+					t.Errorf("archived lane = %s, want %s", got, kept)
+				}
+			}
+			if got := cliGit(t, f.gate, "rev-parse", branchRef); got != wantLane {
+				t.Errorf("gate lane = %s, want %s", got, wantLane)
+			}
+			if got := cliGit(t, f.gate, "rev-parse", "refs/no-mistakes/recover/"+f.runID); got != f.preserved {
+				t.Errorf("recovered head anchor = %s, want %s", got, f.preserved)
+			}
+		})
 	}
 }
 
-// Returning custody can itself succeed while the gate lane needs manual work,
-// so only a later check reports the lane as blocked.
+// Returning custody can itself succeed while a recovery anchor needs manual
+// work, so only a later check reports the lane as blocked.
 func TestAxiSyncCheckBlocksOnUnadoptableLane(t *testing.T) {
 	f := newCLIRecoverFixture(t)
 	rebaseReturnedCustodyBranch(t, f, f.remote, true)
-	tree := cliGit(t, f.gate, "rev-parse", f.base+"^{tree}")
-	foreign := cliGit(t, f.gate, "-c", "user.name=Other", "-c", "user.email=other@example.com", "commit-tree", tree, "-p", f.base, "-m", "independent lane work")
-	cliGit(t, f.gate, "update-ref", "refs/heads/feature/recover", foreign)
+	anchor := "refs/no-mistakes/recover/" + f.runID
+	cliGit(t, f.gate, "update-ref", anchor, f.base)
 
 	out, err := executeCmd("axi", "sync", "--check")
 	var ee *exitError
 	if err == nil || !asExitError(err, &ee) || ee.code != 1 {
 		t.Fatalf("check = %v, want exit 1\n%s", err, out)
 	}
-	for _, want := range []string{"safety: blocked_gate_lane_not_adoptable", "code: inspect_and_reconcile_manually", foreign} {
+	for _, want := range []string{"safety: blocked_gate_lane_not_adoptable", "code: inspect_and_reconcile_manually", anchor} {
 		if !strings.Contains(out, want) {
 			t.Errorf("check missing %q:\n%s", want, out)
 		}

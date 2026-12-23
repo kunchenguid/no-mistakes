@@ -71,6 +71,8 @@ func renderLocalBranchStatus(state *branchsync.State, refreshing bool, width int
 			switch state.Safety {
 			case branchsync.SafetyGateLaneNotAdoptable:
 				message = "Custody returned, but the gate lane cannot adopt this head. Inspect it with `no-mistakes axi sync --check` before a fresh run."
+			case branchsync.SafetyGateLaneRunReconciles:
+				message = "Custody returned; the gate lane holds a different head. A fresh run reconciles it or refuses without losing work."
 			case "recovery_required":
 				message = "Custody returned; the rebased head needs `no-mistakes axi sync --adopt-published` before a fresh run."
 			default:
