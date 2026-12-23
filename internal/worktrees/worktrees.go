@@ -17,6 +17,7 @@ package worktrees
 
 import (
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -302,4 +303,21 @@ func containsByIdentity(dir, path string) bool {
 		}
 		current = parent
 	}
+}
+
+// RemoveAll deletes a run worktree directory, including one that holds
+// read-only directories. Go's module cache is written that way, so a toolchain
+// that keeps it inside the checkout leaves a tree os.RemoveAll cannot empty.
+// Symbolic links are deleted and never followed, so nothing outside dir changes.
+func RemoveAll(dir string) error {
+	if err := os.RemoveAll(dir); err == nil {
+		return nil
+	}
+	_ = filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
+		if err == nil && entry.IsDir() {
+			_ = os.Chmod(path, 0o700)
+		}
+		return nil
+	})
+	return os.RemoveAll(dir)
 }

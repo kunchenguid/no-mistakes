@@ -969,21 +969,31 @@ func removableOrphanWorktree(d *db.DB, wt orphanWorktree) bool {
 	return true
 }
 
+// reportedUnremovableWorktrees holds every directory this daemon has already
+// warned it cannot remove. reapWorktrees retries such a directory after each
+// finished run, so an unconditional warning grows the log without end.
+var reportedUnremovableWorktrees sync.Map
+
 // removeOrphanWorktree removes one run worktree directory its caller has
 // already decided on and swept (see cleanupOrphanWorktrees). It reports
 // whether the directory was actually removed, since git worktree remove and
-// its os.RemoveAll fallback can both fail and merely log a warning.
+// its worktrees.RemoveAll fallback can both fail and merely log a warning.
 func removeOrphanWorktree(ctx context.Context, wt orphanWorktree) bool {
 	gateDir, wtPath := wt.gateDir, wt.dir
-	if err := git.WorktreeRemove(ctx, gateDir, wtPath); err != nil {
-		slog.Warn("git worktree remove failed, falling back to os.RemoveAll", "path", wtPath, "error", err)
-		if err := os.RemoveAll(wtPath); err != nil {
-			slog.Warn("failed to remove orphaned worktree", "path", wtPath, "error", err)
-			return false
-		}
-	} else {
+	gitErr := git.WorktreeRemove(ctx, gateDir, wtPath)
+	if gitErr == nil {
 		slog.Info("removed orphaned worktree", "path", wtPath)
+		return true
 	}
+	if err := worktrees.RemoveAll(wtPath); err != nil {
+		level := slog.LevelWarn
+		if _, reported := reportedUnremovableWorktrees.LoadOrStore(wtPath, true); reported {
+			level = slog.LevelDebug
+		}
+		slog.Log(ctx, level, "failed to remove orphaned worktree", "path", wtPath, "git_error", gitErr, "error", err)
+		return false
+	}
+	slog.Warn("git worktree remove failed, removed orphaned worktree directly", "path", wtPath, "error", gitErr)
 	return true
 }
 

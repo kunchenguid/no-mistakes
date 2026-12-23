@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/kunchenguid/no-mistakes/internal/db"
@@ -131,6 +132,54 @@ func TestEjectSweepsTheDefaultTreeBeforeRemovingIt(t *testing.T) {
 	}
 	if fileExists(defaultDir) {
 		t.Errorf("default-placement worktree %q survived eject", defaultDir)
+	}
+}
+
+// TestEjectRemovesReadOnlyRunWorktrees covers both halves of eject for a run
+// that kept Go's read-only module cache in its worktree. Eject deletes the run
+// rows, so a directory it leaves in the operator's own root is never named again.
+func TestEjectRemovesReadOnlyRunWorktrees(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("directory permission bits do not block removal the same way on windows")
+	}
+	workDir := setupTestRepo(t)
+	p := paths.WithRoot(t.TempDir())
+	if err := p.EnsureDirs(); err != nil {
+		t.Fatalf("ensure dirs: %v", err)
+	}
+	d := openTestDB(t, p)
+	ctx := context.Background()
+
+	repo, _, err := Init(ctx, d, p, workDir)
+	if err != nil {
+		t.Fatalf("init: %v", err)
+	}
+	worktreeDirs := []string{
+		placeRun(t, d, repo.ID, filepath.Join(p.WorktreesDir(), repo.ID), types.RunCompleted, true),
+		placeRun(t, d, repo.ID, filepath.Join(t.TempDir(), "repo-runs"), types.RunCompleted, true),
+	}
+	for _, dir := range worktreeDirs {
+		module := filepath.Join(dir, ".devenv", "state", "go", "pkg", "mod", "github.com", "joho", "godotenv@v1.5.1")
+		if err := os.MkdirAll(module, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(module, "godotenv.go"), []byte("package godotenv\n"), 0o444); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(module, 0o555); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.Chmod(module, 0o755) })
+	}
+
+	if _, err := Eject(ctx, d, p, workDir); err != nil {
+		t.Fatalf("eject: %v", err)
+	}
+
+	for _, dir := range worktreeDirs {
+		if fileExists(dir) {
+			t.Errorf("read-only run worktree %q survived eject", dir)
+		}
 	}
 }
 
