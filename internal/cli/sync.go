@@ -321,6 +321,8 @@ func runHumanRecover(cmd *cobra.Command, keepLocal, yes bool) error {
 			fmt.Fprintln(cmd.OutOrStdout(), "  Nothing to recover; cancellation already released this branch to you.")
 		} else if recovered.Recovery != nil && recovered.Recovery.Source == "remote_rewritten" {
 			fmt.Fprintln(cmd.OutOrStdout(), "  Push binding rebound to the verified live remote head; the superseded pipeline head stays anchored.")
+		} else if recovered.Safety == branchsync.SafetyGateLaneNotAdoptable {
+			fmt.Fprintln(cmd.OutOrStdout(), "  Custody returned; reconcile the gate lane before starting a fresh run.")
 		} else {
 			fmt.Fprintln(cmd.OutOrStdout(), "  Custody returned; start a fresh run when ready.")
 		}
@@ -430,6 +432,9 @@ func humanSyncSummary(state branchsync.State) string {
 		if state.Safety == "recovery_required" && state.NextAction != nil {
 			return "a rebased local head needs guarded gate-lane adoption before it can start a fresh run"
 		}
+		if state.Safety == branchsync.SafetyGateLaneNotAdoptable {
+			return "custody returned, but the gate lane cannot adopt this head; inspect the lane before starting a fresh run"
+		}
 		if state.Safety == "gate_ready" {
 			return "the published rebased head is present in this gate lane; start a fresh run when ready"
 		}
@@ -506,7 +511,10 @@ func runAxiSync(cmd *cobra.Command, check, recover, keepLocal, adoptPublished bo
 	// (for example divergence from the new binding) stays in branch_sync.note
 	// and next_action rather than a top-level error.
 	reboundRewritten := recover && state.Recovered && state.Recovery != nil && state.Recovery.Source == "remote_rewritten"
-	if state.Error != "" && !reboundRewritten {
+	// Likewise, custody that was returned while the gate lane still needs
+	// manual reconciliation is a successful recovery with a follow-up.
+	returnedWithLaneWork := recover && state.Recovered && state.Safety == branchsync.SafetyGateLaneNotAdoptable
+	if state.Error != "" && !reboundRewritten && !returnedWithLaneWork {
 		fields = append(fields, toON.Field{Key: "error", Value: state.Error})
 	}
 	var help []string
@@ -586,9 +594,10 @@ func syncStateSuccessful(state branchsync.State, check bool) bool {
 		return true
 	}
 	// A recovered branch has no pending synchronization: custody is with the
-	// operator and the next step is a fresh run, not a blocked exit code.
+	// operator and the next step is a fresh run, not a blocked exit code. A gate
+	// lane that needs manual reconciliation is the exception.
 	if state.State == branchsync.StateCustodyReturned {
-		return true
+		return state.Safety != branchsync.SafetyGateLaneNotAdoptable
 	}
 	// A branch released by cancellation is the operator's with nothing to
 	// synchronize or recover; it must never surface as a blocked exit.

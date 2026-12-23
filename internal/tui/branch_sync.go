@@ -68,7 +68,14 @@ func renderLocalBranchStatus(state *branchsync.State, refreshing bool, width int
 		case branchsync.StateTargetChanged:
 			message = "The configured push target changed after the pipeline push. Synchronization is blocked."
 		case branchsync.StateCustodyReturned:
-			message = "Custody returned; the branch is yours. Start a fresh run when ready."
+			switch state.Safety {
+			case branchsync.SafetyGateLaneNotAdoptable:
+				message = "Custody returned, but the gate lane cannot adopt this head. Inspect it with `no-mistakes axi sync --check` before a fresh run."
+			case "recovery_required":
+				message = "Custody returned; the rebased head needs `no-mistakes axi sync --adopt-published` before a fresh run."
+			default:
+				message = "Custody returned; the branch is yours. Start a fresh run when ready."
+			}
 		case branchsync.StateUserOwned:
 			message = "Run ended before the pipeline changed anything; the branch and head are yours and immediately usable."
 		default:

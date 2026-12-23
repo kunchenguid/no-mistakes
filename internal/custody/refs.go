@@ -49,7 +49,8 @@ func RecoveryLocalRef(runID string) string {
 }
 
 // RecoveryGateRef keeps an independently moved gate head reachable before a
-// keep-local recovery changes the gate branch.
+// keep-local recovery changes the gate branch, or a replaced submitted head
+// before a published rewrite is adopted over it.
 func RecoveryGateRef(runID string) string {
 	return "refs/no-mistakes/recover-gate/" + runID
 }

@@ -60,6 +60,10 @@ const (
 const (
 	SafetySafeFastForward       = "safe_fast_forward"
 	SafetySafeEquivalentAdvance = "safe_equivalent_advance"
+
+	// SafetyGateLaneNotAdoptable marks a custody-returned branch whose diverged
+	// gate lane AdoptPublished would refuse to replace.
+	SafetyGateLaneNotAdoptable = "blocked_gate_lane_not_adoptable"
 )
 
 // State is the shared branch synchronization contract rendered by CLI, AXI,
@@ -1883,7 +1887,9 @@ func (s *Service) finishKeepLocalRecover(ctx context.Context, state State, runID
 
 // AdoptPublished moves one stale custody-returned gate lane to a rewritten
 // branch only after the configured push target proves that the exact local
-// head is already published there. It never pushes to that target or changes
+// head is already published there. proveAdoptableLane owns which lane heads
+// qualify, and the replaced lane head and the recovered pipeline head are both
+// anchored before the lane moves. It never pushes to that target or changes
 // the worktree. The gate update is a compare-and-swap, so a concurrent lane
 // update wins rather than being overwritten.
 func (s *Service) AdoptPublished(ctx context.Context) State {
@@ -1902,10 +1908,18 @@ func (s *Service) AdoptPublished(ctx context.Context) State {
 	}
 
 	branchRef := "refs/heads/" + state.Local.Branch
-	gateHead, err := git.Run(ctx, s.GateDir, "rev-parse", branchRef+"^{commit}")
-	if err != nil || gateHead != state.Pipeline.CurrentHead {
-		return blockedPlan(state, StateCustodyReturned, "blocked_adopt_published_gate_changed", "the gate lane no longer matches the recovered pipeline head; no files or gate refs were changed")
+	lane := s.proveAdoptableLane(ctx, state)
+	if lane.refusal != "" {
+		safety := "blocked_adopt_published_gate_changed"
+		switch {
+		case lane.missing || lane.head == state.Local.Head:
+			safety = "blocked_adopt_published_not_applicable"
+		case lane.anchorConflict:
+			safety = "blocked_adopt_published_preserve_failed"
+		}
+		return blockedPlan(state, StateCustodyReturned, safety, lane.refusal+"; no files or gate refs were changed")
 	}
+	gateHead := lane.head
 
 	repo, err := s.DB.GetRepo(s.Repo.ID)
 	if err != nil || repo == nil {
@@ -1958,8 +1972,8 @@ func (s *Service) AdoptPublished(ctx context.Context) State {
 		return blockedPlan(recheck, StateCustodyReturned, "blocked_adopt_published_assumptions_changed", "the branch, HEAD, or custody state changed while the published head was being verified; no files or gate refs were changed")
 	}
 
-	if err := custody.PreserveRecoveryHead(ctx, s.GateDir, run.ID, gateHead); err != nil {
-		return blockedPlan(state, StateCustodyReturned, "blocked_adopt_published_preserve_failed", "the recovered gate head could not be preserved before lane adoption; no files or gate refs were changed")
+	if err := s.preserveAdoptedLane(ctx, state, gateHead); err != nil {
+		return blockedPlan(state, StateCustodyReturned, "blocked_adopt_published_preserve_failed", "the replaced gate head and the recovered pipeline head could not both be preserved before lane adoption; no files or gate branches were changed")
 	}
 	currentRepo, err := s.DB.GetRepo(s.Repo.ID)
 	if err != nil || currentRepo == nil || TargetFingerprint(runPushURL(currentRepo, recheckRun)) != pushTargetFingerprint {
@@ -3011,20 +3025,35 @@ func RunHeadUnmoved(state State) bool {
 // classifyCustodyReturned reports a branch whose stranded terminal run was
 // explicitly recovered and never had a push binding. A diverged local head is
 // not ready to start a fresh run until the gate lane has safely adopted the
-// already-published rewrite; all other relationships remain informative only.
+// already-published rewrite, and adoption is offered only for a lane
+// AdoptPublished accepts; all other relationships remain informative only.
 func (s *Service) classifyCustodyReturned(ctx context.Context, state *State) {
 	state.State = StateCustodyReturned
 	state.Error = ""
 	state.Relation = relationBetween(ctx, s.workDir(), state.Local.Head, state.Pipeline.CurrentHead)
 	if state.Relation == RelationDiverged {
-		branchRef := "refs/heads/" + state.Local.Branch
-		if strings.TrimSpace(s.GateDir) != "" {
-			gateHead, err := git.Run(ctx, s.GateDir, "rev-parse", branchRef+"^{commit}")
-			if err == nil && gateHead == state.Local.Head {
-				state.Safety = "gate_ready"
-				state.NextAction = &NextAction{Code: "run_pipeline", Command: `no-mistakes axi run --intent "<what the user set out to accomplish>"`}
-				return
+		lane := s.proveAdoptableLane(ctx, *state)
+		if lane.head != "" && lane.head == state.Local.Head {
+			state.Safety = "gate_ready"
+			state.NextAction = &NextAction{Code: "run_pipeline", Command: `no-mistakes axi run --intent "<what the user set out to accomplish>"`}
+			return
+		}
+		if lane.missing {
+			// No stale lane can reject the submission, and the recovered head
+			// was anchored when custody returned: a fresh run is unblocked.
+			state.Safety = "custody_returned"
+			state.NextAction = &NextAction{Code: "run_pipeline", Command: `no-mistakes axi run --intent "<what the user set out to accomplish>"`}
+			return
+		}
+		if lane.refusal != "" {
+			state.Safety = SafetyGateLaneNotAdoptable
+			state.Error = lane.refusal
+			command := "no-mistakes axi status"
+			if lane.head != "" {
+				command = "git fetch no-mistakes " + lane.head + " && git log --oneline --left-right HEAD..." + lane.head
 			}
+			state.NextAction = &NextAction{Code: "inspect_and_reconcile_manually", Command: command}
+			return
 		}
 		state.Safety = "recovery_required"
 		state.NextAction = &NextAction{Code: "adopt_published", Command: "no-mistakes axi sync --adopt-published"}
@@ -3032,6 +3061,86 @@ func (s *Service) classifyCustodyReturned(ctx context.Context, state *State) {
 	}
 	state.Safety = "custody_returned"
 	state.NextAction = &NextAction{Code: "run_pipeline", Command: `no-mistakes axi run --intent "<what the user set out to accomplish>"`}
+}
+
+// adoptableLane is the read-only verdict on a custody-returned branch's gate
+// lane. An empty refusal means AdoptPublished may replace head.
+type adoptableLane struct {
+	head           string
+	refusal        string
+	missing        bool
+	anchorConflict bool
+}
+
+// proveAdoptableLane is the one owner of which gate lanes a published rewrite
+// may replace, read by both inspection and AdoptPublished so status never
+// recommends an adoption the lane already rules out (issue #1915). Exactly two
+// lane heads qualify: the recovered pipeline head, and the run's own submitted
+// head, which is where the lane stays when a run ends before its first push
+// and custody returns with --keep-local. Any other head was put there by
+// something this run cannot account for. Recovery anchors that conflict with
+// the heads adoption has to preserve refuse too.
+func (s *Service) proveAdoptableLane(ctx context.Context, state State) adoptableLane {
+	if strings.TrimSpace(s.GateDir) == "" {
+		return adoptableLane{refusal: "the local gate is unavailable, so its lane cannot be verified"}
+	}
+	branchRef := "refs/heads/" + state.Local.Branch
+	if _, exists, err := git.ExactRefTarget(ctx, s.GateDir, branchRef); err == nil && !exists {
+		return adoptableLane{missing: true, refusal: "the local gate has no lane for this branch, so there is nothing to adopt; a fresh run creates it"}
+	}
+	head, err := git.Run(ctx, s.GateDir, "rev-parse", "--verify", branchRef+"^{commit}")
+	if err != nil {
+		return adoptableLane{refusal: "the local gate lane for this branch could not be read"}
+	}
+	lane := adoptableLane{head: head}
+	if head == state.Local.Head {
+		lane.refusal = "the gate lane already holds the local head, so there is nothing to adopt"
+		return lane
+	}
+	recovered, submitted := state.Pipeline.CurrentHead, state.Pipeline.SubmittedHead
+	if head != recovered && (submitted == "" || head != submitted) {
+		lane.refusal = fmt.Sprintf("the gate lane is at %s, which matches neither the recovered pipeline head %s nor this run's submitted head, so a published head cannot be adopted over it", head, recovered)
+		return lane
+	}
+	runID := state.Pipeline.RunID
+	conflict := func(ref string) adoptableLane {
+		lane.anchorConflict = true
+		lane.refusal = fmt.Sprintf("the existing recovery ref %s conflicts with the head adoption has to preserve; inspect it before replacing the gate lane", ref)
+		return lane
+	}
+	if ok, err := recoveryAnchorCompatible(ctx, s.GateDir, runID, recovered); err != nil || !ok {
+		return conflict(custody.RecoveryRef(runID))
+	}
+	if !objectExists(ctx, s.GateDir, recovered) {
+		if ok, err := recoveryAnchorCompatible(ctx, s.workDir(), runID, recovered); err != nil || !ok {
+			return conflict(custody.RecoveryRef(runID))
+		}
+	}
+	if head != recovered {
+		if ok, err := recoveryGateAnchorCompatible(ctx, s.GateDir, runID, head); err != nil || !ok {
+			return conflict(custody.RecoveryGateRef(runID))
+		}
+	}
+	return lane
+}
+
+// preserveAdoptedLane anchors every head adoption could leave unreferenced:
+// the recovered pipeline head (in the worktree when only it holds the object),
+// and a replaced submitted head, which a pipeline rebase can leave outside the
+// recovered head's history. Existing anchors are never overwritten.
+func (s *Service) preserveAdoptedLane(ctx context.Context, state State, laneHead string) error {
+	runID, recovered := state.Pipeline.RunID, state.Pipeline.CurrentHead
+	dir := s.GateDir
+	if !objectExists(ctx, dir, recovered) {
+		dir = s.workDir()
+	}
+	if err := custody.PreserveRecoveryHead(ctx, dir, runID, recovered); err != nil {
+		return err
+	}
+	if laneHead == recovered {
+		return nil
+	}
+	return custody.PreserveRecoveryAnchor(ctx, s.GateDir, custody.RecoveryGateRef(runID), laneHead)
 }
 
 // relationBetween classifies the local head against a target commit using only

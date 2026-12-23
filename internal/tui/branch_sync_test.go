@@ -381,3 +381,28 @@ func TestActivePipelineOwnedStateOffersNoRecoveryAction(t *testing.T) {
 		t.Fatalf("u acted on an active pipeline_owned state: %#v", m)
 	}
 }
+
+func TestReturnedCustodyWithLaneWorkIsNotAnError(t *testing.T) {
+	for _, recovered := range []bool{true, false} {
+		m := NewModel("socket", nil, &ipc.RunInfo{ID: "run-1", Branch: "feature", Status: types.RunCancelled})
+		next, _ := m.Update(syncAppliedMsg{state: branchsync.State{
+			State: branchsync.StateCustodyReturned, Safety: branchsync.SafetyGateLaneNotAdoptable, Recovered: recovered, Error: "lane moved",
+		}})
+		if got := next.(Model).err; (got == nil) != recovered {
+			t.Errorf("recovered=%v error = %v", recovered, got)
+		}
+	}
+}
+
+func TestCustodyReturnedStatusNamesGateLaneWork(t *testing.T) {
+	for safety, want := range map[string]string{
+		"custody_returned":                    "Start a fresh run when ready",
+		"recovery_required":                   "--adopt-published",
+		branchsync.SafetyGateLaneNotAdoptable: "cannot adopt this head",
+	} {
+		state := branchsync.State{State: branchsync.StateCustodyReturned, Safety: safety}
+		if got := stripANSI(renderLocalBranchStatus(&state, false, 400)); !strings.Contains(got, want) {
+			t.Errorf("%s status missing %q:\n%s", safety, want, got)
+		}
+	}
+}
