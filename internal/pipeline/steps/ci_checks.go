@@ -43,7 +43,7 @@ func hasFailingChecks(checks []scm.Check) bool {
 	return false
 }
 
-// hasPendingChecks returns true if any CI check is still running or queued.
+// hasPendingChecks includes unregistered requirements and human holds.
 func hasPendingChecks(checks []scm.Check) bool {
 	for _, c := range checks {
 		if c.Pending() {
@@ -53,12 +53,9 @@ func hasPendingChecks(checks []scm.Check) bool {
 	return false
 }
 
-// hasExecutingPendingChecks returns true if any CI check is still running or
-// queued on its own. A check the provider holds for a person - a maintainer
-// approval or a blocking manual job - is pending but will not finish without
-// that person, so it never defers escalation of a failure it is observed
-// alongside. Jobs GitLab left in `created` behind a blocked stage are ordinary
-// pending checks, so a failure there still waits for them, exactly as before.
+// hasExecutingPendingChecks gates escalation on queued or running checks.
+// GitLab jobs in `created` behind a blocked stage still count as ordinary
+// pending checks.
 func hasExecutingPendingChecks(checks []scm.Check) bool {
 	for _, c := range checks {
 		if isRegisteredPendingCheck(c) && !c.HeldForHuman() {

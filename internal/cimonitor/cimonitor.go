@@ -43,7 +43,8 @@ const (
 	// ChecksRunningMsg is logged when checks are (re-)running with no failures
 	// yet, which clears any previous passed-checks state.
 	ChecksRunningMsg = "CI checks running, waiting for results..."
-	// ChecksHeadWaitingPrefix precedes the reason checks could not be bound to the delivered commit.
+	// These prefixes distinguish head-binding waits from checks that have
+	// yet to register for the bound head.
 	ChecksHeadWaitingPrefix          = "waiting for the delivered commit's own checks: "
 	RequiredChecksUnregisteredPrefix = "Required CI checks have not registered: "
 	// ChecksAwaitingApprovalMsg is logged when the provider is holding a

@@ -945,9 +945,8 @@ func (s *CIStep) Execute(sctx *pipeline.StepContext) (outcome *pipeline.StepOutc
 					// evidence, so the monitor keeps waiting for the re-run.
 					sctx.Log("fix already attempted for these issues, waiting for CI re-run...")
 				} else {
-					// Every check has finished and every authorized rerun is
-					// spent: this poll is a settled observation. Each issue
-					// becomes one finding carrying its action, and the
+					// This observation is settled for issue handling. Each
+					// issue becomes one finding carrying its action, and the
 					// executor's shared findings machinery decides what
 					// happens next - auto-fix findings enter the auto_fix.ci
 					// loop as fix rounds, ask-user findings park for a
@@ -990,8 +989,8 @@ func (s *CIStep) Execute(sctx *pipeline.StepContext) (outcome *pipeline.StepOutc
 					// previous passed-checks signal instead of looking stale.
 					// The broader readiness state is intentional here: cancelled
 					// and unknown checks must never be promoted as green.
-					// Applies even when no_ci is declared: registered checks are
-					// never waived.
+					// The no_ci declaration applies only to an empty check
+					// observation, and unregistered requirements count here.
 					if err := logStatus(ciWaitingMessage(checks)); err != nil {
 						return nil, err
 					}

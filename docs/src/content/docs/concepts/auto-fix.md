@@ -45,7 +45,7 @@ A check whose failure the provider attributes to itself rather than to your comm
 
 That deterministic rerun sits strictly before the agent rounds described above:
 
-1. Every check finishes and at least one has failed.
+1. At least one check failed and the monitor reaches a [settled CI observation](/no-mistakes/reference/pipeline-steps/#ci).
 2. If all of those failures are provider-attributed checks, the pull request has no merge conflict, and the configured budget authorizes it, each one is re-run and the monitor keeps polling. No `auto_fix.ci` attempt is consumed.
 3. When such a detected provider-attributed outcome is the only remaining issue, a check with no authorized or outstanding rerun pauses for a decision without consuming an `auto_fix.ci` attempt.
 4. Every other failure becomes an `auto-fix` finding on its first observation and enters the `auto_fix.ci` loop through the same executor loop described above. A red check from a supported review bot (Greptile, or CodeRabbit or GitHub Copilot when opted in through [`ci.required_reviews`](/no-mistakes/reference/repo-config/#cirequired_reviews)) becomes `ask-user` findings instead, one per unresolved review comment, so the bot's opinion parks for a decision rather than spending a fix round. GitLab's check and comment behavior is described in the [CI step reference](/no-mistakes/reference/pipeline-steps/#ci).
