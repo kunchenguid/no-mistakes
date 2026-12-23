@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -60,11 +61,15 @@ func hasPendingChecks(checks []scm.Check) bool {
 // pending checks, so a failure there still waits for them, exactly as before.
 func hasExecutingPendingChecks(checks []scm.Check) bool {
 	for _, c := range checks {
-		if c.Pending() && !c.HeldForHuman() {
+		if isRegisteredPendingCheck(c) && !c.HeldForHuman() {
 			return true
 		}
 	}
 	return false
+}
+
+func isRegisteredPendingCheck(check scm.Check) bool {
+	return check.Pending() && check.Kind != scm.CheckKindUnregistered
 }
 
 func hasAwaitingApprovalChecks(checks []scm.Check) bool {
@@ -220,11 +225,11 @@ func pendingCheckMatchesLastFixed(checks []scm.Check, lastFixedChecks string) bo
 	}
 
 	if len(issues.Checks) == 0 {
-		return issues.MergeConflict && hasPendingChecks(checks)
+		return issues.MergeConflict && slices.ContainsFunc(checks, isRegisteredPendingCheck)
 	}
 
 	for _, c := range checks {
-		if !c.Pending() {
+		if !isRegisteredPendingCheck(c) {
 			continue
 		}
 		for _, target := range issues.Checks {

@@ -666,6 +666,9 @@ func (s *CIStep) otherChecksSettledGreen(sctx *pipeline.StepContext) (settled bo
 	bots := scm.ReviewBotsFor(requiredReviews(sctx))
 	redBot := false
 	for _, check := range checks {
+		if check.Kind == scm.CheckKindUnregistered {
+			return false, false
+		}
 		if !check.Failing() {
 			continue
 		}

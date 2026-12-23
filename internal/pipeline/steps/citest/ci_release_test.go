@@ -11,6 +11,7 @@ import (
 	"github.com/kunchenguid/no-mistakes/internal/config"
 	"github.com/kunchenguid/no-mistakes/internal/pipeline/steps"
 	"github.com/kunchenguid/no-mistakes/internal/pipeline/steps/internal/stepstest"
+	"github.com/kunchenguid/no-mistakes/internal/types"
 )
 
 // TestCIStep_GreenChecksReleaseWithoutWaitingForTheMerge proves the opt-in
@@ -119,7 +120,7 @@ func TestCIStep_UnreadableRequiredChecksParkInsteadOfReleasing(t *testing.T) {
 	// Even if gh exits zero with partial data, null protection alongside a
 	// GraphQL error is not evidence of an unprotected branch.
 	const partial = `{"errors":[{"type":"FORBIDDEN","path":["repository","pullRequest","baseRef","refUpdateRule"]}],` +
-		`"data":{"repository":{"pullRequest":{"baseRef":{"refUpdateRule":null,"rules":{"nodes":[],"pageInfo":{"hasNextPage":false}}}},` +
+		`"data":{"repository":{"pullRequest":{"baseRef":{"refUpdateRule":null,"branchProtectionRule":null,"rules":{"nodes":[],"pageInfo":{"hasNextPage":false}}}},` +
 		`"object":{"statusCheckRollup":{"contexts":{"nodes":[{"__typename":"CheckRun","name":"fast","conclusion":"SUCCESS"}]}}}}}}`
 	sctx := stepstest.NewTestContextWithDBRecords(t, nil, dir, base, head, config.Commands{})
 	url := "https://github.com/test/repo/pull/42"
@@ -137,6 +138,30 @@ func TestCIStep_UnreadableRequiredChecksParkInsteadOfReleasing(t *testing.T) {
 	out, err := step.Execute(sctx)
 	if err != nil || out == nil || !out.NeedsApproval || out.CIReadyNoCI != nil || !strings.Contains(out.Findings, "GraphQL errors reading head and required checks") {
 		t.Fatalf("outcome=%+v err=%v, want a required-check read finding", out, err)
+	}
+}
+
+func TestCIStep_MissingRequiredCheckDoesNotDeferMergeConflict(t *testing.T) {
+	t.Parallel()
+	dir, base, head := stepstest.SetupGitRepo(t)
+	env, _ := stepstest.FakeCIGHLoggedSequence(t, "OPEN", []string{"[]"}, "CONFLICTING", "")
+	sctx := stepstest.NewTestContextWithDBRecords(t, nil, dir, base, head, config.Commands{})
+	url := "https://github.com/test/repo/pull/42"
+	sctx.Run.PRURL = &url
+	sctx.Env = append(env, "FAKE_CLI_REQUIRED_CONTEXT=build", "FAKE_CLI_PR_HEAD_SHA="+head)
+	sctx.Config.CI.ReleaseAfterChecksPass = true
+
+	step := (&steps.CIStep{}).SetWaitForNextPoll(func(context.Context, time.Duration) error {
+		t.Fatal("a required check without a job must not defer the conflict")
+		return nil
+	})
+	out, err := step.Execute(sctx)
+	if err != nil || out == nil || !out.NeedsApproval || out.CIReadyNoCI != nil {
+		t.Fatalf("outcome=%+v err=%v, want a conflict finding before release", out, err)
+	}
+	findings, err := types.ParseFindingsJSON(out.Findings)
+	if err != nil || len(findings.Items) != 1 || findings.Items[0].Category != types.FindingCategoryCIMergeConflict || findings.Items[0].Action != types.ActionAutoFix {
+		t.Fatalf("findings=%+v err=%v, want one auto-fix merge conflict", findings, err)
 	}
 }
 

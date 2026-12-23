@@ -1998,7 +1998,7 @@ func githubCommitChecksCommand(host, repo, headSHA string) string {
 }
 
 func githubCommitChecksResponse(nodes string) string {
-	return githubChecksWithBase(nodes, `{"refUpdateRule":null,"rules":{"nodes":[],"pageInfo":{"hasNextPage":false}}}`)
+	return githubChecksWithBase(nodes, `{"refUpdateRule":null,"branchProtectionRule":null,"rules":{"nodes":[],"pageInfo":{"hasNextPage":false}}}`)
 }
 
 func githubChecksWithBase(nodes, base string) string {

@@ -598,14 +598,12 @@ func (h *Host) getPRChecks(ctx context.Context, selector string) ([]scm.Check, e
 // carries its check suite's app slug: that is the structural identity the CI
 // step uses to tell a third-party review bot's check (scm.ReviewBots) from the
 // repository's own Actions jobs, without matching check names.
-// refUpdateRule exposes classic protection to non-admins. rules covers active
-// repository and organization rulesets. Neither depends on mergeStateStatus,
-// which can also be blocked on a review.
 const commitChecksQuery = `query($owner:String!,$name:String!,$number:Int!,$oid:String!,$cursor:String,$ruleCursor:String){
   repository(owner:$owner,name:$name){
     pullRequest(number:$number){
       baseRef{
         refUpdateRule{requiredStatusCheckContexts}
+        branchProtectionRule{requiredStatusCheckContexts}
         rules(first:100,after:$ruleCursor){
           nodes{type parameters{... on RequiredStatusChecksParameters{requiredStatusChecks{context integrationId}}}}
           pageInfo{hasNextPage endCursor}
@@ -660,7 +658,7 @@ func (h *Host) getCommitChecks(ctx context.Context, pr *scm.PR, headSHA string) 
 	}
 	var checks []scm.Check
 	var required []requiredCheck
-	registered := make(map[requiredCheck]bool)
+	registered := make(map[string]map[int64]bool)
 	cursor, ruleCursor := "", ""
 	for {
 		args := []string{"api"}
@@ -800,10 +798,10 @@ func (h *Host) getCommitChecks(ctx context.Context, pr *scm.PR, headSHA string) 
 				return nil, errors.New("GitHub omitted required check membership for a head context")
 			}
 			if node.IsRequired != nil && *node.IsRequired {
-				registered[requiredCheck{Context: check.Name}] = true
-				if check.AppID > 0 {
-					registered[requiredCheck{Context: check.Name, IntegrationID: check.AppID}] = true
+				if registered[check.Name] == nil {
+					registered[check.Name] = make(map[int64]bool)
 				}
+				registered[check.Name][check.AppID] = true
 			}
 			checks = append(checks, check)
 		}
@@ -815,13 +813,7 @@ func (h *Host) getCommitChecks(ctx context.Context, pr *scm.PR, headSHA string) 
 		}
 		cursor = contexts.PageInfo.EndCursor
 	}
-	for _, want := range required {
-		if !registered[want] {
-			checks = append(checks, scm.Check{Name: want.Context, HeadSHA: headSHA, State: "EXPECTED", Bucket: scm.CheckBucketPending})
-			registered[want] = true
-		}
-	}
-	return checks, nil
+	return appendMissingRequiredChecks(checks, required, registered, headSHA), nil
 }
 
 func (h *Host) repoSlug() string {

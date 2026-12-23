@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+
+	"github.com/kunchenguid/no-mistakes/internal/scm"
 )
 
 type requiredCheck struct {
@@ -14,8 +16,9 @@ type requiredCheck struct {
 type checkBaseRef struct {
 	// An explicit null means no classic protection. An omitted field is
 	// an incomplete response and must not certify an empty set.
-	RefUpdateRule json.RawMessage `json:"refUpdateRule"`
-	Rules         struct {
+	RefUpdateRule        json.RawMessage `json:"refUpdateRule"`
+	BranchProtectionRule json.RawMessage `json:"branchProtectionRule"`
+	Rules                struct {
 		Nodes []struct {
 			Type       string `json:"type"`
 			Parameters struct {
@@ -30,15 +33,22 @@ type checkBaseRef struct {
 }
 
 func (base checkBaseRef) requiredChecks() ([]requiredCheck, string, error) {
-	var protection *struct {
-		Contexts []string `json:"requiredStatusCheckContexts"`
-	}
-	if err := json.Unmarshal(base.RefUpdateRule, &protection); err != nil || protection != nil && protection.Contexts == nil {
-		return nil, "", errors.New("cannot read required checks from GitHub base branch protection")
-	}
 	var required []requiredCheck
-	if protection != nil {
-		for _, context := range protection.Contexts {
+	for _, rule := range []json.RawMessage{base.RefUpdateRule, base.BranchProtectionRule} {
+		var protection *struct {
+			Contexts json.RawMessage `json:"requiredStatusCheckContexts"`
+		}
+		if err := json.Unmarshal(rule, &protection); err != nil {
+			return nil, "", errors.New("cannot read required checks from GitHub base branch protection")
+		}
+		if protection == nil {
+			continue
+		}
+		var contexts []string
+		if err := json.Unmarshal(protection.Contexts, &contexts); err != nil {
+			return nil, "", errors.New("cannot read required checks from GitHub base branch protection")
+		}
+		for _, context := range contexts {
 			required = append(required, requiredCheck{Context: context})
 		}
 	}
@@ -61,4 +71,33 @@ func (base checkBaseRef) requiredChecks() ([]requiredCheck, string, error) {
 		return required, info.EndCursor, nil
 	}
 	return required, "", nil
+}
+
+func appendMissingRequiredChecks(checks []scm.Check, required []requiredCheck, registered map[string]map[int64]bool, headSHA string) []scm.Check {
+	pinnedApps := make(map[string]map[int64]bool)
+	for _, want := range required {
+		if want.IntegrationID == 0 {
+			continue
+		}
+		if pinnedApps[want.Context] == nil {
+			pinnedApps[want.Context] = make(map[int64]bool)
+		}
+		pinnedApps[want.Context][want.IntegrationID] = true
+	}
+
+	missing := make(map[requiredCheck]bool)
+	for _, want := range required {
+		apps := registered[want.Context]
+		if apps[want.IntegrationID] || want.IntegrationID == 0 && len(apps) > 0 || apps[0] && len(pinnedApps[want.Context]) == 1 {
+			continue
+		}
+		if !missing[want] {
+			checks = append(checks, scm.Check{
+				Name: want.Context, HeadSHA: headSHA, State: "EXPECTED",
+				Bucket: scm.CheckBucketPending, Kind: scm.CheckKindUnregistered,
+			})
+			missing[want] = true
+		}
+	}
+	return checks
 }

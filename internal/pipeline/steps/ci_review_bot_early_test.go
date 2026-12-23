@@ -315,6 +315,9 @@ func TestCIStep_ReviewBotEarlyApprovalCompletesOnlyWhenEveryOtherCheckIsGreen(t 
 		{"slow check still running", func(t *testing.T) []string {
 			return append(fakeCIGH(t, "OPEN", checksJSON(earlyBuildPassed, slowCheckPending, greptilePassed)), greenGreptileCommentJSON)
 		}, true, nil},
+		{"required check has not registered", func(t *testing.T) []string {
+			return append(fakeCIGH(t, "OPEN", checksJSON(earlyBuildPassed, greptilePassed)), "FAKE_CLI_REQUIRED_CONTEXT=slow", greenGreptileCommentJSON)
+		}, true, nil},
 		{"cancelled check awaiting nothing", func(t *testing.T) []string {
 			odd := `{"name":"odd","state":"CANCELLED","bucket":"cancel","app":"github-actions"}`
 			return append(fakeCIGH(t, "OPEN", checksJSON(earlyBuildPassed, odd, greptilePassed)), greenGreptileCommentJSON)

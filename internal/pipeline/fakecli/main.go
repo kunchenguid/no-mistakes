@@ -1548,8 +1548,9 @@ func printFakeCommitChecks(raw string, args []string) {
 		"data": map[string]any{
 			"repository": map[string]any{
 				"pullRequest": map[string]any{"baseRef": map[string]any{
-					"refUpdateRule": protection,
-					"rules":         map[string]any{"nodes": []any{}, "pageInfo": map[string]any{"hasNextPage": false}},
+					"refUpdateRule":        protection,
+					"branchProtectionRule": nil,
+					"rules":                map[string]any{"nodes": []any{}, "pageInfo": map[string]any{"hasNextPage": false}},
 				}},
 				"object": map[string]any{
 					"statusCheckRollup": map[string]any{
