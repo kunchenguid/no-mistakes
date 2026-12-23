@@ -76,14 +76,16 @@ var genericHomePattern = regexp.MustCompile(
 
 // nixPerUserPattern matches the per-user directories Nix keeps outside the
 // home directory: /etc/profiles/per-user/<user> (NixOS and nix-darwin user
-// packages) and /nix/var/nix/{profiles,gcroots}/per-user/<user>. Every program
+// packages), the /etc/static/profiles/per-user/<user> that nix-darwin links it
+// to (so `ls -l` or `readlink` of the profile prints both), and
+// /nix/var/nix/{profiles,gcroots}/per-user/<user>. Every program
 // such an account installs resolves to a path that names it, so captured
 // `command -v`, shebang, or shell-error output publishes the account name even
 // though no home directory appears. Only the "<user>" segment is replaced:
 // the rest of the path names a public Nix layout, and turning the whole prefix
 // into "~" would misread as a path under the home directory.
 var nixPerUserPattern = regexp.MustCompile(
-	pathStart + `((?i:file://)?/(?:etc/profiles|nix/var/nix/(?:profiles|gcroots))/per-user/)` + accountSegment)
+	pathStart + `((?i:file://)?/(?:etc/(?:static/)?profiles|nix/var/nix/(?:profiles|gcroots))/per-user/)` + accountSegment)
 
 // RedactText replaces every absolute home directory path in text, and the
 // account segment of every Nix per-user path, with Placeholder. It is

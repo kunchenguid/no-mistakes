@@ -266,6 +266,7 @@ func TestRedactText_NixPerUserAccountNeverSurvives(t *testing.T) {
 	}
 	roots := []string{
 		"/etc/profiles/per-user/",
+		"/etc/static/profiles/per-user/",
 		"/nix/var/nix/profiles/per-user/",
 		"/nix/var/nix/gcroots/per-user/",
 	}
