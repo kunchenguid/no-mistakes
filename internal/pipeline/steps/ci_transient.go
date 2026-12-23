@@ -240,7 +240,7 @@ func (b *checkRerunBudget) retireResolvedReruns(checks []scm.Check, currentHead 
 	outstanding := map[string]bool{}
 	for _, check := range checks {
 		state, tracked := b.rollup[check.Name]
-		if !tracked || retirable[check.Name] {
+		if check.Kind == scm.CheckKindUnregistered || !tracked || retirable[check.Name] {
 			continue
 		}
 		if checkFailedTerminally(check) && classifyCheckFailure(check) == classTransient {
@@ -300,7 +300,7 @@ func (b *checkRerunBudget) cancelledAfterRerun(checks []scm.Check) (unresolved, 
 	present := map[string]bool{}
 	var order []string
 	for _, check := range checks {
-		if b.used(check.Name) == 0 {
+		if check.Kind == scm.CheckKindUnregistered || b.used(check.Name) == 0 {
 			continue
 		}
 		// A rerun this run issued is outstanding until its replacement is

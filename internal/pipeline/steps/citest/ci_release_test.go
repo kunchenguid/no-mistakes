@@ -100,11 +100,23 @@ func TestCIStep_RequiredCheckMustRegisterAndPassBeforeRelease(t *testing.T) {
 	sctx.Run.PRURL = &url
 	sctx.Env = append(env, "FAKE_CLI_REQUIRED_CONTEXT=slow", "FAKE_CLI_PR_HEAD_SHA="+head)
 	sctx.Config.CI.ReleaseAfterChecksPass = true
+	logs := []string{cimonitor.ChecksPassedMsg}
+	sctx.Log = func(line string) { logs = append(logs, line) }
 	waits := 0
 	step := (&steps.CIStep{}).SetWaitForNextPoll(func(context.Context, time.Duration) error {
 		waits++
-		if waits > 2 {
+		var want string
+		switch waits {
+		case 1:
+			want = `Required CI checks have not registered: "slow"`
+		case 2:
+			want = cimonitor.ChecksRunningMsg
+		default:
 			t.Fatal("still waiting after the required check passed")
+		}
+		activity := cimonitor.ParseActivity(logs)
+		if activity.Ready || activity.LastEvent != want {
+			t.Fatalf("poll %d activity = %+v, want non-ready with latest status %q", waits, activity, want)
 		}
 		return nil
 	})

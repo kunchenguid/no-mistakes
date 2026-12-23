@@ -38,9 +38,10 @@ type earlyRun struct {
 // runEarlyCI executes the CI step against the given checks until it returns an
 // outcome or its first wait for the next poll, which stands for "the step kept
 // monitoring".
-func runEarlyCI(t *testing.T, policy string, early bool, checks string) earlyRun {
+func runEarlyCI(t *testing.T, policy string, early bool, checks string, extraEnv ...string) earlyRun {
 	t.Helper()
 	env := append(fakeCIGH(t, "OPEN", checks), greenGreptileCommentJSON)
+	env = append(env, extraEnv...)
 	sctx, ag, logs, everReady, _ := newGreenReviewBotContext(t, policy, env)
 	sctx.Config.CI.ReviewBotCommentsEarly = early
 	var run earlyRun
@@ -97,13 +98,17 @@ func TestCIStep_ReviewBotEarlyOffWaitsForEveryCheck(t *testing.T) {
 // recorded along the way.
 func TestCIStep_ReviewBotEarlyParksBeforeRemainingChecksFinish(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct{ name, policy, checks string }{
-		{"always, green bot", config.CIReviewBotCommentsAlways, checksJSON(earlyBuildPassed, slowCheckPending, greptilePassed)},
-		{"on_failure, red bot", config.CIReviewBotCommentsOnFailure, checksJSON(earlyBuildPassed, slowCheckPending, greptileFailed)},
+	for _, tc := range []struct {
+		name, policy, checks string
+		env                  []string
+	}{
+		{"always, green bot", config.CIReviewBotCommentsAlways, checksJSON(earlyBuildPassed, slowCheckPending, greptilePassed), nil},
+		{"on_failure, red bot", config.CIReviewBotCommentsOnFailure, checksJSON(earlyBuildPassed, slowCheckPending, greptileFailed), nil},
+		{"always, green bot with missing requirement", config.CIReviewBotCommentsAlways, checksJSON(earlyBuildPassed, greptilePassed), []string{"FAKE_CLI_REQUIRED_CONTEXT=slow"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			run := runEarlyCI(t, tc.policy, true, tc.checks)
+			run := runEarlyCI(t, tc.policy, true, tc.checks, tc.env...)
 			if run.outcomeErr != nil || run.outcomeNil || run.polls != 0 {
 				t.Fatalf("err=%v nil=%v polls=%d, want a park on the first poll", run.outcomeErr, run.outcomeNil, run.polls)
 			}

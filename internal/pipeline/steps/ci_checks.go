@@ -72,6 +72,12 @@ func isRegisteredPendingCheck(check scm.Check) bool {
 	return check.Pending() && check.Kind != scm.CheckKindUnregistered
 }
 
+func hasUnregisteredChecks(checks []scm.Check) bool {
+	return slices.ContainsFunc(checks, func(check scm.Check) bool {
+		return check.Kind == scm.CheckKindUnregistered
+	})
+}
+
 func hasAwaitingApprovalChecks(checks []scm.Check) bool {
 	for _, c := range checks {
 		if c.AwaitingApproval && c.Pending() {

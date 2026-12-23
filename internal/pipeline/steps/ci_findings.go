@@ -666,9 +666,6 @@ func (s *CIStep) otherChecksSettledGreen(sctx *pipeline.StepContext) (settled bo
 	bots := scm.ReviewBotsFor(requiredReviews(sctx))
 	redBot := false
 	for _, check := range checks {
-		if check.Kind == scm.CheckKindUnregistered {
-			return false, false
-		}
 		if !check.Failing() {
 			continue
 		}
@@ -679,7 +676,7 @@ func (s *CIStep) otherChecksSettledGreen(sctx *pipeline.StepContext) (settled bo
 	}
 	_, conflict, behind, known, mergeErr := observeMergeability(sctx.Ctx, host, pr)
 	held := conflict || !redBot && (mergeErr != nil || !known || behind && sctx.Config != nil && sctx.Config.CI.RebaseBehind)
-	return !held, held
+	return !held && (redBot || !hasUnregisteredChecks(checks)), held
 }
 
 // reviewBotCommentsReadFailureOutcome parks the step when, under

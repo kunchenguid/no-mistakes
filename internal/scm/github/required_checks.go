@@ -32,9 +32,13 @@ type checkBaseRef struct {
 	} `json:"rules"`
 }
 
-func (base checkBaseRef) requiredChecks() ([]requiredCheck, string, error) {
+func (base checkBaseRef) requiredChecks(branchProtectionDenied bool) ([]requiredCheck, string, error) {
 	var required []requiredCheck
-	for _, rule := range []json.RawMessage{base.RefUpdateRule, base.BranchProtectionRule} {
+	protectionRules := []json.RawMessage{base.RefUpdateRule}
+	if !branchProtectionDenied {
+		protectionRules = append(protectionRules, base.BranchProtectionRule)
+	}
+	for _, rule := range protectionRules {
 		var protection *struct {
 			Contexts json.RawMessage `json:"requiredStatusCheckContexts"`
 		}
@@ -47,6 +51,9 @@ func (base checkBaseRef) requiredChecks() ([]requiredCheck, string, error) {
 		var contexts []string
 		if err := json.Unmarshal(protection.Contexts, &contexts); err != nil {
 			return nil, "", errors.New("cannot read required checks from GitHub base branch protection")
+		}
+		if branchProtectionDenied && len(contexts) == 0 {
+			return nil, "", errors.New("cannot read required checks: GitHub denied branchProtectionRule and refUpdateRule lists no contexts (requires repository Administration read access)")
 		}
 		for _, context := range contexts {
 			required = append(required, requiredCheck{Context: context})

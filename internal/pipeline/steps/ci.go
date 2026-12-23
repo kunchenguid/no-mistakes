@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -881,7 +883,7 @@ func (s *CIStep) Execute(sctx *pipeline.StepContext) (outcome *pipeline.StepOutc
 				}
 			}
 
-			if checksPending && reviewBotCommentsEarly(sctx) {
+			if reviewBotCommentsEarly(sctx) && (checksPending || !hasIssues && hasUnregisteredChecks(checks)) {
 				earlyFindings, earlyErr := s.earlyReviewBotFindings(sctx, host, pr, checks)
 				if earlyErr != nil && pluginPollFailsStep(earlyErr) {
 					if err := clearCIMonitorReady(sctx); err != nil {
@@ -1158,6 +1160,18 @@ func humanHoldMessage(checks []scm.Check) string {
 // describes work that does not exist and hides the one thing that would move
 // the run along. Anything else is an ordinary wait on checks in flight.
 func ciWaitingMessage(checks []scm.Check) string {
+	if !hasExecutingPendingChecks(checks) {
+		var missing []string
+		for _, check := range checks {
+			if check.Kind == scm.CheckKindUnregistered {
+				missing = append(missing, strconv.Quote(check.Name))
+			}
+		}
+		if len(missing) > 0 {
+			sort.Strings(missing)
+			return cimonitor.RequiredChecksUnregisteredPrefix + strings.Join(slices.Compact(missing), ", ")
+		}
+	}
 	if hold := humanHoldMessage(checks); hold != "" {
 		return hold
 	}

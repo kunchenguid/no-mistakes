@@ -92,3 +92,47 @@ func TestGetChecksRequiredRuleOnLaterPageWithoutRegisteredJobs(t *testing.T) {
 		t.Fatalf("checks=%+v err=%v, a workflow summary must not cover a missing required job", checks, err)
 	}
 }
+
+func TestGetChecksWithBranchProtectionPermissionDenied(t *testing.T) {
+	t.Parallel()
+	const forbidden = `{"type":"FORBIDDEN","path":["repository","pullRequest","baseRef","branchProtectionRule"]}`
+	const unreadableRollup = `{"type":"FORBIDDEN","path":["repository","object","statusCheckRollup","contexts","nodes",1]}`
+	const fast = `[{"__typename":"CheckRun","name":"fast","conclusion":"SUCCESS","isRequired":false}]`
+	for _, tc := range []struct {
+		name, ref, graphErrors string
+		code, wantChecks       int
+		wantError              string
+	}{
+		{name: "unprotected", ref: `null`, graphErrors: forbidden, code: 1, wantChecks: 1},
+		{name: "visible requirements", ref: `{"requiredStatusCheckContexts":["slow"]}`, graphErrors: forbidden, code: 1, wantChecks: 2},
+		{name: "zero gh exit", ref: `null`, graphErrors: forbidden, wantChecks: 1},
+		{name: "ambiguous protection", ref: `{"requiredStatusCheckContexts":[]}`, graphErrors: forbidden, code: 1, wantError: "Administration read access"},
+		{name: "other forbidden field", ref: `null`, graphErrors: strings.Replace(forbidden, "branchProtectionRule", "refUpdateRule", 1), wantError: "GraphQL errors"},
+		{name: "mixed GraphQL errors", ref: `null`, graphErrors: forbidden + "," + unreadableRollup, wantError: "GraphQL errors"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base := `{"refUpdateRule":` + tc.ref + `,"branchProtectionRule":null,"rules":{"nodes":[],"pageInfo":{"hasNextPage":false}}}`
+			response := strings.TrimSuffix(strings.TrimSpace(githubChecksWithBase(fast, base)), "}") + `,"errors":[` + tc.graphErrors + `]}`
+			host := New(githubTestCmdFactory(map[string]githubTestResponse{
+				"gh pr view 123 --repo test/repo --json headRefOid --jq .headRefOid": {stdout: "live\n"},
+				githubCommitChecksCommand("", "test/repo", "live"):                   {stdout: response, code: tc.code},
+				"gh api --method GET repos/test/repo/actions/runs -f head_sha=live -f per_page=100 --paginate --slurp": {
+					stdout: `[{"total_count":0,"workflow_runs":[]}]`,
+				},
+			}), nil, "", "test/repo")
+			checks, err := host.GetChecks(context.Background(), &scm.PR{Number: "123", HeadSHA: "live"})
+			if tc.wantError != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantError) || checks != nil {
+					t.Fatalf("checks=%+v err=%v, want error containing %q", checks, err, tc.wantError)
+				}
+				return
+			}
+			if err != nil || len(checks) != tc.wantChecks || checks[0].Bucket != scm.CheckBucketPass {
+				t.Fatalf("checks=%+v err=%v, want %d checks starting with passing fast check", checks, err, tc.wantChecks)
+			}
+			if tc.wantChecks == 2 && (checks[1].Name != "slow" || !checks[1].Pending()) {
+				t.Fatalf("checks=%+v, want visible requirement slow to remain pending", checks)
+			}
+		})
+	}
+}

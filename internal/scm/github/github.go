@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -673,13 +674,13 @@ func (h *Host) getCommitChecks(ctx context.Context, pr *scm.PR, headSHA string) 
 		if cursor != "" {
 			args = append(args, "-F", "cursor="+cursor)
 		}
-		out, detail, err := stdoutOnly(h.cmd(ctx, "gh", args...))
-		if err != nil {
-			return nil, fmt.Errorf("gh api checks for head commit and required checks: %s: %w", detail, err)
-		}
+		out, detail, commandErr := stdoutOnly(h.cmd(ctx, "gh", args...))
 		var response struct {
-			Errors []json.RawMessage `json:"errors"`
-			Data   struct {
+			Errors []struct {
+				Type string `json:"type"`
+				Path []any  `json:"path"`
+			} `json:"errors"`
+			Data struct {
 				Repository *struct {
 					PullRequest struct {
 						BaseRef checkBaseRef `json:"baseRef"`
@@ -718,22 +719,32 @@ func (h *Host) getCommitChecks(ctx context.Context, pr *scm.PR, headSHA string) 
 				} `json:"repository"`
 			} `json:"data"`
 		}
-		if err := json.Unmarshal(out, &response); err != nil {
-			return nil, fmt.Errorf("parse head and required checks: %w", err)
+		decodeErr := json.Unmarshal(out, &response)
+		branchProtectionDenied := decodeErr == nil && len(response.Errors) == 1 &&
+			response.Errors[0].Type == "FORBIDDEN" &&
+			slices.Equal(response.Errors[0].Path, []any{"repository", "pullRequest", "baseRef", "branchProtectionRule"})
+		if commandErr != nil {
+			var exitErr *exec.ExitError
+			if !branchProtectionDenied || !errors.As(commandErr, &exitErr) || exitErr.ExitCode() != 1 || ctx.Err() != nil {
+				return nil, fmt.Errorf("gh api checks for head commit and required checks: %s: %w", detail, commandErr)
+			}
 		}
-		if len(response.Errors) > 0 {
+		if decodeErr != nil {
+			return nil, fmt.Errorf("parse head and required checks: %w", decodeErr)
+		}
+		if len(response.Errors) > 0 && !branchProtectionDenied {
 			return nil, errors.New("GitHub returned GraphQL errors reading head and required checks")
 		}
 		if response.Data.Repository == nil || response.Data.Repository.Object == nil {
 			return nil, errors.New("head commit check discovery returned no commit")
 		}
+		page, next, err := response.Data.Repository.PullRequest.BaseRef.requiredChecks(branchProtectionDenied)
+		if err != nil {
+			return nil, err
+		}
 		// Finish the rules connection before consuming the first rollup page.
 		// The two cursors advance independently.
 		if cursor == "" {
-			page, next, err := response.Data.Repository.PullRequest.BaseRef.requiredChecks()
-			if err != nil {
-				return nil, err
-			}
 			required = append(required, page...)
 			if next != "" {
 				if next == ruleCursor {
