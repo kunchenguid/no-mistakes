@@ -1,8 +1,11 @@
 package worktrees
 
 import (
+	"errors"
+	"fmt"
 	"io/fs"
 	"os"
+	"syscall"
 )
 
 const ownerAccess fs.FileMode = 0o700
@@ -18,27 +21,43 @@ func RemoveAll(dir string) error {
 	if err == nil || statErr != nil || !inspected.IsDir() {
 		return err
 	}
-	addOwnerAccess(dir, inspected)
-	return os.RemoveAll(dir)
+	err = removeInspected(dir, inspected)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	return err
 }
 
-// addOwnerAccess opens up the directories in dir so that they can be emptied.
-// dir may lie beside the operator's own files, and a process may still replace
-// paths in it. So every change goes through a handle on the directory that was
-// inspected, never through a path that is resolved again.
-func addOwnerAccess(dir string, inspected fs.FileInfo) {
+// removeInspected deletes dir only while it is still the directory inspected
+// describes. dir may lie beside the operator's own files, and a process may
+// still replace paths in it. So its contents change through a handle on that
+// directory, never through a path that is resolved again, and the last step can
+// remove nothing but an empty directory.
+func removeInspected(dir string, inspected fs.FileInfo) error {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
-		return
+		return err
 	}
 	defer root.Close()
-	if opened, err := root.Stat("."); err != nil || !os.SameFile(inspected, opened) {
-		return
+	opened, err := root.Stat(".")
+	if err != nil {
+		return err
 	}
-	addOwnerAccessWithin(root, root.FS())
+	if !os.SameFile(inspected, opened) {
+		return fmt.Errorf("%s was replaced while it was being removed", dir)
+	}
+	if err := empty(root, root.FS()); err != nil {
+		return err
+	}
+	// Windows does not remove a directory that is still open.
+	root.Close()
+	if err := syscall.Rmdir(dir); err != nil {
+		return &fs.PathError{Op: "rmdir", Path: dir, Err: err}
+	}
+	return nil
 }
 
-func addOwnerAccessWithin(root *os.Root, tree fs.FS) {
+func empty(root *os.Root, tree fs.FS) error {
 	_ = fs.WalkDir(tree, ".", func(path string, entry fs.DirEntry, err error) error {
 		if err != nil || !entry.IsDir() {
 			return nil
@@ -49,4 +68,11 @@ func addOwnerAccessWithin(root *os.Root, tree fs.FS) {
 		}
 		return nil
 	})
+	entries, err := fs.ReadDir(root.FS(), ".")
+	for _, entry := range entries {
+		if removeErr := root.RemoveAll(entry.Name()); err == nil {
+			err = removeErr
+		}
+	}
+	return err
 }

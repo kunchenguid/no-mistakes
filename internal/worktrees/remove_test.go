@@ -37,24 +37,36 @@ func setMode(t *testing.T, dir string, mode fs.FileMode) {
 	t.Cleanup(func() { os.Chmod(dir, 0o755) })
 }
 
-func requireReadOnlyModule(t *testing.T, dir string) {
+// makeForeignTree builds a directory that shows both ways a cleanup can reach
+// it: a permission change on its read-only top, and a deletion in its writable
+// pkg, a name every run worktree here has too.
+func makeForeignTree(t *testing.T, dir string) {
+	t.Helper()
+	makeReadOnlyModule(t, filepath.Join(dir, "pkg"))
+	setMode(t, filepath.Join(dir, "pkg"), 0o755)
+	makeReadOnlyModule(t, dir)
+}
+
+func requireForeignTree(t *testing.T, dir string) {
 	t.Helper()
 	info, err := os.Stat(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if info.Mode().Perm() != readOnlyDir {
-		t.Fatalf("mode of the directory outside became %o, want %o", info.Mode().Perm(), readOnlyDir)
+		t.Fatalf("mode of the foreign directory became %o, want %o", info.Mode().Perm(), readOnlyDir)
 	}
-	if _, err := os.Stat(filepath.Join(dir, "godotenv.go")); err != nil {
-		t.Fatalf("file outside: %v", err)
+	for _, file := range []string{"godotenv.go", "pkg/godotenv.go"} {
+		if _, err := os.Stat(filepath.Join(dir, file)); err != nil {
+			t.Fatalf("foreign file: %v", err)
+		}
 	}
 }
 
 func TestRemoveAllDeletesEveryOwnerPermissionCombination(t *testing.T) {
 	skipWithoutPermissionBits(t)
 	outside := filepath.Join(t.TempDir(), "outside")
-	makeReadOnlyModule(t, outside)
+	makeForeignTree(t, outside)
 
 	base := t.TempDir()
 	for combination := range 8 * 8 * 8 {
@@ -80,7 +92,7 @@ func TestRemoveAllDeletesEveryOwnerPermissionCombination(t *testing.T) {
 		if _, err := os.Lstat(worktree); !os.IsNotExist(err) {
 			t.Errorf("modes %o/%o/%o: directory still exists: %v", topMode, middleMode, bottomMode, err)
 		}
-		requireReadOnlyModule(t, outside)
+		requireForeignTree(t, outside)
 	}
 }
 
@@ -109,33 +121,38 @@ func TestRemoveAllKeepsSharingPermissionsOfASurvivingDirectory(t *testing.T) {
 	}
 }
 
-func replaceWithLink(t *testing.T, dir, target string) {
-	t.Helper()
-	if err := os.Rename(dir, filepath.Join(t.TempDir(), "moved")); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(target, dir); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestAddOwnerAccessLeavesTheTargetOfAReplacedWorktreeAlone(t *testing.T) {
+func TestRemoveInspectedRefusesAReplacedWorktree(t *testing.T) {
 	skipWithoutPermissionBits(t)
-	outside := filepath.Join(t.TempDir(), "outside")
-	makeReadOnlyModule(t, outside)
-	worktree := filepath.Join(t.TempDir(), "run")
-	if err := os.Mkdir(worktree, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	inspected, err := os.Lstat(worktree)
-	if err != nil {
-		t.Fatal(err)
-	}
-	replaceWithLink(t, worktree, outside)
+	for _, replacement := range []string{"link", "directory"} {
+		t.Run(replacement, func(t *testing.T) {
+			worktree := filepath.Join(t.TempDir(), "run")
+			if err := os.Mkdir(worktree, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			inspected, err := os.Lstat(worktree)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(worktree, filepath.Join(t.TempDir(), "moved")); err != nil {
+				t.Fatal(err)
+			}
+			if replacement == "link" {
+				outside := filepath.Join(t.TempDir(), "outside")
+				makeForeignTree(t, outside)
+				if err := os.Symlink(outside, worktree); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				makeForeignTree(t, worktree)
+			}
 
-	addOwnerAccess(worktree, inspected)
+			if err := removeInspected(worktree, inspected); err == nil {
+				t.Error("removeInspected reported success for a directory it never inspected")
+			}
 
-	requireReadOnlyModule(t, outside)
+			requireForeignTree(t, worktree)
+		})
+	}
 }
 
 // listedThen runs replace right after the walk has listed parent, which is when
@@ -154,14 +171,20 @@ func (l listedThen) ReadDir(name string) ([]fs.DirEntry, error) {
 	return entries, err
 }
 
-func TestAddOwnerAccessLeavesTheTargetOfAReplacedDirectoryAlone(t *testing.T) {
+func TestEmptyLeavesTheTargetOfAReplacedDirectoryAlone(t *testing.T) {
 	skipWithoutPermissionBits(t)
-	for _, replaced := range []string{"pkg", "pkg/mod", "pkg/mod/godotenv@v1.5.1"} {
-		t.Run(replaced, func(t *testing.T) {
+	const nested = "pkg/mod/godotenv@v1.5.1"
+	for _, tt := range []struct{ replaced, after string }{
+		{".", "."},
+		{"pkg", "."},
+		{"pkg/mod", "pkg"},
+		{nested, "pkg/mod"},
+	} {
+		t.Run(tt.replaced, func(t *testing.T) {
 			outside := filepath.Join(t.TempDir(), "outside")
-			makeReadOnlyModule(t, outside)
-			worktree := t.TempDir()
-			if err := os.MkdirAll(filepath.Join(worktree, "pkg", "mod", "godotenv@v1.5.1"), 0o755); err != nil {
+			makeForeignTree(t, outside)
+			worktree := filepath.Join(t.TempDir(), "run")
+			if err := os.MkdirAll(filepath.Join(worktree, nested), 0o755); err != nil {
 				t.Fatal(err)
 			}
 			root, err := os.OpenRoot(worktree)
@@ -170,17 +193,28 @@ func TestAddOwnerAccessLeavesTheTargetOfAReplacedDirectoryAlone(t *testing.T) {
 			}
 			defer root.Close()
 			swapped := false
-			tree := listedThen{FS: root.FS(), parent: filepath.ToSlash(filepath.Dir(replaced)), replace: func() {
-				replaceWithLink(t, filepath.Join(worktree, replaced), outside)
+			tree := listedThen{FS: root.FS(), parent: tt.after, replace: func() {
+				replaced := filepath.Join(worktree, tt.replaced)
+				if err := os.Rename(replaced, filepath.Join(t.TempDir(), "moved")); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(outside, replaced); err != nil {
+					t.Fatal(err)
+				}
 				swapped = true
 			}}
 
-			addOwnerAccessWithin(root, tree)
+			if err := empty(root, tree); err != nil {
+				t.Errorf("empty: %v", err)
+			}
 
 			if !swapped {
-				t.Fatal("the walk never listed the replaced directory's parent")
+				t.Fatal("the walk never listed the directory after which the replacement happens")
 			}
-			requireReadOnlyModule(t, outside)
+			requireForeignTree(t, outside)
+			if left, err := fs.ReadDir(root.FS(), "."); err != nil || len(left) != 0 {
+				t.Errorf("the inspected directory still holds %v, %v", left, err)
+			}
 		})
 	}
 }
