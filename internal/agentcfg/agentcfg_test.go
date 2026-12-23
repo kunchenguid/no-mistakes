@@ -291,6 +291,26 @@ func TestParseEffort(t *testing.T) {
 	}
 }
 
+// TestInvalidEffortErrorOmitsValue keeps a secret mis-pasted into an effort
+// field out of every surface that prints the error.
+func TestInvalidEffortErrorOmitsValue(t *testing.T) {
+	const value = "EXAMPLE-NOT-A-REAL-SECRET"
+	_, parseErr := ParseEffort(value)
+	validateErr := Validate(types.AgentCodex, Profile{Effort: Effort(value)})
+	for name, err := range map[string]error{"ParseEffort": parseErr, "Validate": validateErr} {
+		if err == nil {
+			t.Errorf("%s accepted an invalid effort", name)
+			continue
+		}
+		if strings.Contains(err.Error(), value) {
+			t.Errorf("%s error echoes the invalid value: %v", name, err)
+		}
+		if want := strings.Join(EffortNames(), ", "); !strings.Contains(err.Error(), want) {
+			t.Errorf("%s error = %v, want valid choices %q", name, err, want)
+		}
+	}
+}
+
 func TestSplitProviderModel(t *testing.T) {
 	provider, id, ok := SplitProviderModel("openai/gpt-5")
 	if !ok || provider != "openai" || id != "gpt-5" {
