@@ -1160,6 +1160,9 @@ func humanHoldMessage(checks []scm.Check) string {
 // describes work that does not exist and hides the one thing that would move
 // the run along. Anything else is an ordinary wait on checks in flight.
 func ciWaitingMessage(checks []scm.Check) string {
+	if hold := humanHoldMessage(checks); hold != "" {
+		return hold
+	}
 	if !hasExecutingPendingChecks(checks) {
 		var missing []string
 		for _, check := range checks {
@@ -1171,9 +1174,6 @@ func ciWaitingMessage(checks []scm.Check) string {
 			sort.Strings(missing)
 			return cimonitor.RequiredChecksUnregisteredPrefix + strings.Join(slices.Compact(missing), ", ")
 		}
-	}
-	if hold := humanHoldMessage(checks); hold != "" {
-		return hold
 	}
 	return ciChecksRunningMsg
 }

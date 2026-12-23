@@ -1,8 +1,11 @@
 package github
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/url"
 	"strings"
 
 	"github.com/kunchenguid/no-mistakes/internal/scm"
@@ -14,6 +17,7 @@ type requiredCheck struct {
 }
 
 type checkBaseRef struct {
+	Name string `json:"name"`
 	// An explicit null means no classic protection. An omitted field is
 	// an incomplete response and must not certify an empty set.
 	RefUpdateRule        json.RawMessage `json:"refUpdateRule"`
@@ -32,7 +36,7 @@ type checkBaseRef struct {
 	} `json:"rules"`
 }
 
-func (base checkBaseRef) requiredChecks(branchProtectionDenied bool) ([]requiredCheck, string, error) {
+func (base checkBaseRef) requiredChecks(branchProtectionDenied bool, readBranchContexts func(string) ([]string, error)) ([]requiredCheck, string, error) {
 	var required []requiredCheck
 	protectionRules := []json.RawMessage{base.RefUpdateRule}
 	if !branchProtectionDenied {
@@ -53,7 +57,11 @@ func (base checkBaseRef) requiredChecks(branchProtectionDenied bool) ([]required
 			return nil, "", errors.New("cannot read required checks from GitHub base branch protection")
 		}
 		if branchProtectionDenied && len(contexts) == 0 {
-			return nil, "", errors.New("cannot read required checks: GitHub denied branchProtectionRule and refUpdateRule lists no contexts (requires repository Administration read access)")
+			var err error
+			contexts, err = readBranchContexts(base.Name)
+			if err != nil {
+				return nil, "", fmt.Errorf("cannot read required checks: GitHub denied branchProtectionRule and refUpdateRule lists no contexts: %w", err)
+			}
 		}
 		for _, context := range contexts {
 			required = append(required, requiredCheck{Context: context})
@@ -78,6 +86,36 @@ func (base checkBaseRef) requiredChecks(branchProtectionDenied bool) ([]required
 		return required, info.EndCursor, nil
 	}
 	return required, "", nil
+}
+
+func (h *Host) getBranchRequiredContexts(ctx context.Context, repo, branch string) ([]string, error) {
+	if branch == "" {
+		return nil, errors.New("GitHub omitted the pull request's base branch name")
+	}
+	args := []string{"api"}
+	if h.host != "" {
+		args = append(args, "--hostname", h.host)
+	}
+	args = append(args, "--method", "GET", "repos/"+repo+"/branches/"+url.PathEscape(branch))
+	out, detail, err := stdoutOnly(h.cmd(ctx, "gh", args...))
+	if err != nil {
+		return nil, fmt.Errorf("gh api base branch protection: %s: %w", detail, err)
+	}
+	var response struct {
+		Name       string `json:"name"`
+		Protection struct {
+			RequiredStatusChecks struct {
+				Contexts []string `json:"contexts"`
+			} `json:"required_status_checks"`
+		} `json:"protection"`
+	}
+	if err := json.Unmarshal(out, &response); err != nil {
+		return nil, fmt.Errorf("parse GitHub base branch protection: %w", err)
+	}
+	if response.Name != branch || response.Protection.RequiredStatusChecks.Contexts == nil {
+		return nil, errors.New("GitHub base branch response did not identify the requested branch and its required status checks")
+	}
+	return response.Protection.RequiredStatusChecks.Contexts, nil
 }
 
 func appendMissingRequiredChecks(checks []scm.Check, required []requiredCheck, registered map[string]map[int64]bool, headSHA string) []scm.Check {

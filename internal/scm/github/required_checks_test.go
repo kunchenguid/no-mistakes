@@ -98,28 +98,41 @@ func TestGetChecksWithBranchProtectionPermissionDenied(t *testing.T) {
 	const forbidden = `{"type":"FORBIDDEN","path":["repository","pullRequest","baseRef","branchProtectionRule"]}`
 	const unreadableRollup = `{"type":"FORBIDDEN","path":["repository","object","statusCheckRollup","contexts","nodes",1]}`
 	const fast = `[{"__typename":"CheckRun","name":"fast","conclusion":"SUCCESS","isRequired":false}]`
+	const emptyContexts = `{"requiredStatusCheckContexts":[]}`
+	const hostName = "ghe.example.com"
 	for _, tc := range []struct {
 		name, ref, graphErrors string
 		code, wantChecks       int
 		wantError              string
+		branch                 githubTestResponse
 	}{
 		{name: "unprotected", ref: `null`, graphErrors: forbidden, code: 1, wantChecks: 1},
 		{name: "visible requirements", ref: `{"requiredStatusCheckContexts":["slow"]}`, graphErrors: forbidden, code: 1, wantChecks: 2},
 		{name: "zero gh exit", ref: `null`, graphErrors: forbidden, wantChecks: 1},
-		{name: "ambiguous protection", ref: `{"requiredStatusCheckContexts":[]}`, graphErrors: forbidden, code: 1, wantError: "Administration read access"},
+		{name: "REST confirms no requirements", ref: emptyContexts, graphErrors: forbidden, code: 1, wantChecks: 1,
+			branch: githubTestResponse{stdout: `{"name":"release/stable","protection":{"required_status_checks":{"contexts":[]}}}`}},
+		{name: "REST confirms required context", ref: emptyContexts, graphErrors: forbidden, code: 1, wantChecks: 2,
+			branch: githubTestResponse{stdout: `{"name":"release/stable","protection":{"required_status_checks":{"contexts":["slow"]}}}`}},
+		{name: "REST lookup denied", ref: emptyContexts, graphErrors: forbidden, code: 1, wantError: "gh api base branch protection: HTTP 403",
+			branch: githubTestResponse{stderr: "HTTP 403", code: 1}},
+		{name: "REST omits contexts", ref: emptyContexts, graphErrors: forbidden, code: 1, wantError: "requested branch and its required status checks",
+			branch: githubTestResponse{stdout: `{"name":"release/stable","protection":{"required_status_checks":{}}}`}},
+		{name: "REST returns wrong branch", ref: emptyContexts, graphErrors: forbidden, code: 1, wantError: "requested branch and its required status checks",
+			branch: githubTestResponse{stdout: `{"name":"main","protection":{"required_status_checks":{"contexts":[]}}}`}},
 		{name: "other forbidden field", ref: `null`, graphErrors: strings.Replace(forbidden, "branchProtectionRule", "refUpdateRule", 1), wantError: "GraphQL errors"},
 		{name: "mixed GraphQL errors", ref: `null`, graphErrors: forbidden + "," + unreadableRollup, wantError: "GraphQL errors"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			base := `{"refUpdateRule":` + tc.ref + `,"branchProtectionRule":null,"rules":{"nodes":[],"pageInfo":{"hasNextPage":false}}}`
+			base := `{"name":"release/stable","refUpdateRule":` + tc.ref + `,"branchProtectionRule":null,"rules":{"nodes":[],"pageInfo":{"hasNextPage":false}}}`
 			response := strings.TrimSuffix(strings.TrimSpace(githubChecksWithBase(fast, base)), "}") + `,"errors":[` + tc.graphErrors + `]}`
 			host := New(githubTestCmdFactory(map[string]githubTestResponse{
-				"gh pr view 123 --repo test/repo --json headRefOid --jq .headRefOid": {stdout: "live\n"},
-				githubCommitChecksCommand("", "test/repo", "live"):                   {stdout: response, code: tc.code},
-				"gh api --method GET repos/test/repo/actions/runs -f head_sha=live -f per_page=100 --paginate --slurp": {
+				"gh pr view 123 --repo ghe.example.com/test/repo --json headRefOid --jq .headRefOid":       {stdout: "live\n"},
+				githubCommitChecksCommand(hostName, "test/repo", "live"):                                   {stdout: response, code: tc.code},
+				"gh api --hostname ghe.example.com --method GET repos/test/repo/branches/release%2Fstable": tc.branch,
+				"gh api --hostname ghe.example.com --method GET repos/test/repo/actions/runs -f head_sha=live -f per_page=100 --paginate --slurp": {
 					stdout: `[{"total_count":0,"workflow_runs":[]}]`,
 				},
-			}), nil, "", "test/repo")
+			}), nil, hostName, "ghe.example.com/test/repo")
 			checks, err := host.GetChecks(context.Background(), &scm.PR{Number: "123", HeadSHA: "live"})
 			if tc.wantError != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.wantError) || checks != nil {

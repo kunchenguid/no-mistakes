@@ -153,6 +153,28 @@ func TestCIStep_UnreadableRequiredChecksParkInsteadOfReleasing(t *testing.T) {
 	}
 }
 
+func TestCIStep_BranchLookupWithoutRequirementsAllowsRelease(t *testing.T) {
+	t.Parallel()
+	dir, base, head := stepstest.SetupGitRepo(t)
+	const rollup = `{"errors":[{"type":"FORBIDDEN","path":["repository","pullRequest","baseRef","branchProtectionRule"]}],` +
+		`"data":{"repository":{"pullRequest":{"baseRef":{"name":"main","refUpdateRule":{"requiredStatusCheckContexts":[]},"branchProtectionRule":null,"rules":{"nodes":[],"pageInfo":{"hasNextPage":false}}}},` +
+		`"object":{"statusCheckRollup":{"contexts":{"nodes":[{"__typename":"CheckRun","name":"fast","conclusion":"SUCCESS","isRequired":false}]}}}}}}`
+	sctx := stepstest.NewTestContextWithDBRecords(t, nil, dir, base, head, config.Commands{})
+	url := "https://github.com/test/repo/pull/42"
+	sctx.Run.PRURL = &url
+	sctx.Env = append(stepstest.FakeCIGH(t, "OPEN", rollup), "FAKE_CLI_PR_HEAD_SHA="+head,
+		`FAKE_CLI_BRANCH_PROTECTION={"name":"main","protection":{"required_status_checks":{"contexts":[]}}}`)
+	sctx.Config.CI.ReleaseAfterChecksPass = true
+	step := (&steps.CIStep{}).SetWaitForNextPoll(func(context.Context, time.Duration) error {
+		t.Fatal("the green rollup and explicit empty requirements should release on the first poll")
+		return nil
+	})
+	out, err := step.Execute(sctx)
+	if err != nil || out == nil || out.CIReadyNoCI == nil || *out.CIReadyNoCI {
+		t.Fatalf("outcome=%+v err=%v, want release with observed-check readiness", out, err)
+	}
+}
+
 func TestCIStep_MissingRequiredCheckDoesNotDeferMergeConflict(t *testing.T) {
 	t.Parallel()
 	dir, base, head := stepstest.SetupGitRepo(t)

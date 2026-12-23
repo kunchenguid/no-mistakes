@@ -603,6 +603,7 @@ const commitChecksQuery = `query($owner:String!,$name:String!,$number:Int!,$oid:
   repository(owner:$owner,name:$name){
     pullRequest(number:$number){
       baseRef{
+        name
         refUpdateRule{requiredStatusCheckContexts}
         branchProtectionRule{requiredStatusCheckContexts}
         rules(first:100,after:$ruleCursor){
@@ -659,6 +660,19 @@ func (h *Host) getCommitChecks(ctx context.Context, pr *scm.PR, headSHA string) 
 	}
 	var checks []scm.Check
 	var required []requiredCheck
+	var branchReadFor string
+	var branchContexts []string
+	readBranchContexts := func(branch string) ([]string, error) {
+		if branchContexts != nil && branch == branchReadFor {
+			return branchContexts, nil
+		}
+		contexts, err := h.getBranchRequiredContexts(ctx, owner+"/"+name, branch)
+		if err != nil {
+			return nil, err
+		}
+		branchReadFor, branchContexts = branch, contexts
+		return contexts, nil
+	}
 	registered := make(map[string]map[int64]bool)
 	cursor, ruleCursor := "", ""
 	for {
@@ -738,7 +752,7 @@ func (h *Host) getCommitChecks(ctx context.Context, pr *scm.PR, headSHA string) 
 		if response.Data.Repository == nil || response.Data.Repository.Object == nil {
 			return nil, errors.New("head commit check discovery returned no commit")
 		}
-		page, next, err := response.Data.Repository.PullRequest.BaseRef.requiredChecks(branchProtectionDenied)
+		page, next, err := response.Data.Repository.PullRequest.BaseRef.requiredChecks(branchProtectionDenied, readBranchContexts)
 		if err != nil {
 			return nil, err
 		}

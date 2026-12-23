@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -968,6 +969,14 @@ func fakeCIGHHandler(args []string) {
 		}
 		printFakeCommitChecks(checksJSON, args)
 		os.Exit(0)
+	}
+	if len(args) > 0 && args[0] == "api" && slices.ContainsFunc(args, func(arg string) bool {
+		return strings.HasPrefix(arg, "repos/") && strings.Contains(arg, "/branches/")
+	}) {
+		if payload := os.Getenv("FAKE_CLI_BRANCH_PROTECTION"); payload != "" {
+			fmt.Println(payload)
+			os.Exit(0)
+		}
 	}
 	if strings.Contains(joined, "api") && strings.Contains(joined, "actions/runs") {
 		printFakeWorkflowRuns()
