@@ -1,6 +1,6 @@
 // Package safepath keeps operator filesystem identity - home directory paths,
-// and run worktree paths (RedactWorktrees) - out of the text a caller passes
-// it.
+// the account name in Nix per-user profile paths, and run worktree paths
+// (RedactWorktrees) - out of the text a caller passes it.
 //
 // It guarantees nothing on its own about what no-mistakes publishes: coverage
 // is exactly the set of publication boundaries that call it. Today that is the
@@ -27,7 +27,8 @@ import (
 	"strings"
 )
 
-// Placeholder replaces every redacted home directory prefix.
+// Placeholder replaces every redacted home directory prefix, and the account
+// segment of every redacted Nix per-user path.
 //
 // "~" is chosen over an angle-bracketed token on purpose: the PR body is
 // assembled with HTML escaping applied before this boundary runs, so inserting
@@ -37,21 +38,30 @@ import (
 // only shrink an already length-capped body.
 const Placeholder = "~"
 
+// pathStart is what may precede an absolute path a conventional-root pattern
+// matches, captured so the replacement re-emits it unchanged: a single
+// boundary byte - which may be the ':' of a colon-separated list - or a
+// one-letter flag prefix such as "-I" glued to the path, or the two bytes of a
+// JSON string escape (\n, \r, \t), which is what puts a path at the start of a
+// line inside JSON-escaped captured output. It exists because RE2 has no
+// lookbehind and the alternative - allowing any preceding bytes - would
+// rewrite the "/users/" segment of an ordinary URL such as
+// https://api.github.com/users/octocat. A pattern that must also match a
+// file:// URL spells the scheme out, for the one case where a slash
+// legitimately precedes the root.
+const pathStart = `(^|-[A-Za-z]|\\[nrt]|[^A-Za-z0-9_./\\-])`
+
+// accountSegment is the path segment that names the account. It stops at a
+// separator, whitespace, and the quote, bracket, list, and shell punctuation
+// that captured output prints right after a path, so the byte that closes a
+// quoted or listed path survives the replacement.
+const accountSegment = `[^/\\\s"'` + "`" + `<>()\[\]{},;:&|*?]+`
+
 // genericHomePattern matches the conventional home roots regardless of which
 // account the daemon runs as: /home/<user>, /Users/<user>, and their Windows
 // (C:\Users\<user>) and file:// URL spellings. Only the "<user>" segment is
 // consumed, so the rest of the path survives and the result still reads as a
 // path.
-//
-// The leading group is what precedes the match, re-emitted unchanged: a single
-// boundary byte - which may be the ':' of a colon-separated list - or a
-// one-letter flag prefix such as "-I" glued to the path, or the two bytes of a
-// JSON string escape (\n, \r, \t), which is what puts a home path at the start
-// of a line inside JSON-escaped captured output. It exists because RE2 has no
-// lookbehind and the alternative - allowing any preceding bytes - would
-// rewrite the "/users/" segment of an ordinary URL such as
-// https://api.github.com/users/octocat. "file://" is spelled out for the one
-// case where a slash legitimately precedes the home root.
 //
 // Each separator position also accepts the doubled "\\" that JSON-escaped
 // output prints (C:\\Users\<user>), because captured output routinely embeds
@@ -60,10 +70,22 @@ const Placeholder = "~"
 // https://users/list as https:~, and leaving the rare //home/<user> spelling
 // intact costs less than mangling every such URL.
 var genericHomePattern = regexp.MustCompile(
-	`(^|-[A-Za-z]|\\[nrt]|[^A-Za-z0-9_./\\-])((?i:file://)?(?:[A-Za-z]:)?(?:\\\\|[/\\])(?i:home|users)(?:\\\\|[/\\])[^/\\\s"'` + "`" + `<>()\[\]{},;:&|*?]+)`)
+	pathStart + `((?i:file://)?(?:[A-Za-z]:)?(?:\\\\|[/\\])(?i:home|users)(?:\\\\|[/\\])` + accountSegment + `)`)
 
-// RedactText replaces every absolute home directory path in text with
-// Placeholder. It is unconditional: there is no detect-and-warn mode, because
+// nixPerUserPattern matches the per-user directories Nix keeps outside the
+// home directory: /etc/profiles/per-user/<user> (NixOS and nix-darwin user
+// packages) and /nix/var/nix/{profiles,gcroots}/per-user/<user>. Every program
+// such an account installs resolves to a path that names it, so captured
+// `command -v`, shebang, or shell-error output publishes the account name even
+// though no home directory appears. Only the "<user>" segment is replaced:
+// the rest of the path names a public Nix layout, and turning the whole prefix
+// into "~" would misread as a path under the home directory.
+var nixPerUserPattern = regexp.MustCompile(
+	pathStart + `((?i:file://)?/(?:etc/profiles|nix/var/nix/(?:profiles|gcroots))/per-user/)` + accountSegment)
+
+// RedactText replaces every absolute home directory path in text, and the
+// account segment of every Nix per-user path, with Placeholder. It is
+// unconditional: there is no detect-and-warn mode, because
 // the only safe default at a publication boundary is that the path is already
 // gone by the time anyone reads the output.
 //
@@ -80,7 +102,8 @@ func RedactText(text string) string {
 	for _, home := range homeCandidates() {
 		text = replaceHomePrefix(text, home)
 	}
-	return genericHomePattern.ReplaceAllString(text, "${1}"+Placeholder)
+	text = genericHomePattern.ReplaceAllString(text, "${1}"+Placeholder)
+	return nixPerUserPattern.ReplaceAllString(text, "${1}${2}"+Placeholder)
 }
 
 // homeCandidates lists the spellings this process's own home directory can

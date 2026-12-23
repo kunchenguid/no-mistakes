@@ -204,6 +204,14 @@ func TestRedactText_LeavesUnrelatedTextIntact(t *testing.T) {
 			name: "prose about a home directory",
 			in:   "the home directory is not published",
 		},
+		{
+			name: "repo-relative per-user directory",
+			in:   "src/profiles/per-user/settings.ts:12",
+		},
+		{
+			name: "nix system profile",
+			in:   "/nix/var/nix/profiles/default/bin/nix-env --version",
+		},
 	}
 
 	for _, tt := range tests {
@@ -213,6 +221,70 @@ func TestRedactText_LeavesUnrelatedTextIntact(t *testing.T) {
 				t.Fatalf("RedactText(%q) = %q, want it unchanged", tt.in, got)
 			}
 		})
+	}
+}
+
+// TestRedactText_NixPerUserAccountNeverSurvives holds the Pipeline steps
+// reference's promise that captured output cannot publish the operator's
+// account name for the Nix per-user roots, which sit outside every home
+// directory: a test log from a NixOS or nix-darwin account prints
+// /etc/profiles/per-user/<user>/bin/sh for each shell it runs.
+//
+// It is a bounded check: every combination of the contexts below, once and
+// twice in a row, with the expected text built from the rule (only the account
+// segment becomes "~") rather than from the redactor.
+func TestRedactText_NixPerUserAccountNeverSurvives(t *testing.T) {
+	t.Parallel()
+	befores := []string{
+		"",
+		"ok ",
+		"\n",
+		"PATH=/usr/bin:",
+		`"`,
+		`{"shell":"`,
+		`line1\n`,
+		"-I",
+		"#!",
+		"(",
+		"`",
+		"see file://",
+	}
+	roots := []string{
+		"/etc/profiles/per-user/",
+		"/nix/var/nix/profiles/per-user/",
+		"/nix/var/nix/gcroots/per-user/",
+	}
+	accounts := []string{"testuser", "a", "first.last", "dev-ops", "under_score", "User42", "x-1.2_y"}
+	afters := []string{
+		"",
+		"/",
+		"/bin/sh",
+		"/bin/zsh (135 cases)",
+		"/profile/bin/nix-env",
+		":/usr/bin",
+		`"`,
+		`","next":1}`,
+		" ",
+		"\n",
+		`\n`,
+		"`",
+		")",
+		";",
+	}
+	for _, before := range befores {
+		for _, root := range roots {
+			for _, account := range accounts {
+				for _, after := range afters {
+					in := before + root + account + after
+					want := before + root + "~" + after
+					for _, joined := range []struct{ in, want string }{{in, want}, {in + "\n" + in, want + "\n" + want}} {
+						if got := RedactText(joined.in); got != joined.want {
+							t.Errorf("RedactText(%q) = %q, want %q", joined.in, got, joined.want)
+						}
+					}
+				}
+			}
+		}
 	}
 }
 
@@ -328,6 +400,7 @@ func TestRedactText_NeverGrowsTheText(t *testing.T) {
 		`C:\\Users\\testuser\\a`,
 		"file:///home/testuser/a",
 		`{"log":"line1\n/home/testuser/x"}`,
+		"/etc/profiles/per-user/a/bin/sh",
 		strings.Repeat("/home/testuser/x ", 50),
 		"no paths here at all",
 	} {
