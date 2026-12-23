@@ -969,9 +969,10 @@ func removableOrphanWorktree(d *db.DB, wt orphanWorktree) bool {
 	return true
 }
 
-// reportedUnremovableWorktrees holds every directory this daemon has already
-// warned it cannot remove. reapWorktrees retries such a directory after each
-// finished run, so an unconditional warning grows the log without end.
+// reportedUnremovableWorktrees holds every directory removeOrphanWorktree has
+// already warned about. The reap after each finished run retries such a
+// directory for as long as retention selects it, so an unconditional warning
+// grows the log without end.
 var reportedUnremovableWorktrees sync.Map
 
 // removeOrphanWorktree removes one run worktree directory its caller has

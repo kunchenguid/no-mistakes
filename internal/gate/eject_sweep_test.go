@@ -135,9 +135,8 @@ func TestEjectSweepsTheDefaultTreeBeforeRemovingIt(t *testing.T) {
 	}
 }
 
-// TestEjectRemovesReadOnlyRunWorktrees covers both halves of eject for a run
-// that kept Go's read-only module cache in its worktree. Eject deletes the run
-// rows, so a directory it leaves in the operator's own root is never named again.
+// Eject deletes the run rows, so a directory it leaves in the operator's own
+// root is never named again.
 func TestEjectRemovesReadOnlyRunWorktrees(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("directory permission bits do not block removal the same way on windows")

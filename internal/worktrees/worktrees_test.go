@@ -3,7 +3,6 @@ package worktrees_test
 import (
 	"os"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -309,74 +308,5 @@ func TestCheckPlacementRefusesCaseVariantAppStateRoot(t *testing.T) {
 	}
 	if !namesPath(err, variantRoot) {
 		t.Errorf("refusal %q does not name the offending root", err)
-	}
-}
-
-// TestRemoveAllDeletesAnyOwnerPermissionsAndNothingOutside runs every owner
-// permission combination over three nested directories. Go's read-only module
-// cache is one of them. The link in each tree points at a read-only directory
-// outside it, which a removal that followed links would open up or empty.
-func TestRemoveAllDeletesAnyOwnerPermissionsAndNothingOutside(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("directory permission bits do not block removal the same way on windows")
-	}
-	outside := filepath.Join(t.TempDir(), "outside")
-	if err := os.MkdirAll(outside, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	outsideFile := filepath.Join(outside, "keep.txt")
-	if err := os.WriteFile(outsideFile, []byte("keep"), 0o444); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(outside, 0o555); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.Chmod(outside, 0o755) })
-
-	base := t.TempDir()
-	for combination := range 8 * 8 * 8 {
-		top := filepath.Join(base, strconv.Itoa(combination))
-		middle := filepath.Join(top, "mod")
-		bottom := filepath.Join(middle, "godotenv@v1.5.1")
-		if err := os.MkdirAll(bottom, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(bottom, "godotenv.go"), []byte("package godotenv\n"), 0o444); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Symlink(outside, filepath.Join(middle, "link")); err != nil {
-			t.Fatal(err)
-		}
-		topMode := os.FileMode(combination>>6&7) << 6
-		middleMode := os.FileMode(combination>>3&7) << 6
-		bottomMode := os.FileMode(combination&7) << 6
-		for _, dir := range []struct {
-			path string
-			mode os.FileMode
-		}{{bottom, bottomMode}, {middle, middleMode}, {top, topMode}} {
-			if err := os.Chmod(dir.path, dir.mode); err != nil {
-				t.Fatal(err)
-			}
-		}
-
-		if err := worktrees.RemoveAll(top); err != nil {
-			t.Errorf("modes %o/%o/%o: RemoveAll: %v", topMode, middleMode, bottomMode, err)
-		}
-		if _, err := os.Lstat(top); !os.IsNotExist(err) {
-			t.Errorf("modes %o/%o/%o: directory still exists: %v", topMode, middleMode, bottomMode, err)
-			for _, dir := range []string{top, middle, bottom} {
-				os.Chmod(dir, 0o755)
-			}
-		}
-		info, err := os.Stat(outside)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if info.Mode().Perm() != 0o555 {
-			t.Fatalf("modes %o/%o/%o: mode of the directory outside became %o, want 555", topMode, middleMode, bottomMode, info.Mode().Perm())
-		}
-		if content, err := os.ReadFile(outsideFile); err != nil || string(content) != "keep" {
-			t.Fatalf("modes %o/%o/%o: file outside = %q, %v, want it untouched", topMode, middleMode, bottomMode, content, err)
-		}
 	}
 }

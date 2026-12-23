@@ -195,11 +195,8 @@ func TestRunCleanupWorktreeReapIsSafeWithoutConfig(t *testing.T) {
 	}
 }
 
-// TestRemoveOrphanWorktreeReportsRemovalFailure pins the fix for the
-// inflated-count review finding: removeOrphanWorktree must report false, not
-// just log a warning, when both git worktree remove and its worktrees.RemoveAll
-// fallback fail, so a caller counting removals (reapWorktrees) never claims a
-// directory is gone when it is still on disk.
+// reapWorktrees counts these results, so a swallowed failure would log a
+// directory as reaped while it is still on disk.
 func TestRemoveOrphanWorktreeReportsRemovalFailure(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("directory permission bits do not block removal the same way on windows")
@@ -230,9 +227,6 @@ func TestRemoveOrphanWorktreeReportsRemovalFailure(t *testing.T) {
 	}
 }
 
-// TestReapWorktreesRemovesAReadOnlyModuleCache pins the leftover a toolchain
-// creates when it keeps Go's module cache inside the checkout: git worktree
-// remove fails on it when the run ends, and so did every later reap.
 func TestReapWorktreesRemovesAReadOnlyModuleCache(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("directory permission bits do not block removal the same way on windows")
@@ -258,9 +252,6 @@ func TestReapWorktreesRemovesAReadOnlyModuleCache(t *testing.T) {
 	}
 }
 
-// TestReapWorktreesWarnsOncePerUnremovableWorktree pins the log bound for a
-// directory the daemon cannot remove: the reap after every finished run retries
-// it, but only the first failure may warn.
 func TestReapWorktreesWarnsOncePerUnremovableWorktree(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("directory permission bits do not block removal the same way on windows")
@@ -290,14 +281,14 @@ func TestReapWorktreesWarnsOncePerUnremovableWorktree(t *testing.T) {
 		if !f.exists(runID) {
 			t.Fatalf("worktree of run %s was removed; the fixture no longer blocks removal", runID)
 		}
-		lines := 0
+		var named []string
 		for _, line := range strings.Split(logs.String(), "\n") {
 			if strings.Contains(line, runID) {
-				lines++
+				named = append(named, line)
 			}
 		}
-		if lines != 1 {
-			t.Errorf("run %s is named in %d log lines after 3 reaps, want 1:\n%s", runID, lines, logs.String())
+		if len(named) != 1 || !strings.Contains(named[0], "level=WARN") {
+			t.Errorf("log lines naming run %s after 3 reaps = %q, want one warning", runID, named)
 		}
 	}
 
