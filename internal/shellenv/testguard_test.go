@@ -61,3 +61,17 @@ func requireGHSays(t *testing.T, who, want string) {
 		t.Errorf("%s ran gh: %v, %q; want %q", who, err, out, want)
 	}
 }
+
+// script(1) runs its command through $SHELL, so the guard's shell must run what
+// it is given, with or without the login flags of the daemon's probe.
+func TestGuardShellRunsTheCommandItIsGiven(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the guard's shell is a Unix script")
+	}
+	for _, flags := range [][]string{{"-c"}, {"-l", "-c"}, {"-l", "-i", "-c"}} {
+		out, err := exec.Command(os.Getenv("SHELL"), append(flags, "echo ran")...).CombinedOutput()
+		if err != nil || string(out) != "ran\n" {
+			t.Errorf("$SHELL %v: %v, %q; want %q", flags, err, out, "ran\n")
+		}
+	}
+}
