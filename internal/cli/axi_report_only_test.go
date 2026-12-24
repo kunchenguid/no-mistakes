@@ -1,11 +1,17 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"path/filepath"
 	"slices"
+	"sync"
 	"testing"
+	"time"
 
+	"github.com/kunchenguid/no-mistakes/internal/ipc"
 	"github.com/kunchenguid/no-mistakes/internal/types"
 )
 
@@ -16,47 +22,131 @@ import (
 // Every gate of up to four findings drawn from the five shapes a CI gate holds.
 func TestGateResolution_NeverSelectsReportOnlyChecks(t *testing.T) {
 	t.Parallel()
-	shapes := []types.Finding{
-		{Action: types.ActionAskUser, Category: types.FindingCategoryCIReportOnly},
-		{Action: types.ActionAskUser, Category: types.FindingCategoryCITransientReportOnly},
-		{Action: types.ActionAutoFix, Category: types.FindingCategoryCICheck},
-		{Action: types.ActionAskUser, Category: types.FindingCategoryCIReviewBot},
-		{Action: types.ActionNoOp},
+	// What --yes owes each shape, written down beside it: sent to the fixer or
+	// declined, and whether it alone is a reason to fix the gate.
+	shapes := []struct {
+		finding            types.Finding
+		selected, warrants bool
+	}{
+		{finding: types.Finding{Action: types.ActionAskUser, Category: types.FindingCategoryCIReportOnly}},
+		{finding: types.Finding{Action: types.ActionAskUser, Category: types.FindingCategoryCITransientReportOnly}},
+		{finding: types.Finding{Action: types.ActionAutoFix, Category: types.FindingCategoryCICheck}, selected: true, warrants: true},
+		{finding: types.Finding{Action: types.ActionAskUser, Category: types.FindingCategoryCIReviewBot}, selected: true, warrants: true},
+		{finding: types.Finding{Action: types.ActionNoOp}, selected: true},
 	}
-	gates := [][]types.Finding{nil}
+	gates := [][]int{nil}
 	for first, size := 0, 1; size <= 4; size++ {
 		last := len(gates)
 		for _, prefix := range gates[first:last] {
-			for _, shape := range shapes {
-				shape.ID = fmt.Sprintf("ci-%d", size)
-				shape.Severity, shape.Description = types.FindingSeverityWarning, "d"
+			for shape := range shapes {
 				gates = append(gates, append(slices.Clone(prefix), shape))
 			}
 		}
 		first = last
 	}
-	for _, items := range gates {
+	for _, gate := range gates {
+		var items []types.Finding
+		var selected, notSelected []string
+		warranted := false
+		for position, shape := range gate {
+			item := shapes[shape].finding
+			item.ID = fmt.Sprintf("ci-%d", position+1)
+			item.Severity, item.Description = types.FindingSeverityWarning, "d"
+			items = append(items, item)
+			if shapes[shape].selected {
+				selected = append(selected, item.ID)
+			} else {
+				notSelected = append(notSelected, item.ID)
+			}
+			warranted = warranted || shapes[shape].warrants
+		}
 		raw, err := json.Marshal(types.Findings{Items: items})
 		if err != nil {
 			t.Fatal(err)
 		}
-		var others, reportOnly []string
-		actionable := false
-		for _, item := range items {
-			if item.Category == types.FindingCategoryCIReportOnly || item.Category == types.FindingCategoryCITransientReportOnly {
-				reportOnly = append(reportOnly, item.ID)
-				continue
-			}
-			others = append(others, item.ID)
-			actionable = actionable || item.Action != types.ActionNoOp
-		}
 		wantAction, wantIDs, wantDeclined := types.ActionApprove, []string(nil), []string(nil)
-		if actionable {
-			wantAction, wantIDs, wantDeclined = types.ActionFix, others, reportOnly
+		if warranted {
+			wantAction, wantIDs, wantDeclined = types.ActionFix, selected, notSelected
 		}
 		action, ids, declined := gateResolution(stepView{Name: "ci", Status: string(types.StepStatusAwaitingApproval), FindingsJSON: string(raw)}, false)
 		if action != wantAction || !slices.Equal(ids, wantIDs) || !slices.Equal(declined, wantDeclined) {
 			t.Fatalf("gate %s: got %s %v declining %v, want %s %v declining %v", raw, action, ids, declined, wantAction, wantIDs, wantDeclined)
 		}
+	}
+}
+
+// Intent (issue #1794): a person chose the report-only check at a mixed gate and
+// the daemon stopped before the fixer ran. Reattaching with --yes must still get
+// that repair dispatched, without declining or claiming the person's choice.
+func TestDriveRun_YesKeepsAnEarlierReportOnlyChoice(t *testing.T) {
+	socketPath := filepath.Join(makeSocketSafeTempDir(t), "earlier-choice.sock")
+	srv := ipc.NewServer()
+	var mu sync.Mutex
+	var responses []ipc.RespondParams
+	srv.Handle(ipc.MethodRespond, func(_ context.Context, raw json.RawMessage) (interface{}, error) {
+		var params ipc.RespondParams
+		if err := json.Unmarshal(raw, &params); err != nil {
+			return nil, err
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		responses = append(responses, params)
+		if slices.Contains(params.IgnoreFindingIDs, "ci-1") {
+			return &ipc.RespondResult{Refusal: "ci-1 was already chosen to fix", DeclinedEarlierFix: []string{"ci-1"}}, nil
+		}
+		return &ipc.RespondResult{OK: true}, nil
+	})
+	done := make(chan error, 1)
+	go func() { done <- srv.Serve(socketPath) }()
+	t.Cleanup(func() {
+		srv.Close()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Error("IPC server did not stop")
+		}
+	})
+	var client *ipc.Client
+	deadline := time.Now().Add(5 * time.Second)
+	for client == nil {
+		dialed, err := ipc.Dial(socketPath)
+		if err == nil {
+			client = dialed
+		} else if time.Now().After(deadline) {
+			t.Fatalf("IPC server did not become ready: %v", err)
+		} else {
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	defer client.Close()
+
+	findings := `{"findings":[` +
+		`{"id":"ci-1","severity":"error","description":"preview","action":"ask-user","category":"ci-report-only","check":"preview"},` +
+		`{"id":"ci-2","severity":"error","description":"build","action":"auto-fix","category":"ci-check","check":"build"}` +
+		`],"summary":"two failing checks"}`
+	parked := &ipc.RunInfo{
+		ID: "run-1", Status: types.RunRunning,
+		Steps: []ipc.StepResultInfo{{StepName: types.StepCI, Status: types.StepStatusAwaitingApproval, FindingsJSON: &findings}},
+	}
+	finished := &ipc.RunInfo{ID: "run-1", Status: types.RunCompleted}
+	events := make(chan ipc.Event)
+	close(events)
+	source := &scriptedRunStateSource{
+		subscriptions: []scriptedSubscription{{events: events}, {events: make(chan ipc.Event)}},
+		runs:          []*ipc.RunInfo{parked, finished},
+	}
+	reconciler := newRunReconciler(source, parked.ID)
+	defer reconciler.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	run, _, err := driveRunWithReconciler(ctx, io.Discard, client, reconciler, parked.ID, true)
+	if err != nil || run != finished {
+		t.Fatalf("run = %+v err = %v, want the run to continue", run, err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	last := responses[len(responses)-1]
+	if last.Action != types.ActionFix || !slices.Equal(last.FindingIDs, []string{"ci-2"}) || len(last.IgnoreFindingIDs) != 0 || !last.Unattended {
+		t.Fatalf("accepted response = %+v, want an unattended fix of ci-2 that omits ci-1", last)
 	}
 }

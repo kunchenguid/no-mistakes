@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -875,6 +876,15 @@ func (s *CIStep) Execute(sctx *pipeline.StepContext) (outcome *pipeline.StepOutc
 			// stays the set the fix agent is asked to repair.
 			reportedIssues := mergeCheckNames(failing, unresolvedCancelled)
 			timeoutFailingChecks = terminalCheckTargetsForNames(checks, mergeCheckNames(reportedIssues, awaitingRerun))
+			// A setup failure sits in the cancel bucket, so no name list holds
+			// it until its rerun is accounted for. A timeout before then must
+			// still report it, not hand it to the repair.
+			for _, check := range checks {
+				target := scm.CheckTarget{Name: check.Name, ProviderID: check.ProviderID}
+				if check.PreRunFailure && reportOnlyCheck(reportOnlyChecks(sctx), check) && !slices.Contains(timeoutFailingChecks, target) {
+					timeoutFailingChecks = append(timeoutFailingChecks, target)
+				}
+			}
 			timeoutChecks = checks
 			timeoutMissingReruns = s.transientReruns.missingOptionalSetupReruns(mergeCheckNames(reportedIssues, awaitingRerun), checks, reportOnlyChecks(sctx))
 			// Synthetic review requirements are decisions, including at timeout;

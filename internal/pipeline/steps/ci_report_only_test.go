@@ -252,7 +252,7 @@ func TestCIStep_DroppedCheckStaysPendingAndUnrepaired(t *testing.T) {
 		t.Fatal(err)
 	}
 	sctx.StepResultID = stepResult.ID
-	const selected = `{"findings":[{"id":"ci-1","severity":"error","description":"preview","action":"auto-fix","category":"ci-check","check":"preview"},{"id":"ci-2","severity":"error","description":"build","action":"auto-fix","category":"ci-check","check":"build"}]}`
+	const selected = `{"findings":[{"id":"ci-1","severity":"error","description":"preview","action":"auto-fix","category":"ci-check","check":"preview","check_id":"github-check-run:1"},{"id":"ci-2","severity":"error","description":"build","action":"auto-fix","category":"ci-check","check":"build","check_id":"github-check-run:2"}]}`
 	observed := selected
 	round, err := sctx.DB.InsertStepRound(stepResult.ID, 1, "initial", &observed, nil, 1)
 	if err != nil {
@@ -263,10 +263,11 @@ func TestCIStep_DroppedCheckStaysPendingAndUnrepaired(t *testing.T) {
 		t.Fatal(err)
 	}
 	sctx.PreviousFindings = selected
-	host := &completionSnapshotHost{checks: []scm.Check{
-		{Name: "preview", Bucket: scm.CheckBucketFail, Optional: true},
-		{Name: "build", Bucket: scm.CheckBucketFail},
-	}}
+	logs := &targetedLogTestHost{}
+	host := &loggingSnapshotHost{completionSnapshotHost: completionSnapshotHost{checks: []scm.Check{
+		{Name: "preview", ProviderID: "github-check-run:1", Bucket: scm.CheckBucketFail, Optional: true},
+		{Name: "build", ProviderID: "github-check-run:2", Bucket: scm.CheckBucketFail},
+	}}, logs: logs}
 	outcome, err := (&CIStep{}).repairFromFindings(sctx, host, &scm.PR{Number: "42"})
 	if err != nil || outcome == nil {
 		t.Fatalf("outcome = %+v err = %v, want the unchanged repair to park", outcome, err)
@@ -286,6 +287,9 @@ func TestCIStep_DroppedCheckStaysPendingAndUnrepaired(t *testing.T) {
 	rounds, err := sctx.DB.GetRoundsByStep(stepResult.ID)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !slices.Equal(logs.targets, []string{"github-check-run:2"}) {
+		t.Fatalf("log targets = %v, want only the required check", logs.targets)
 	}
 	if got := *rounds[0].DispatchedFindingIDs(); got != `["ci-2"]` {
 		t.Fatalf("dispatched = %s, want only the required check", got)
@@ -326,6 +330,80 @@ func TestCIStep_RepairLooksUpOnlySelectedCheckLogs(t *testing.T) {
 	}
 	if !slices.Equal(logs.targets, []string{"github-check-run:2"}) {
 		t.Fatalf("log targets = %v, want only the required check", logs.targets)
+	}
+}
+
+// Intent (issue #1794): a setup failure's job can be replaced before the repair
+// reads the checks. The old job reaches no fixer, and a same-named job is not
+// borrowed to decide what it was.
+func TestCIStep_ReplacedSetupJobReturnsToObservation(t *testing.T) {
+	t.Parallel()
+	const selected = `{"findings":[{"id":"ci-1","severity":"warning","description":"preview","action":"ask-user","category":"ci-transient","check":"preview","check_id":"github-check-run:1"}]}`
+	const chosen = `{"findings":[{"id":"ci-1","severity":"warning","description":"preview","action":"ask-user","category":"ci-transient","check":"preview","check_id":"github-check-run:1","person_chose":true}]}`
+	replacement := []scm.Check{
+		{Name: "preview", ProviderID: "github-check-run:2", Bucket: scm.CheckBucketFail, Optional: true},
+		{Name: "preview", ProviderID: "github-check-run:3", Bucket: scm.CheckBucketFail},
+	}
+	cancelled := []scm.Check{{Name: "preview", ProviderID: "github-check-run:1", Bucket: scm.CheckBucketCancel}}
+	for _, tc := range []struct {
+		name     string
+		selected string
+		checks   []scm.Check
+		fixes    int
+	}{
+		{name: "a replaced job waits", selected: selected, checks: replacement},
+		{name: "a job still cancelled is repaired as before", selected: selected, checks: cancelled, fixes: 1},
+		{name: "a person's selection is repaired", selected: chosen, checks: replacement, fixes: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir, baseSHA, headSHA := setupGitRepo(t)
+			ag := &mockAgent{name: "test", runFn: func(context.Context, agent.RunOpts) (*agent.Result, error) {
+				return &agent.Result{Output: json.RawMessage(`{"summary":"no code change","code_change_needed":false}`)}, nil
+			}}
+			sctx := newTestContext(t, ag, dir, baseSHA, headSHA, config.Commands{})
+			sctx.Config.CI.ReportOnlyChecks = []string{"preview"}
+			sctx.PreviousFindings = tc.selected
+			host := &completionSnapshotHost{checks: tc.checks}
+			if _, err := (&CIStep{}).repairFromFindings(sctx, host, &scm.PR{Number: "42"}); err != nil {
+				t.Fatalf("repair: %v", err)
+			}
+			if len(ag.calls) != tc.fixes {
+				t.Fatalf("fixer ran %d times, want %d", len(ag.calls), tc.fixes)
+			}
+		})
+	}
+}
+
+// Intent (issue #1794): when the PR head moved, nothing is known about whether a
+// listed check is still required, so it stays pending under what was observed
+// and is not presented as report-only.
+func TestCIStep_StaleHeadDoesNotCallACheckReportOnly(t *testing.T) {
+	t.Parallel()
+	dir, baseSHA, headSHA := setupGitRepo(t)
+	ag := &mockAgent{name: "test", runFn: func(context.Context, agent.RunOpts) (*agent.Result, error) {
+		return &agent.Result{Output: json.RawMessage(`{"summary":"no code change","code_change_needed":false}`)}, nil
+	}}
+	sctx := newTestContext(t, ag, dir, baseSHA, headSHA, config.Commands{})
+	sctx.Config.CI.ReportOnlyChecks = []string{"preview"}
+	sctx.PreviousFindings = `{"findings":[{"id":"ci-1","severity":"error","description":"preview","action":"auto-fix","category":"ci-check","check":"preview"},{"id":"ci-2","severity":"warning","description":"bot comment","action":"auto-fix","category":"ci-review-bot"}]}`
+	host := &completionSnapshotHost{err: scm.ErrHeadChanged}
+	outcome, err := (&CIStep{}).repairFromFindings(sctx, host, &scm.PR{Number: "42"})
+	if err != nil || outcome == nil {
+		t.Fatalf("outcome = %+v err = %v, want the unchanged sibling repair to park", outcome, err)
+	}
+	parked, err := types.ParseFindingsJSON(outcome.Findings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stale *Finding
+	for i := range parked.Items {
+		if parked.Items[i].Check == "preview" {
+			stale = &parked.Items[i]
+		}
+	}
+	if stale == nil || stale.Category != types.FindingCategoryCICheck || !strings.Contains(stale.Description, "PR head moved") {
+		t.Fatalf("parked = %+v, want preview pending as a stale ci-check", parked.Items)
 	}
 }
 

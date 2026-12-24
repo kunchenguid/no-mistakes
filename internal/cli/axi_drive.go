@@ -1418,7 +1418,14 @@ func driveRunScoped(ctx context.Context, progress io.Writer, client *ipc.Client,
 			if action == types.ActionFix {
 				fixedSteps[gate.Name] = true
 			}
-			if _, err := sendRespond(client, runID, types.StepName(gate.Name), action, findingIDs, ignoreIDs, nil, nil, "", types.ResponseOriginAutoYes); err != nil {
+			result, err := sendRespond(client, runID, types.StepName(gate.Name), action, findingIDs, ignoreIDs, nil, nil, "", types.ResponseOriginAutoYes)
+			if err != nil && len(result.DeclinedEarlierFix) > 0 {
+				// A recovered gate keeps a fix chosen before the daemon
+				// stopped, so those findings are omitted, never declined.
+				ignoreIDs = slices.DeleteFunc(ignoreIDs, func(id string) bool { return slices.Contains(result.DeclinedEarlierFix, id) })
+				_, err = sendRespond(client, runID, types.StepName(gate.Name), action, findingIDs, ignoreIDs, nil, nil, "", types.ResponseOriginAutoYes)
+			}
+			if err != nil {
 				return nil, false, fmt.Errorf("auto-resolve %s: %w", gate.Name, err)
 			}
 			pendingGate = gateKey

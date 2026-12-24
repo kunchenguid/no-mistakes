@@ -107,7 +107,11 @@ func (s *CIStep) repairFromFindings(sctx *pipeline.StepContext, host scm.Host, p
 		case moved && !pluginContractBroken(err):
 			sctx.Log("selected CI checks are stale; waiting for current checks before repair")
 			failingTargets.Checks = nil
-			if err := withholdFindings(sctx, &targets, unchosen); err != nil {
+			// Nothing was re-read, so what each check is stays as observed.
+			if err := withholdFindings(sctx, &targets, unchosen, func(finding Finding) (Finding, bool) {
+				finding.Description += " (not re-read before this repair: the PR head moved)"
+				return finding, true
+			}); err != nil {
 				return nil, err
 			}
 		case err != nil:
@@ -116,14 +120,28 @@ func (s *CIStep) repairFromFindings(sctx *pipeline.StepContext, host scm.Host, p
 			optional := func(finding Finding) bool {
 				return unchosen(finding) && targetIsReportOnly(checks, scm.CheckTarget{Name: finding.Check, ProviderID: finding.CheckID}, reportOnlyChecks(sctx))
 			}
-			if slices.ContainsFunc(targets.Findings.Items, optional) {
-				if err := withholdFindings(sctx, &targets, optional); err != nil {
+			// A replaced job has a new identity, which the next observation
+			// classifies by itself. The failing checks have their own guard
+			// below.
+			replaced := func(finding Finding) bool {
+				return unchosen(finding) && !isFailingCheckFinding(finding) && !slices.ContainsFunc(checks, func(check scm.Check) bool {
+					return checkMatchesTarget(check, scm.CheckTarget{Name: finding.Check, ProviderID: finding.CheckID})
+				})
+			}
+			withheld := func(finding Finding) bool { return optional(finding) || replaced(finding) }
+			if slices.ContainsFunc(targets.Findings.Items, withheld) {
+				if err := withholdFindings(sctx, &targets, withheld, func(finding Finding) (Finding, bool) {
+					if !optional(finding) {
+						return finding, false
+					}
+					return reportOnlyFinding(finding), true
+				}); err != nil {
 					return nil, err
 				}
 				failingFindings.Items = slices.DeleteFunc(failingFindings.Items, optional)
 				failingTargets = ciFixTargetsFromFindings(failingFindings)
 				if targets.empty() {
-					sctx.Log("selected CI checks are now report-only; waiting for current CI observation")
+					sctx.Log("selected CI checks are now report-only or replaced; waiting for current CI observation")
 					return nil, nil
 				}
 			}
@@ -245,10 +263,21 @@ func (s *CIStep) repairFromFindings(sctx *pipeline.StepContext, host scm.Host, p
 	return nil, nil
 }
 
-// withholdFindings takes the matching findings out of a repair. They stay
-// pending as deferred findings, and the round that selected them records that
-// they were never dispatched.
-func withholdFindings(sctx *pipeline.StepContext, targets *ciFixTargets, match func(Finding) bool) error {
+func reportOnlyFinding(finding Finding) Finding {
+	switch finding.Category {
+	case types.FindingCategoryCICheck:
+		finding.Category = types.FindingCategoryCIReportOnly
+	case types.FindingCategoryCITransient:
+		finding.Category = types.FindingCategoryCITransientReportOnly
+	}
+	finding.Action = types.ActionAskUser
+	return finding
+}
+
+// withholdFindings takes the matching findings out of a repair, and the round
+// that selected them records that they were never dispatched. pending returns
+// what each stays pending as, or false to leave it to the next observation.
+func withholdFindings(sctx *pipeline.StepContext, targets *ciFixTargets, match func(Finding) bool, pending func(Finding) (Finding, bool)) error {
 	var withheld []Finding
 	var ids []string
 	for _, finding := range targets.Findings.Items {
@@ -256,16 +285,11 @@ func withholdFindings(sctx *pipeline.StepContext, targets *ciFixTargets, match f
 			continue
 		}
 		ids = append(ids, finding.ID)
-		switch finding.Category {
-		case types.FindingCategoryCICheck:
-			finding.Category = types.FindingCategoryCIReportOnly
-		case types.FindingCategoryCITransient:
-			finding.Category = types.FindingCategoryCITransientReportOnly
+		if kept, ok := pending(finding); ok {
+			withheld = append(withheld, kept)
 		}
-		finding.Action = types.ActionAskUser
-		withheld = append(withheld, finding)
 	}
-	if len(withheld) == 0 {
+	if len(ids) == 0 {
 		return nil
 	}
 	remaining := targets.Findings

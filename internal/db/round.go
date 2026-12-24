@@ -138,7 +138,7 @@ func (d *DB) StepRoundStats(stepResultID string) (StepRoundStats, error) {
 		if r.SelectionSource != nil {
 			stats.LatestSelection = *r.SelectionSource
 		}
-		if r.SelectionSource != nil && *r.SelectionSource == RoundSelectionSourceAutoFix {
+		if r.SpentAutoFix() {
 			stats.AutoFixRounds++
 		}
 		if hasSelectedFinding(r.SelectedFindingIDs) {
@@ -299,6 +299,15 @@ func (r *StepRound) DispatchedFindingIDs() *string {
 	}
 	out := string(encoded)
 	return &out
+}
+
+// SpentAutoFix reports whether the round's automatic selection used an
+// auto-fix attempt. A selection the step withheld whole reached no fixer.
+func (r *StepRound) SpentAutoFix() bool {
+	if r.SelectionSource == nil || *r.SelectionSource != RoundSelectionSourceAutoFix {
+		return false
+	}
+	return r.WithheldFindingIDs == nil || hasSelectedFinding(r.DispatchedFindingIDs())
 }
 
 // SetStepRoundWithheldFindings records selected findings the step did not send

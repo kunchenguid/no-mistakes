@@ -856,7 +856,7 @@ func (e *Executor) durableExecutionState(stepResultID string) (stepExecutionStat
 	state := stepExecutionState{}
 	for _, round := range rounds {
 		state.roundNum = max(state.roundNum, round.Round)
-		if round.SelectionSource != nil && *round.SelectionSource == db.RoundSelectionSourceAutoFix {
+		if round.SpentAutoFix() {
 			state.autoFixAttempts++
 		}
 		if round.FindingsJSON != nil {
@@ -1253,7 +1253,7 @@ func (e *Executor) recoveredGate(runID string) (*recoveredGate, error) {
 			autoFixes := 0
 			selectedOutstandingIDs := []string{}
 			for _, round := range rounds {
-				if round.SelectionSource != nil && *round.SelectionSource == db.RoundSelectionSourceAutoFix {
+				if round.SpentAutoFix() {
 					autoFixes++
 				}
 				if round.SelectedFindingIDs != nil {
@@ -1920,6 +1920,17 @@ rounds:
 			s := outcome.FixSummary
 			fixSummaryPtr = &s
 		}
+		// The latest stored round is still the one that selected this repair.
+		if sctx.AutoFixRound && nextTrigger == "auto_fix" {
+			rounds, err := e.db.GetRoundsByStep(sr.ID)
+			if err != nil {
+				return false, "", fmt.Errorf("read the auto-fix selection of step %s: %w", stepName, err)
+			}
+			if n := len(rounds); n > 0 && rounds[n-1].WithheldFindingIDs != nil && !rounds[n-1].SpentAutoFix() {
+				autoFixAttempts--
+			}
+		}
+
 		var inserted *db.StepRound
 		var dbErr error
 		roundTrigger := nextTrigger

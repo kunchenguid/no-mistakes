@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kunchenguid/no-mistakes/internal/config"
 	"github.com/kunchenguid/no-mistakes/internal/db"
 	"github.com/kunchenguid/no-mistakes/internal/types"
 )
@@ -117,6 +118,88 @@ func TestExecutor_RecoveredFixRoundCarriesWhoChoseIt(t *testing.T) {
 			}
 			if got := <-step.seen; !maps.Equal(got, tc.want) {
 				t.Fatalf("person-chosen marks = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// withholdingStep is a CI step whose first repair withholds some of what the
+// executor selected, the way a fresh report-only answer does, and then observes
+// another required failure.
+type withholdingStep struct {
+	database *db.DB
+	withheld []string
+	fixes    *int
+}
+
+func (s withholdingStep) Name() types.StepName { return types.StepCI }
+
+func (s withholdingStep) Execute(sctx *StepContext) (*StepOutcome, error) {
+	if sctx.Fixing {
+		*s.fixes++
+		if *s.fixes == 1 {
+			rounds, err := s.database.GetRoundsByStep(sctx.StepResultID)
+			if err != nil {
+				return nil, err
+			}
+			if err := s.database.SetStepRoundWithheldFindings(rounds[len(rounds)-1].ID, s.withheld); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return &StepOutcome{NeedsApproval: true, AutoFixable: true, Findings: `{"findings":[{"id":"ci-1","severity":"error","description":"preview","action":"auto-fix","category":"ci-check","check":"preview"},{"id":"ci-2","severity":"error","description":"build","action":"auto-fix","category":"ci-check","check":"build"}]}`}, nil
+}
+
+// Intent (issue #1794): a listed optional check spends none of auto_fix.ci. A
+// repair that withheld everything it selected leaves the attempt for a later
+// required failure; a repair that sent anything to the fixer spent it.
+func TestExecutor_WhollyWithheldRepairSpendsNoAttempt(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		withheld []string
+		fixes    int
+	}{
+		{name: "the whole selection", withheld: []string{"ci-1", "ci-2"}, fixes: 2},
+		{name: "part of the selection", withheld: []string{"ci-1"}, fixes: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			database, p, run, repo := setupTest(t)
+			fixes := 0
+			step := withholdingStep{database: database, withheld: tc.withheld, fixes: &fixes}
+			exec := NewExecutor(database, p, &config.Config{AutoFix: config.AutoFix{CI: 1}}, nil, []Step{step}, nil)
+			done := make(chan error, 1)
+			go func() { done <- exec.Execute(context.Background(), run, repo, t.TempDir()) }()
+			deadline := time.Now().Add(5 * time.Second)
+			for {
+				if err := exec.Respond(types.StepCI, types.ActionAbort, nil); err == nil {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("the step never parked")
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			waitDone(t, done)
+			if fixes != tc.fixes {
+				t.Fatalf("fix rounds = %d, want %d", fixes, tc.fixes)
+			}
+			results, err := database.GetStepsByRun(run.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			stats, err := database.StepRoundStats(results[0].ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if stats.AutoFixRounds != 1 {
+				t.Fatalf("attempts counted = %d, want the one that reached the fixer", stats.AutoFixRounds)
+			}
+			recovered, err := exec.durableExecutionState(results[0].ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if recovered.autoFixAttempts != 1 {
+				t.Fatalf("recovered attempts = %d, want 1", recovered.autoFixAttempts)
 			}
 		})
 	}
