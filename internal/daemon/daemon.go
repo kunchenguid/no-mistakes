@@ -978,7 +978,7 @@ var reportedUnremovableWorktrees sync.Map
 // removeOrphanWorktree removes one run worktree directory its caller has
 // already decided on and swept (see cleanupOrphanWorktrees). It reports
 // whether the directory was actually removed, since git worktree remove and
-// its worktrees.RemoveAll fallback can both fail and merely log a warning.
+// its worktrees.RemoveAll fallback can both fail and merely log the failure.
 func removeOrphanWorktree(ctx context.Context, wt orphanWorktree) bool {
 	gateDir, wtPath := wt.gateDir, wt.dir
 	gitErr := git.WorktreeRemove(ctx, gateDir, wtPath)
