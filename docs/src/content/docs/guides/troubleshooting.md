@@ -36,7 +36,7 @@ Symptoms: `no-mistakes daemon status` shows stopped, or `no-mistakes` exits with
 no-mistakes daemon start
 ```
 
-This installs or refreshes the managed service (launchd, systemd user service, or Task Scheduler), then starts it. If service install or startup fails, it falls back to a detached daemon.
+By default, this installs or refreshes the managed service (launchd, systemd user service, or Task Scheduler), then starts it. If service install or startup fails, it falls back to a detached daemon.
 
 ### The daemon runs on the host instead of in my container
 
