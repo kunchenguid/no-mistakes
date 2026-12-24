@@ -137,7 +137,7 @@ func (s withholdingStep) Name() types.StepName { return types.StepCI }
 func (s withholdingStep) Execute(sctx *StepContext) (*StepOutcome, error) {
 	if sctx.Fixing {
 		*s.fixes++
-		if *s.fixes == 1 {
+		if *s.fixes == 1 && s.withheld != nil {
 			rounds, err := s.database.GetRoundsByStep(sctx.StepResultID)
 			if err != nil {
 				return nil, err
@@ -148,6 +148,10 @@ func (s withholdingStep) Execute(sctx *StepContext) (*StepOutcome, error) {
 		}
 	}
 	return &StepOutcome{NeedsApproval: true, AutoFixable: true, Findings: `{"findings":[{"id":"ci-1","severity":"error","description":"preview","action":"auto-fix","category":"ci-check","check":"preview"},{"id":"ci-2","severity":"error","description":"build","action":"auto-fix","category":"ci-check","check":"build"}]}`}, nil
+}
+
+func reportOnlyBudgetConfig() *config.Config {
+	return &config.Config{AutoFix: config.AutoFix{CI: 1}, CI: config.CI{ReportOnlyChecks: []string{"preview"}}}
 }
 
 // Intent (issue #1794): a listed optional check spends none of auto_fix.ci. A
@@ -166,7 +170,7 @@ func TestExecutor_WhollyWithheldRepairSpendsNoAttempt(t *testing.T) {
 			database, p, run, repo := setupTest(t)
 			fixes := 0
 			step := withholdingStep{database: database, withheld: tc.withheld, fixes: &fixes}
-			exec := NewExecutor(database, p, &config.Config{AutoFix: config.AutoFix{CI: 1}}, nil, []Step{step}, nil)
+			exec := NewExecutor(database, p, reportOnlyBudgetConfig(), nil, []Step{step}, nil)
 			done := make(chan error, 1)
 			go func() { done <- exec.Execute(context.Background(), run, repo, t.TempDir()) }()
 			deadline := time.Now().Add(5 * time.Second)
@@ -200,6 +204,86 @@ func TestExecutor_WhollyWithheldRepairSpendsNoAttempt(t *testing.T) {
 			}
 			if recovered.autoFixAttempts != 1 {
 				t.Fatalf("recovered attempts = %d, want 1", recovered.autoFixAttempts)
+			}
+		})
+	}
+}
+
+// Intent (issue #1794): a gate recovered after a daemon stop counts the same
+// attempts as the run that parked it.
+func TestExecutor_RecoveredGateDoesNotChargeAWithheldRepair(t *testing.T) {
+	const findings = `{"findings":[{"id":"ci-1","severity":"error","description":"preview","action":"auto-fix","category":"ci-check","check":"preview"},{"id":"ci-2","severity":"error","description":"build","action":"auto-fix","category":"ci-check","check":"build"}]}`
+	for _, tc := range []struct {
+		name     string
+		withheld []string
+		fixes    int
+	}{
+		{name: "the whole selection", withheld: []string{"ci-1", "ci-2"}, fixes: 2},
+		{name: "part of the selection", withheld: []string{"ci-1"}, fixes: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			database, p, run, repo := setupTest(t)
+			if err := database.UpdateRunStatus(run.ID, types.RunRunning); err != nil {
+				t.Fatal(err)
+			}
+			stepResult, err := database.InsertStepResult(run.ID, types.StepCI)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := database.StartStep(stepResult.ID); err != nil {
+				t.Fatal(err)
+			}
+			if err := database.SetStepFindings(stepResult.ID, findings); err != nil {
+				t.Fatal(err)
+			}
+			observed := findings
+			selecting, err := database.InsertStepRound(stepResult.ID, 1, "initial", &observed, nil, 25)
+			if err != nil {
+				t.Fatal(err)
+			}
+			selected := `["ci-1","ci-2"]`
+			if err := database.SetStepRoundSelection(selecting.ID, &selected, db.RoundSelectionSourceAutoFix); err != nil {
+				t.Fatal(err)
+			}
+			if err := database.SetStepRoundWithheldFindings(selecting.ID, tc.withheld); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := database.InsertStepRound(stepResult.ID, 2, "auto_fix", &observed, nil, 25); err != nil {
+				t.Fatal(err)
+			}
+			if err := database.UpdateStepStatusWithDuration(stepResult.ID, types.StepStatusAwaitingApproval, 25); err != nil {
+				t.Fatal(err)
+			}
+			if err := database.SetRunAwaitingAgent(run.ID); err != nil {
+				t.Fatal(err)
+			}
+			run, err = database.GetRun(run.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			fixes := 0
+			exec := NewExecutor(database, p, reportOnlyBudgetConfig(), nil, []Step{withholdingStep{database: database, fixes: &fixes}}, nil)
+			done := make(chan error, 1)
+			go func() { done <- exec.Resume(context.Background(), run, repo, t.TempDir()) }()
+			respond := func(action types.ApprovalAction, ids []string) {
+				deadline := time.Now().Add(5 * time.Second)
+				for {
+					err := exec.Respond(types.StepCI, action, ids)
+					if err == nil {
+						return
+					}
+					if time.Now().After(deadline) {
+						t.Fatalf("the gate never accepted %s: %v", action, err)
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
+			}
+			respond(types.ActionFix, []string{"ci-1", "ci-2"})
+			respond(types.ActionAbort, nil)
+			waitDone(t, done)
+			if fixes != tc.fixes {
+				t.Fatalf("fix rounds after recovery = %d, want %d", fixes, tc.fixes)
 			}
 		})
 	}

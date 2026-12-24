@@ -342,6 +342,17 @@ func (d *DB) SetStepRoundUserFindings(id string, userFindingsJSON *string) error
 	return nil
 }
 
+// GetStepRoundSelection reads only what a round's attempt accounting needs.
+func (d *DB) GetStepRoundSelection(id string) (*StepRound, error) {
+	r := &StepRound{ID: id}
+	if err := d.sql.QueryRow(
+		`SELECT selection_source, selected_finding_ids, withheld_finding_ids FROM step_rounds WHERE id = ?`, id,
+	).Scan(&r.SelectionSource, &r.SelectedFindingIDs, &r.WithheldFindingIDs); err != nil {
+		return nil, fmt.Errorf("get step round selection: %w", err)
+	}
+	return r, nil
+}
+
 // GetRoundsByStep returns all rounds for a step result, ordered by round number.
 func (d *DB) GetRoundsByStep(stepResultID string) ([]*StepRound, error) {
 	columns, err := d.readProjection("step_rounds", roundReadColumns, roundScanTargets(&StepRound{})...)

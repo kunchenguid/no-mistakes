@@ -91,9 +91,10 @@ func (s *CIStep) repairFromFindings(sctx *pipeline.StepContext, host scm.Host, p
 	failingTargets := ciFixTargetsFromFindings(failingFindings)
 	hadFailing := len(failingTargets.Checks) > 0
 	// A selection nobody made stays subject to the report-only list: the
-	// provider may have stopped requiring a check since it was observed.
+	// provider may have stopped requiring a check since it was observed. Only
+	// GitHub answers that, so the list changes nothing elsewhere.
 	unchosen := func(finding Finding) bool {
-		return !finding.PersonChose && isCheckFinding(finding) && slices.Contains(reportOnlyChecks(sctx), finding.Check)
+		return host.Provider() == scm.ProviderGitHub && !finding.PersonChose && isCheckFinding(finding) && slices.Contains(reportOnlyChecks(sctx), finding.Check)
 	}
 	if hadFailing || slices.ContainsFunc(targets.Findings.Items, unchosen) {
 		expectedHeadSHA, err := stepGitHeadSHA(sctx)
@@ -270,6 +271,8 @@ func reportOnlyFinding(finding Finding) Finding {
 	case types.FindingCategoryCITransient:
 		finding.Category = types.FindingCategoryCITransientReportOnly
 	}
+	finding.Severity = types.FindingSeverityWarning
+	finding.Description += reportOnlyNote
 	finding.Action = types.ActionAskUser
 	return finding
 }

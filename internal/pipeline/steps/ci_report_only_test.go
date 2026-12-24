@@ -279,6 +279,9 @@ func TestCIStep_DroppedCheckStaysPendingAndUnrepaired(t *testing.T) {
 	categories := make(map[string]string)
 	for _, finding := range parked.Items {
 		categories[finding.Check] = finding.Category
+		if finding.Check == "preview" && (finding.Severity != types.FindingSeverityWarning || finding.Action != types.ActionAskUser || !strings.HasSuffix(finding.Description, "report-only (ci.report_only_checks), so no automatic fix")) {
+			t.Errorf("withheld finding = %+v, want an ask-user warning that says why", finding)
+		}
 	}
 	want := map[string]string{"build": types.FindingCategoryCICheck, "preview": types.FindingCategoryCIReportOnly}
 	if !maps.Equal(categories, want) {
@@ -349,8 +352,10 @@ func TestCIStep_ReplacedSetupJobReturnsToObservation(t *testing.T) {
 		name     string
 		selected string
 		checks   []scm.Check
+		provider scm.Provider
 		fixes    int
 	}{
+		{name: "the list has no effect outside GitHub", selected: selected, checks: replacement, provider: scm.ProviderGitLab, fixes: 1},
 		{name: "a replaced job waits", selected: selected, checks: replacement},
 		{name: "a job still cancelled is repaired as before", selected: selected, checks: cancelled, fixes: 1},
 		{name: "a person's selection is repaired", selected: chosen, checks: replacement, fixes: 1},
@@ -364,7 +369,7 @@ func TestCIStep_ReplacedSetupJobReturnsToObservation(t *testing.T) {
 			sctx := newTestContext(t, ag, dir, baseSHA, headSHA, config.Commands{})
 			sctx.Config.CI.ReportOnlyChecks = []string{"preview"}
 			sctx.PreviousFindings = tc.selected
-			host := &completionSnapshotHost{checks: tc.checks}
+			host := &completionSnapshotHost{checks: tc.checks, provider: tc.provider}
 			if _, err := (&CIStep{}).repairFromFindings(sctx, host, &scm.PR{Number: "42"}); err != nil {
 				t.Fatalf("repair: %v", err)
 			}

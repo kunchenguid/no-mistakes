@@ -1920,13 +1920,13 @@ rounds:
 			s := outcome.FixSummary
 			fixSummaryPtr = &s
 		}
-		// The latest stored round is still the one that selected this repair.
-		if sctx.AutoFixRound && nextTrigger == "auto_fix" {
-			rounds, err := e.db.GetRoundsByStep(sr.ID)
+		// Only a CI repair under ci.report_only_checks withholds a selection,
+		// and the current round is still the one that selected this repair.
+		if stepName == types.StepCI && sctx.AutoFixRound && nextTrigger == "auto_fix" && sctx.Config != nil && len(sctx.Config.CI.ReportOnlyChecks) > 0 {
+			selection, err := e.db.GetStepRoundSelection(currentRoundID)
 			if err != nil {
-				return false, "", fmt.Errorf("read the auto-fix selection of step %s: %w", stepName, err)
-			}
-			if n := len(rounds); n > 0 && rounds[n-1].WithheldFindingIDs != nil && !rounds[n-1].SpentAutoFix() {
+				slog.Warn("failed to read the auto-fix selection, keeping the attempt spent", "step", stepName, "error", err)
+			} else if selection.WithheldFindingIDs != nil && !selection.SpentAutoFix() {
 				autoFixAttempts--
 			}
 		}
