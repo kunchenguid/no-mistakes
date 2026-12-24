@@ -5,7 +5,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/charmbracelet/x/ansi"
 	"github.com/kunchenguid/no-mistakes/internal/branchsync"
 	"github.com/kunchenguid/no-mistakes/internal/telemetry"
 )
@@ -68,7 +67,16 @@ func renderLocalBranchStatus(state *branchsync.State, refreshing bool, width int
 		case branchsync.StateTargetChanged:
 			message = "The configured push target changed after the pipeline push. Synchronization is blocked."
 		case branchsync.StateCustodyReturned:
-			message = "Custody returned; the branch is yours. Start a fresh run when ready."
+			switch state.Safety {
+			case branchsync.SafetyGateLaneNotAdoptable:
+				message = "Custody returned, but the gate lane cannot adopt this head. Inspect it with `no-mistakes axi sync --check` before a fresh run."
+			case branchsync.SafetyGateLaneRunReconciles:
+				message = "Custody returned; the gate lane holds a different head. A fresh run reconciles it or refuses without losing work."
+			case "recovery_required":
+				message = "Custody returned; the rebased head needs `no-mistakes axi sync --adopt-published` before a fresh run."
+			default:
+				message = "Custody returned; the branch is yours. Start a fresh run when ready."
+			}
 		case branchsync.StateUserOwned:
 			message = "Run ended before the pipeline changed anything; the branch and head are yours and immediately usable."
 		default:
@@ -78,9 +86,7 @@ func renderLocalBranchStatus(state *branchsync.State, refreshing bool, width int
 	if width < 40 {
 		width = 80
 	}
-	if availableKeepLocalRecovery(state) {
-		message = ansi.Wrap(message, width-4, "")
-	}
+	message = strings.Join(wrapText(message, width-4), "\n")
 	return renderBoxWithFooter("Local branch", message, width, footer)
 }
 
