@@ -101,8 +101,9 @@ jobs:
     # timeout-minutes with no package hitting go test -timeout - an
     # evidence-free cancellation. Git-heavy packages are split from the core
     # remainder; pipeline/steps, daemon, and gate are their own shards, each
-    # also split by test name, so a 15m per-package hang still dumps
-    # goroutines instead of cancelling the job. 40 is a runaway guard, not a
+    # also split by test name, so a per-package hang still dumps goroutines
+    # at go test -timeout (15m; 20m on core, where internal/cli alone takes
+    # about 15m) instead of cancelling the job. 40 is a runaway guard, not a
     # target - Linux and macOS finish far inside it, and it still keeps a
     # wedged runner well short of the six-hour default.
     timeout-minutes: 40
@@ -188,7 +189,7 @@ jobs:
           NM_CI_WINDOWS_GIT_EXCLUDE: '/internal/(git|branchsync|gate|evidence|pipeline/steps(/.*)?|daemon|eval)$'
         run: |
           $pkgs = go list ./... | Where-Object { $_ -notmatch $env:NM_CI_WINDOWS_GIT_EXCLUDE }
-          go test -v -timeout=15m @pkgs
+          go test -v -timeout=20m @pkgs
 
       - name: Build
         run: go build ./cmd/no-mistakes
