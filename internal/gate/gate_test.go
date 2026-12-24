@@ -32,6 +32,10 @@ func TestMain(m *testing.M) {
 		panic(err)
 	}
 	globalConfig := filepath.Join(globalConfigDir, "gitconfig")
+	// Background maintenance would remove files while copyDirTree reads them.
+	if err := os.WriteFile(globalConfig, []byte("[maintenance]\n\tauto = false\n"), 0o644); err != nil {
+		panic(err)
+	}
 	os.Setenv("GIT_CONFIG_GLOBAL", globalConfig)
 	code := m.Run()
 	os.RemoveAll(globalConfigDir)

@@ -22,7 +22,9 @@ func TestMain(m *testing.M) {
 	// Every fixture repository reads its identity from here: three per-repo
 	// `git config` spawns per repository were ~8% of the package's git.exe
 	// spawns, which set its Windows wall time.
-	identity := "[core]\n\tautocrlf = false\n[user]\n\temail = test@example.com\n\tname = Test User\n"
+	// Background maintenance would remove files while copyGitFixture reads them.
+	identity := "[core]\n\tautocrlf = false\n[user]\n\temail = test@example.com\n\tname = Test User\n" +
+		"[maintenance]\n\tauto = false\n[receive]\n\tautogc = false\n"
 	if err := os.WriteFile(globalConfig, []byte(identity), 0o644); err != nil {
 		panic(err)
 	}
