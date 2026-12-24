@@ -1470,7 +1470,7 @@ func gateResolution(gate stepView, alreadyFixed bool) (types.ApprovalAction, []s
 	for _, f := range all.Items {
 		switch {
 		case f.ID == "":
-		case f.Category == types.FindingCategoryCIReportOnly:
+		case types.IsReportOnlyCategory(f.Category):
 			declined = append(declined, f.ID)
 		default:
 			ids = append(ids, f.ID)

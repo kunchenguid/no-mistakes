@@ -804,6 +804,8 @@ func (e *Executor) initializeRunScopes(runID string) {
 
 type stepExecutionState struct {
 	fixing bool
+	// unattendedFix seeds StepContext.UnattendedFix for a recovered fix round.
+	unattendedFix bool
 	// skipFixExecution replays an already-completed fix round's review turn
 	// only, mirroring what the live loop sets alongside an answer. It exists so
 	// a recovered answer round can inherit its gate's fix-round context without
@@ -1175,6 +1177,7 @@ func (e *Executor) Resume(ctx context.Context, run *db.Run, repo *db.Repo, workD
 			}
 			e.emitStepEventWithFindingsAndError(ipc.EventStepCompleted, run, repo, gate.step.Name(), string(types.StepStatusFixing), "", "", nil)
 			state.fixing = true
+			state.unattendedFix = response.origin == types.ResponseOriginAutoYes
 			state.previousFindings = merged
 			state.deferredFindings = excludeFindingsJSON(gate.findings, findingIDList(selected))
 			state.outstandingFindings = outstandingFindings
@@ -1653,6 +1656,7 @@ func (e *Executor) executeStep(ctx context.Context, step Step, sr *db.StepResult
 		EvidenceDir:          e.runEvidenceDir(run.ID),
 		DeliveryRetry:        e.deliveryRetry,
 		Fixing:               state.fixing,
+		UnattendedFix:        state.unattendedFix,
 		SkipFixExecution:     state.skipFixExecution,
 		FinalizingAnswers:    state.answering,
 		CoverageContinuation: state.coverageRound,
@@ -1973,6 +1977,7 @@ rounds:
 				phaseStart = time.Now()
 				sctx.Fixing = true
 				sctx.AutoFixRound = true
+				sctx.UnattendedFix = true
 				sctx.FinalizingAnswers = false
 				sctx.SkipFixExecution = false
 				sctx.PreviousFindings = fixableFindings
@@ -2089,6 +2094,7 @@ rounds:
 				}
 				sctx.Fixing = false
 				sctx.AutoFixRound = false
+				sctx.UnattendedFix = false
 				sctx.FinalizingAnswers = false
 				sctx.SkipFixExecution = false
 				sctx.PreviousFindings = ""
@@ -2137,6 +2143,7 @@ rounds:
 				}
 				sctx.Fixing = true
 				sctx.AutoFixRound = false
+				sctx.UnattendedFix = response.origin == types.ResponseOriginAutoYes
 				// A genuine fix round always executes its fixer, even when the
 				// round before it was an answer replay that suppressed one.
 				sctx.FinalizingAnswers = false
@@ -2169,6 +2176,7 @@ rounds:
 				}
 				sctx.Fixing = false
 				sctx.AutoFixRound = false
+				sctx.UnattendedFix = false
 				sctx.FinalizingAnswers = false
 				sctx.SkipFixExecution = false
 				sctx.CoverageContinuation = response.coverageRound

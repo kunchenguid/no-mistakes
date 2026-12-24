@@ -157,13 +157,17 @@ func (m Model) maybeAutoApproveCmd() tea.Cmd {
 	if step.Status != types.StepStatusFixReview && !m.yoloFixed[step.StepName] && m.stepHasUnattendedWork(step.StepName) {
 		m.yoloFixed[step.StepName] = true
 		m.selectUnattendedFindings(step.StepName)
-		return m.respondCmd(types.ActionFix)
+		return m.respondAs(types.ActionFix, types.ResponseOriginAutoYes)
 	}
 	m.yoloApproved[step.StepName] = true
-	return m.respondCmd(types.ActionApprove)
+	return m.respondAs(types.ActionApprove, types.ResponseOriginAutoYes)
 }
 
 func (m Model) respondCmd(action types.ApprovalAction) tea.Cmd {
+	return m.respondAs(action, types.ResponseOriginInteractive)
+}
+
+func (m Model) respondAs(action types.ApprovalAction, origin types.ResponseOrigin) tea.Cmd {
 	step := awaitingStep(m.steps)
 	if step == nil {
 		return nil
@@ -180,7 +184,7 @@ func (m Model) respondCmd(action types.ApprovalAction) tea.Cmd {
 	}
 	return func() tea.Msg {
 		params := &ipc.RespondParams{
-			Origin: types.ResponseOriginInteractive,
+			Origin: origin,
 			RunID:  m.runID,
 			Step:   step.StepName,
 			Action: action,

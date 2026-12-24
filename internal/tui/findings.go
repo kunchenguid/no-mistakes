@@ -13,7 +13,7 @@ func (m Model) stepHasUnattendedWork(step types.StepName) bool {
 func (m *Model) selectUnattendedFindings(step types.StepName) {
 	m.resetFindingSelection(step)
 	for _, item := range m.findingItems(step) {
-		if item.Category == types.FindingCategoryCIReportOnly {
+		if types.IsReportOnlyCategory(item.Category) {
 			delete(m.findingSelections[step], item.ID)
 		}
 	}

@@ -2,6 +2,7 @@ package eval
 
 import (
 	"context"
+	"slices"
 	"testing"
 
 	"github.com/kunchenguid/no-mistakes/internal/db"
@@ -305,5 +306,51 @@ func TestAutoIngestCIFalseNegatives_AttachesToGreenReviewAndIsIdempotent(t *test
 	}
 	if again.Added != 0 || again.Total != 2 {
 		t.Fatalf("re-ingest = %#v, want a no-op that adds nothing", again)
+	}
+}
+
+// Intent (issue #1794): a person may send a report-only setup failure to the
+// fixer beside a real one; only the real one is a defect Review missed.
+func TestCIFalseNegativesFromRun_ExcludesReportOnlySetupFailure(t *testing.T) {
+	ctx := context.Background()
+	_, sourceDB, run, _ := setupRunWithGreenReviewAndCI(t, ctx, `["ci-1"]`, "")
+	defer sourceDB.Close()
+	steps, err := sourceDB.GetStepsByRun(run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rounds, err := sourceDB.GetRoundsByStep(steps[len(steps)-1].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mixed := `{"findings":[
+		{"id":"ci-1","severity":"warning","action":"ask-user","category":"ci-report-only","check":"preview","description":"preview failed its own step"},
+		{"id":"ci-2","severity":"warning","action":"ask-user","category":"ci-transient-report-only","check":"deploy","description":"deploy failed during setup"}
+	]}`
+	if _, err := sourceDB.InsertStepRound(steps[len(steps)-1].ID, 3, "auto_fix", &mixed, nil, 10); err != nil {
+		t.Fatal(err)
+	}
+	rounds, err = sourceDB.GetRoundsByStep(steps[len(steps)-1].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	selected := `["ci-1","ci-2"]`
+	if err := sourceDB.SetStepRoundSelection(rounds[2].ID, &selected, db.RoundSelectionSourceUser); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sourceDB.InsertStepRoundWithRepair(steps[len(steps)-1].ID, 4, "auto_fix", nil, nil, true, 10); err != nil {
+		t.Fatal(err)
+	}
+
+	gold, err := CIFalseNegativesFromRun(sourceDB, run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var descriptions []string
+	for _, g := range gold {
+		descriptions = append(descriptions, g.Description)
+	}
+	if !slices.Contains(descriptions, "preview failed its own step") || slices.Contains(descriptions, "deploy failed during setup") {
+		t.Fatalf("gold = %v, want the real miss and not the setup failure", descriptions)
 	}
 }

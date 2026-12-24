@@ -2860,3 +2860,57 @@ func TestCIStep_HeldWorkflowDoesNotDeferAGenuineFailureBesideIt(t *testing.T) {
 		t.Errorf("escalation did not name the maintainer-approval hold; logs: %v", logs)
 	}
 }
+
+// Intent (issue #1794): a listed optional check whose setup failure was re-run
+// stays out of unattended repair when the provider never publishes the rerun.
+func TestCIStep_MissingSetupRerunStaysReportOnly(t *testing.T) {
+	t.Parallel()
+	dir, upstream, baseSHA, headSHA := setupCIRerunRepo(t)
+
+	const build = `{"name":"build","state":"SUCCESS","bucket":"pass","required":true}`
+	failed := `[` + build + `,{"name":"preview","state":"FAILURE","bucket":"fail","required":false,"link":"https://github.com/test/repo/actions/runs/900/job/901"}]`
+	omitted := `[` + build + `]`
+	env, logFile := stepstest.FakeCIGHLoggedSequence(t, "OPEN", []string{failed, omitted, omitted, omitted, omitted}, "", "")
+	env = append(env, `FAKE_CLI_RUN_JOBS=[{"databaseId":901,"name":"preview","status":"completed","conclusion":"failure","steps":[{"name":"Set up job","number":1,"status":"completed","conclusion":"failure"}]}]`)
+
+	prURL := "https://github.com/test/repo/pull/42"
+	ag := &stepstest.MockAgent{AgentName: "test"}
+	sctx := stepstest.NewTestContextWithDBRecords(t, ag, dir, baseSHA, headSHA, config.Commands{})
+	sctx.Env = env
+	sctx.Run.PRURL = &prURL
+	sctx.Repo.UpstreamURL = upstream
+	sctx.Config.CITimeout = 30 * time.Minute
+	sctx.Config.AutoFix = config.AutoFix{CI: 3}
+	sctx.Config.CI = config.CI{RerunTransient: 1, ReportOnlyChecks: []string{"preview"}}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	sctx.Ctx = ctx
+
+	polls := 0
+	step := (&steps.CIStep{}).SetWaitForNextPoll(func(ctx context.Context, interval time.Duration) error {
+		polls++
+		if polls >= 8 {
+			cancel()
+			return ctx.Err()
+		}
+		return nil
+	})
+
+	outcome, err := step.Execute(sctx)
+	if err != nil || outcome == nil || !outcome.NeedsApproval {
+		t.Fatalf("outcome = %+v err = %v, want a decision for the missing rerun; gh log:\n%s", outcome, err, ghLog(t, logFile))
+	}
+	findings, err := types.ParseFindingsJSON(outcome.Findings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(findings.Items) != 1 || findings.Items[0].Category != types.FindingCategoryCITransientReportOnly {
+		t.Fatalf("findings = %+v, want one %s", findings.Items, types.FindingCategoryCITransientReportOnly)
+	}
+	if got := strings.Count(ghLog(t, logFile), "run rerun"); got != 1 {
+		t.Fatalf("rerun requests = %d, want one", got)
+	}
+	if len(ag.Calls) != 0 {
+		t.Fatalf("fixer calls = %d, want none", len(ag.Calls))
+	}
+}

@@ -40,7 +40,7 @@ func TestModel_Yolo_NeverSendsReportOnlyChecksToTheFixer(t *testing.T) {
 				t.Fatalf("automatic response failed: %v", msg)
 			}
 			calls := snapshot()
-			if len(calls) != 1 || calls[0].Action != tc.action || !slices.Equal(calls[0].FindingIDs, tc.ids) {
+			if len(calls) != 1 || calls[0].Action != tc.action || !slices.Equal(calls[0].FindingIDs, tc.ids) || calls[0].Origin != types.ResponseOriginAutoYes {
 				t.Fatalf("calls = %+v, want one %s of %v", calls, tc.action, tc.ids)
 			}
 		})

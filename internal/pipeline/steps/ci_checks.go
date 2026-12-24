@@ -352,6 +352,11 @@ func ciFailureOutcome(failing []scm.CheckTarget, checks []scm.Check, reportOnly 
 		}
 		if targetIsReportOnly(checks, target, reportOnly) {
 			item.Category = types.FindingCategoryCIReportOnly
+			if slices.ContainsFunc(checks, func(check scm.Check) bool {
+				return check.PreRunFailure && checkMatchesTarget(check, target)
+			}) {
+				item.Category = types.FindingCategoryCITransientReportOnly
+			}
 			item.Description += reportOnlyNote
 		}
 		findings.Items = append(findings.Items, item)

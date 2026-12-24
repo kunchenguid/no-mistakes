@@ -105,7 +105,17 @@ const (
 	// FindingCategoryCIReportOnly is a failing check that trusted
 	// ci.report_only_checks keeps out of automatic repair.
 	FindingCategoryCIReportOnly = "ci-report-only"
+	// FindingCategoryCITransientReportOnly is the same exemption for a setup
+	// failure. It is a separate category because no code change clears it, so
+	// it must never count as a defect Review missed.
+	FindingCategoryCITransientReportOnly = "ci-transient-report-only"
 )
+
+// IsReportOnlyCategory reports whether only a person may send a finding of
+// this category to the fixer.
+func IsReportOnlyCategory(category string) bool {
+	return category == FindingCategoryCIReportOnly || category == FindingCategoryCITransientReportOnly
+}
 
 // FindingCategoryReviewQuestion marks the synthetic finding the review step
 // emits for each question its reviewer asked and nobody has answered yet. It
@@ -587,7 +597,7 @@ func HasActionableFindings(findings Findings) bool {
 // a person can send one of those checks to the fixer.
 func ForUnattendedFix(findings Findings) Findings {
 	findings.Items = slices.DeleteFunc(slices.Clone(findings.Items), func(item Finding) bool {
-		return item.Category == FindingCategoryCIReportOnly
+		return IsReportOnlyCategory(item.Category)
 	})
 	return findings
 }

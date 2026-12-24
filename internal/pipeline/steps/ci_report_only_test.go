@@ -182,7 +182,7 @@ func TestCIObservationFindings_ReportOnlyCoversSetupFailures(t *testing.T) {
 		check scm.Check
 		want  string
 	}{
-		{"listed optional setup failure", scm.Check{Name: "preview", Bucket: scm.CheckBucketCancel, State: "FAILURE", PreRunFailure: true, Optional: true}, types.FindingCategoryCIReportOnly},
+		{"listed optional setup failure", scm.Check{Name: "preview", Bucket: scm.CheckBucketCancel, State: "FAILURE", PreRunFailure: true, Optional: true}, types.FindingCategoryCITransientReportOnly},
 		{"listed required setup failure", scm.Check{Name: "preview", Bucket: scm.CheckBucketCancel, State: "FAILURE", PreRunFailure: true}, types.FindingCategoryCITransient},
 		{"listed optional cancellation", scm.Check{Name: "preview", Bucket: scm.CheckBucketCancel, State: "CANCELLED", Optional: true}, types.FindingCategoryCITransient},
 	} {
@@ -199,8 +199,8 @@ func TestCIObservationFindings_ReportOnlyCoversSetupFailures(t *testing.T) {
 }
 
 // The provider can stop requiring a check between the observation that selected
-// it and the repair. The automatic loop must follow the new answer; a person's
-// own selection stands.
+// it and the repair. A round nobody chose must follow the new answer; a
+// person's own selection stands.
 func TestCIStep_RepairFollowsFreshRequirement(t *testing.T) {
 	t.Parallel()
 	const selected = `{"findings":[{"id":"ci-1","severity":"error","description":"preview","action":"auto-fix","category":"ci-check","check":"preview"}]}`
@@ -209,7 +209,7 @@ func TestCIStep_RepairFollowsFreshRequirement(t *testing.T) {
 		auto  bool
 		fixes int
 	}{
-		{name: "automatic round drops it", auto: true},
+		{name: "an unattended round drops it", auto: true},
 		{name: "a person's selection is repaired", fixes: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -220,7 +220,7 @@ func TestCIStep_RepairFollowsFreshRequirement(t *testing.T) {
 			}}
 			sctx := newTestContext(t, ag, dir, baseSHA, headSHA, config.Commands{})
 			sctx.Config.CI.ReportOnlyChecks = []string{"preview"}
-			sctx.AutoFixRound, sctx.PreviousFindings = tc.auto, selected
+			sctx.UnattendedFix, sctx.PreviousFindings = tc.auto, selected
 			host := &completionSnapshotHost{checks: []scm.Check{{Name: "preview", Bucket: scm.CheckBucketFail, Optional: true}}}
 			if _, err := (&CIStep{}).repairFromFindings(sctx, host, &scm.PR{Number: "42"}); err != nil {
 				t.Fatalf("repair: %v", err)
@@ -230,4 +230,51 @@ func TestCIStep_RepairFollowsFreshRequirement(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Intent (issue #1794): the fixer's log lookup names only the required failure,
+// never the report-only one left beside it at the gate.
+func TestCIStep_RepairLooksUpOnlySelectedCheckLogs(t *testing.T) {
+	t.Parallel()
+	dir, baseSHA, headSHA := setupGitRepo(t)
+	ag := &mockAgent{name: "test", runFn: func(context.Context, agent.RunOpts) (*agent.Result, error) {
+		return &agent.Result{Output: json.RawMessage(`{"summary":"no code change","code_change_needed":false}`)}, nil
+	}}
+	sctx := newTestContext(t, ag, dir, baseSHA, headSHA, config.Commands{})
+	sctx.Config.CI.ReportOnlyChecks = []string{"preview"}
+	checks := []scm.Check{
+		{Name: "preview", ProviderID: "github-check-run:1", Bucket: scm.CheckBucketFail, Optional: true},
+		{Name: "build", ProviderID: "github-check-run:2", Bucket: scm.CheckBucketFail},
+	}
+	observed := ciObservationFindings(ciIssues{reportOnly: []string{"preview"}, checks: checks, failing: []string{"build", "preview"}})
+	var selected Findings
+	for _, finding := range types.ForUnattendedFix(observed).Items {
+		selected.Items = append(selected.Items, finding)
+	}
+	encoded, err := json.Marshal(selected)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sctx.UnattendedFix, sctx.PreviousFindings = true, string(encoded)
+	logs := &targetedLogTestHost{}
+	host := &loggingSnapshotHost{completionSnapshotHost: completionSnapshotHost{checks: checks}, logs: logs}
+	if _, err := (&CIStep{}).repairFromFindings(sctx, host, &scm.PR{Number: "42"}); err != nil {
+		t.Fatalf("repair: %v", err)
+	}
+	if !slices.Equal(logs.targets, []string{"github-check-run:2"}) {
+		t.Fatalf("log targets = %v, want only the required check", logs.targets)
+	}
+}
+
+type loggingSnapshotHost struct {
+	completionSnapshotHost
+	logs *targetedLogTestHost
+}
+
+func (h *loggingSnapshotHost) Capabilities() scm.Capabilities {
+	return scm.Capabilities{FailedCheckLogs: true}
+}
+
+func (h *loggingSnapshotHost) FetchFailedCheckTargetLogs(ctx context.Context, pr *scm.PR, branch, headSHA string, targets []scm.CheckTarget) ([]scm.FailedCheckLog, error) {
+	return h.logs.FetchFailedCheckTargetLogs(ctx, pr, branch, headSHA, targets)
 }

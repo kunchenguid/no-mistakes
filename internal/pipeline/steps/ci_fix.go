@@ -104,7 +104,7 @@ func (s *CIStep) repairFromFindings(sctx *pipeline.StepContext, host scm.Host, p
 		case err != nil:
 			return nil, fmt.Errorf("snapshot selected CI checks before repair: %w", err)
 		default:
-			if sctx.AutoFixRound {
+			if sctx.UnattendedFix {
 				// The provider may have stopped requiring a check since it was
 				// selected. A person's own selection stands either way.
 				optional := func(finding Finding) bool {

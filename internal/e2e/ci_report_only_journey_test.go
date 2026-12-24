@@ -25,6 +25,8 @@ func TestCIReportOnlyChecksJourney(t *testing.T) {
 		yes      bool
 		repair   bool
 		mixed    bool // a second, required check fails too
+		// then answers the parked gate after the check stopped being required.
+		then string
 	}{
 		{name: "listed optional check parks", trusted: listed},
 		{name: "unattended run accepts it", trusted: listed, yes: true},
@@ -32,6 +34,8 @@ func TestCIReportOnlyChecksJourney(t *testing.T) {
 		{name: "unset list repairs", repair: true},
 		{name: "listed required check repairs", trusted: listed, required: true, repair: true},
 		{name: "list from the pushed branch is ignored", pushed: listed, repair: true},
+		{name: "unattended answer follows a dropped requirement", trusted: listed, required: true, then: "yes"},
+		{name: "a person's fix survives a dropped requirement", trusted: listed, required: true, then: "fix", repair: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := NewHarness(t, SetupOpts{Agent: "claude"})
@@ -56,7 +60,7 @@ func TestCIReportOnlyChecksJourney(t *testing.T) {
 			// The mixed gate has no automatic budget, so the only fix round is
 			// the one --yes asks for at the gate.
 			budget := "1"
-			if tc.mixed {
+			if tc.mixed || tc.then != "" {
 				budget = "0"
 			}
 			base := "allow_repo_commands: true\nauto_fix:\n  ci: " + budget + "\n"
@@ -93,6 +97,24 @@ func TestCIReportOnlyChecksJourney(t *testing.T) {
 				t.Fatalf("axi run: %v\n%s", err, out)
 			}
 
+			if tc.then != "" {
+				if !strings.Contains(out, "status: awaiting_approval") {
+					t.Fatalf("the required check must park first:\n%s", out)
+				}
+				optional := strings.Replace(checks, `"isRequired":true`, `"isRequired":false`, 1)
+				if err := os.WriteFile(checksPath, []byte(optional), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				if tc.then == "yes" {
+					args = append(args, "--yes")
+				} else {
+					args = []string{"axi", "respond", "--action", "fix", "--findings", "ci-1"}
+				}
+				if out, err = h.RunInDir(wt, args...); err != nil {
+					t.Fatalf("answer the gate: %v\n%s", err, out)
+				}
+			}
+
 			repairs := 0
 			for _, call := range h.AgentInvocations() {
 				if strings.Contains(call.Prompt, "CI checks have failed on this PR") {
@@ -127,7 +149,8 @@ func TestCIReportOnlyChecksJourney(t *testing.T) {
 				t.Fatalf("a failing report-only check must not read as passed:\n%s", out)
 			}
 			parked := strings.Contains(out, "status: awaiting_approval")
-			if parked == tc.yes || (!tc.yes && !strings.Contains(out, "report-only (ci.report_only_checks)")) {
+			unattended := tc.yes || tc.then == "yes"
+			if parked == unattended || (!unattended && !strings.Contains(out, "report-only (ci.report_only_checks)")) {
 				t.Fatalf("parked = %v with --yes=%v:\n%s", parked, tc.yes, out)
 			}
 		})

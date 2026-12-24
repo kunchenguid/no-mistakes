@@ -86,6 +86,9 @@ type StepContext struct {
 	// findings nobody has decided on: a human fix response accounts for every
 	// finding it leaves unselected as an explicit decline.
 	AutoFixRound bool
+	// UnattendedFix is true when no person chose the current fix round's
+	// findings: the automatic loop, or a gate response from --yes or yolo.
+	UnattendedFix bool
 	// StepResultID is the DB row ID of the current step's step_results record.
 	// Steps use it to query their own round history for multi-round prompts.
 	StepResultID string

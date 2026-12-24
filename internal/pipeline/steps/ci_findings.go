@@ -61,6 +61,9 @@ type ciIssues struct {
 	behindBase bool
 	// reruns reports how many transient reruns this run spent on a check.
 	reruns func(string) int
+	// optionalSetupRerun reports whether a check's last rerun replaced an
+	// optional setup failure; a missing replacement carries no evidence itself.
+	optionalSetupRerun func(string) bool
 	// botComments are the unresolved review-thread comments left by
 	// registered review bots, fetched only when such a bot's check is red,
 	// or, under ci.review_bot_comments: always, when it completed green or
@@ -101,10 +104,11 @@ type ciIssues struct {
 //     warning, exactly as before findings existed: nothing a fix agent does
 //     can clear it.
 //
-// The classification reads provider structure only - bucket, state, the
-// check suite's app identity - never check names or log text, so it is as
-// trustworthy as the status API behind it. An empty app identity is never a
-// review bot.
+// Review bots are recognized from provider structure only - bucket, state, the
+// check suite's app identity - never from check names or log text, so that is
+// as trustworthy as the status API behind it. An empty app identity is never a
+// review bot. The one name match is ci.report_only_checks, exact, against the
+// trusted list.
 func ciObservationFindings(issues ciIssues) Findings {
 	var items []Finding
 	codeChecks := 0
@@ -175,7 +179,7 @@ func ciObservationFindings(issues ciIssues) Findings {
 			Description: ciBehindBaseDescription,
 		})
 	}
-	transient, transientSummary := unresolvedTransientFindings(issues.unresolvedCancelled, issues.checks, issues.reruns, issues.reportOnly)
+	transient, transientSummary := unresolvedTransientFindings(issues.unresolvedCancelled, issues.checks, issues.reruns, issues.reportOnly, issues.optionalSetupRerun)
 	items = append(items, transient...)
 
 	var parts []string
