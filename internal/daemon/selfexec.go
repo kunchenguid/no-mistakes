@@ -105,8 +105,8 @@ func StartGuarded(p *paths.Paths, beforeRestart func() error) error {
 			// A definition left from before the opt-out means this daemon may
 			// still belong to the service; only a restart that reaches the
 			// service manager moves it off.
-			if managedServiceInstalled(p) {
-				return fmt.Errorf("daemon already running with a service still installed; %s", retireServiceAdvice)
+			if installed := installedServiceDefinitions(p); len(installed) > 0 {
+				return fmt.Errorf("daemon already running with a service %s", keptServiceAdvice(installed))
 			}
 			return fmt.Errorf("daemon already running")
 		}
@@ -603,13 +603,10 @@ func Stop(p *paths.Paths) error {
 	instance := captureRunningDaemon(p)
 	if managed, err := stopManagedService(p); managed {
 		var detachedErr error
-		// An opted-out daemon can run detached beside a service that could not
-		// be retired yet, so stopping that service does not stop the daemon.
-		optedOut, _ := serviceManagerOptedOut(p)
-		if err != nil || optedOut {
-			if alive, _ := daemonHealthCheck(p); alive {
-				detachedErr = stopDetachedDaemon(p)
-			}
+		// A managed service definition can coexist with a detached daemon, so
+		// stopping the service does not prove the daemon was stopped.
+		if alive, _ := daemonHealthCheck(p); alive {
+			detachedErr = stopDetachedDaemon(p)
 		}
 		if waitErr := waitForDaemonStop(p, instance); waitErr != nil {
 			switch {

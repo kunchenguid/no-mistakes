@@ -149,7 +149,7 @@ func TestStartServiceManagerNeverRetiresAnInstalledService(t *testing.T) {
 			if kept := statErr == nil; kept != tc.wantKept {
 				t.Errorf("definition kept = %v, want %v", kept, tc.wantKept)
 			}
-			warned := strings.Contains(warnings.String(), "still installed") && strings.Contains(warnings.String(), "on the host")
+			warned := strings.Contains(warnings.String(), definition) && strings.Contains(warnings.String(), "by hand") && strings.Contains(warnings.String(), "on the host")
 			if warned != tc.wantKept || (!tc.wantKept && warnings.Len() != 0) {
 				t.Errorf("warning = %q, want one only when the definition is kept (%v)", warnings.String(), tc.wantKept)
 			}
@@ -157,25 +157,64 @@ func TestStartServiceManagerNeverRetiresAnInstalledService(t *testing.T) {
 	}
 }
 
-// The service of a kept definition can be stopped while a detached daemon, not
-// owned by it, serves the root. Stop has to end that daemon as well.
-func TestStopServiceManagerNeverStopsTheDetachedDaemonBesideAKeptUnit(t *testing.T) {
-	p, _ := startTestDaemon(t)
-	t.Cleanup(stubServiceRuntime(t))
-	runtimeGOOS = "linux"
-	home := t.TempDir()
-	serviceUserHomeDir = func() (string, error) { return home, nil }
-	serviceCommandRunner = func(string, ...string) ([]byte, error) { return nil, nil }
-	if err := os.WriteFile(p.ConfigFile(), []byte(optOutConfig), 0o644); err != nil {
-		t.Fatal(err)
+func TestStartServiceManagerNeverNamesAKeptScheduledTask(t *testing.T) {
+	p, commands := optOutFixture(t, "windows", optOutConfig)
+	var warnings bytes.Buffer
+	oldWarnings := serviceWarningOutput
+	t.Cleanup(func() { serviceWarningOutput = oldWarnings })
+	serviceWarningOutput = &warnings
+	record := serviceCommandRunner
+	serviceCommandRunner = func(name string, args ...string) ([]byte, error) {
+		_, _ = record(name, args...)
+		if args[0] == "/End" {
+			return nil, errors.New("access denied")
+		}
+		return nil, nil
 	}
-	writeServiceDefinition(t, systemdUserServicePath(p), "[Unit]\n")
+	daemonHealthCheck = healthyAfterLaunch(p)
 
-	if err := Stop(p); err != nil {
-		t.Fatalf("Stop: %v", err)
+	if err := Start(p); err != nil {
+		t.Fatalf("Start: %v", err)
 	}
-	if alive, err := IsRunning(p); err != nil || alive {
-		t.Fatalf("daemon running = %v, %v after Stop", alive, err)
+	if !strings.Contains(warnings.String(), windowsTaskName(p)) {
+		t.Errorf("warning = %q, want it to name task %s", warnings.String(), windowsTaskName(p))
+	}
+	for _, command := range *commands {
+		if strings.HasPrefix(command, "schtasks /Delete ") {
+			t.Errorf("task deleted after a failed stop: %q", command)
+		}
+	}
+}
+
+// The service of a kept definition can be stopped while a detached daemon, not
+// owned by it, serves the root. Stop has to end that daemon as well, whatever the
+// config says by then. The daemon runs in this process, so only a graceful
+// shutdown can end it: Stop refuses to kill its own PID.
+func TestStopShutsDownADetachedDaemonBesideAnInstalledUnit(t *testing.T) {
+	for name, configYAML := range map[string]string{
+		"never":       optOutConfig,
+		"auto":        "daemon:\n  service_manager: auto\n",
+		"unparseable": "daemon: [invalid\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			p, _ := startTestDaemon(t)
+			t.Cleanup(stubServiceRuntime(t))
+			runtimeGOOS = "linux"
+			home := t.TempDir()
+			serviceUserHomeDir = func() (string, error) { return home, nil }
+			serviceCommandRunner = func(string, ...string) ([]byte, error) { return nil, nil }
+			if err := os.WriteFile(p.ConfigFile(), []byte(configYAML), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			writeServiceDefinition(t, systemdUserServicePath(p), "[Unit]\n")
+
+			if err := Stop(p); err != nil {
+				t.Fatalf("Stop: %v", err)
+			}
+			if alive, err := IsRunning(p); err != nil || alive {
+				t.Fatalf("daemon running = %v, %v after Stop", alive, err)
+			}
+		})
 	}
 }
 
@@ -197,14 +236,22 @@ func TestStopServiceManagerNeverStillStopsAnInstalledUnit(t *testing.T) {
 func TestStartServiceManagerNeverDoesNotRefreshAServiceUnderARunningDaemon(t *testing.T) {
 	p, commands := optOutFixture(t, "linux", optOutConfig)
 	unit := systemdUserServicePath(p)
-	writeServiceDefinition(t, unit, "stale\n")
 	daemonHealthCheck = func(*paths.Paths) (bool, error) { return true, nil }
 
-	if err := Start(p); err == nil || !strings.Contains(err.Error(), "daemon restart") || !strings.Contains(err.Error(), "on the host") {
-		t.Fatalf("Start error = %v, want it to point at daemon restart where the manager is reachable", err)
-	}
-	if err := os.Remove(unit); err != nil {
-		t.Fatal(err)
+	for _, definition := range []string{unit, legacySystemdUserServicePath()} {
+		writeServiceDefinition(t, definition, "WorkingDirectory="+p.Root()+"\n")
+		err := Start(p)
+		if err == nil {
+			t.Fatal("Start succeeded, want already running")
+		}
+		for _, want := range []string{definition, "daemon restart", "on the host", "by hand"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("Start error = %v, want it to mention %q", err, want)
+			}
+		}
+		if err := os.Remove(definition); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := Start(p); err == nil || err.Error() != "daemon already running" {
 		t.Fatalf("Start error = %v, want plain already running once no service is installed", err)

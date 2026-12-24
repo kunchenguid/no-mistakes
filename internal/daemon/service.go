@@ -38,10 +38,6 @@ const (
 	legacyWindowsTaskName     = "no-mistakes-daemon"
 )
 
-// retireServiceAdvice names the command that applies the opt-out. It has to run
-// where the service manager answers, which may not be where the caller is.
-const retireServiceAdvice = "run 'no-mistakes daemon restart' where its service manager is reachable, such as on the host, to apply daemon.service_manager: never"
-
 var runtimeGOOS = runtime.GOOS
 var serviceWarningOutput io.Writer = os.Stderr
 var serviceUserHomeDir = os.UserHomeDir
@@ -357,9 +353,43 @@ func retireManagedService(p *paths.Paths) {
 		return
 	}
 	slog.Warn("retire managed service for daemon.service_manager: never", "error", errors.Join(legacyErr, err))
-	if legacyErr != nil || managedServiceInstalled(p) {
-		fmt.Fprintf(serviceWarningOutput, "warning: the daemon service is still installed because it could not be stopped and removed; %s\n", retireServiceAdvice)
+	if kept := installedServiceDefinitions(p); len(kept) > 0 {
+		fmt.Fprintf(serviceWarningOutput, "warning: the daemon service could not be stopped and removed; %s\n", keptServiceAdvice(kept))
 	}
+}
+
+// installedServiceDefinitions names every service definition installed for this
+// root, including one from a pre-scoping binary: the unit or plist path, or the
+// scheduled task name.
+func installedServiceDefinitions(p *paths.Paths) []string {
+	var scoped, legacy string
+	var legacyData []byte
+	switch runtimeGOOS {
+	case "darwin":
+		scoped, legacy = launchAgentPath(p), legacyLaunchAgentPath()
+		legacyData, _ = os.ReadFile(legacy)
+	case "linux":
+		scoped, legacy = systemdUserServicePath(p), legacySystemdUserServicePath()
+		legacyData, _ = os.ReadFile(legacy)
+	case "windows":
+		scoped, legacy = "scheduled task "+windowsTaskName(p), "scheduled task "+legacyWindowsTaskName
+		legacyData, _ = serviceCommandRunner("schtasks", "/Query", "/TN", legacyWindowsTaskName, "/XML")
+	}
+	var definitions []string
+	if managedServiceInstalled(p) {
+		definitions = append(definitions, scoped)
+	}
+	if serviceDefinitionMatchesRoot(legacyData, p) {
+		definitions = append(definitions, legacy)
+	}
+	return definitions
+}
+
+// keptServiceAdvice says how to finish applying the opt-out. The restart has to
+// run where the service manager answers, which may not be where the caller is
+// and may not exist at all.
+func keptServiceAdvice(definitions []string) string {
+	return fmt.Sprintf("still installed: %s. Run 'no-mistakes daemon restart' where its service manager is reachable, such as on the host, to apply daemon.service_manager: never. Delete it by hand only if no service manager runs this service", strings.Join(definitions, ", "))
 }
 
 func stopAndRemoveManagedService(p *paths.Paths) error {
