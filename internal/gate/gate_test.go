@@ -32,10 +32,6 @@ func TestMain(m *testing.M) {
 		panic(err)
 	}
 	globalConfig := filepath.Join(globalConfigDir, "gitconfig")
-	// Background maintenance would remove files while copyDirTree reads them.
-	if err := os.WriteFile(globalConfig, []byte("[maintenance]\n\tauto = false\n"), 0o644); err != nil {
-		panic(err)
-	}
 	os.Setenv("GIT_CONFIG_GLOBAL", globalConfig)
 	code := m.Run()
 	os.RemoveAll(globalConfigDir)
@@ -698,6 +694,13 @@ func TestInitReattachesGateAfterWorkingDirRename(t *testing.T) {
 // new repo: it gets its own gate and the copied no-mistakes remote is
 // repointed, while the original repo's gate is left untouched.
 func TestInitCreatesFreshGateForCopiedWorkingDir(t *testing.T) {
+	// Background maintenance would remove files while copyDirTree reads them.
+	globalConfig := filepath.Join(t.TempDir(), "gitconfig")
+	if err := os.WriteFile(globalConfig, []byte("[maintenance]\n\tauto = false\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", globalConfig)
+
 	workDir := setupTestRepo(t)
 	nmRoot := t.TempDir()
 	p := paths.WithRoot(nmRoot)

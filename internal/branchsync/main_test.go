@@ -24,7 +24,7 @@ func TestMain(m *testing.M) {
 	// spawns, which set its Windows wall time.
 	// Background maintenance would remove files while copyGitFixture reads them.
 	identity := "[core]\n\tautocrlf = false\n[user]\n\temail = test@example.com\n\tname = Test User\n" +
-		"[maintenance]\n\tauto = false\n[receive]\n\tautogc = false\n"
+		"[maintenance]\n\tauto = false\n"
 	if err := os.WriteFile(globalConfig, []byte(identity), 0o644); err != nil {
 		panic(err)
 	}
