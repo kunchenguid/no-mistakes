@@ -20,6 +20,7 @@ no-mistakes --skip test,lint
 Unlike `no-mistakes attach`, bare `no-mistakes` only auto-attaches to an active run on the current branch.
 `--skip` only applies when bare `no-mistakes` starts a new pipeline run through the wizard; it does not skip a step on an already-active run.
 The only valid `--skip` step names are `intent`, `rebase`, `review`, `test`, `document`, `lint`, `push`, `pr`, and `ci`. Repository gate names are refused.
+Skipping `review` while `push` is still scheduled fails the run before any step runs, because Push only publishes a head that Review approved; to continue, let Review run or skip `push` as well. See [Push](/no-mistakes/reference/pipeline-steps/#push).
 
 ## no-mistakes init
 
@@ -178,6 +179,7 @@ Explicit intent is the user's goal or request, not a description of the diff.
 no-mistakes uses the supplied text instead of transcript inference; see [Intent input](#intent-input) for transports and whitespace handling.
 Err on the side of completeness: include the goal, important decisions and tradeoffs, constraints or approaches ruled in or out, and explicit requests that might otherwise look surprising in the diff.
 When starting a new run, `axi run` refuses the default branch and uncommitted working trees with actionable errors instead of auto-branching or auto-committing.
+`--skip` accepts the same step names as bare `no-mistakes --skip`. Skipping `review` while `push` is still scheduled fails the run before any step runs, because Push only publishes a head that Review approved: the Review row changes from `skipped` to `failed` with no step log, and the `review skip prevents push` reason is the step and run error. Let Review run, or skip `push` as well (`--skip review,push`); see [Push](/no-mistakes/reference/pipeline-steps/#push).
 Ordinary reattachment to an in-flight run does not require intent input and never replaces that run's intent, even if new text is supplied. [Strict launch receipts](#strict-launch-receipts) require the original intent bytes on every retry, using any of the input transports below.
 
 ### Intent input
@@ -571,9 +573,13 @@ That recovery re-reads the live target, anchors the superseded pipeline head und
 
 ### Published-rebase gate recovery
 
-A custody-returned branch can later be rebased and force-with-lease pushed to its configured target. Its local head then diverges from the preserved gate lane, so an ordinary gate push correctly rejects it as non-fast-forward. Status reports `state: custody_returned`, `relation: diverged`, and `next_action.code: adopt_published` instead of directing another rejected `axi run`.
+A custody-returned branch can later be rebased and force-with-lease pushed to its configured target. Its local head then diverges from the preserved gate lane, so an ordinary gate push correctly rejects it as non-fast-forward. When that lane qualifies for adoption, status reports `state: custody_returned`, `relation: diverged`, and `next_action.code: adopt_published` instead of directing another rejected `axi run`.
 
-`axi sync --adopt-published` is the explicit recovery. It requires a clean exact checked-out branch, the same recovered lane at its recorded preserved head, and a live configured push target whose branch exactly equals local `HEAD`. It fetches that verified object into the local gate, preserves the old gate head under the run's recovery ref, then compare-and-swaps only the current lane. It never pushes to the configured target or changes the worktree. A missing, changed, or different target head, a changed gate lane, or changed local assumptions refuses without replacing the lane.
+`axi sync --adopt-published` is the explicit recovery. It requires a clean exact checked-out branch, a gate lane at either the run's recorded preserved head or its exact submitted head, and a live configured push target whose branch exactly equals local `HEAD`. It fetches that verified object into the local gate, keeps the preserved head under `refs/no-mistakes/recover/<run>` and a replaced submitted head under `refs/no-mistakes/recover-gate/<run>`, then compare-and-swaps only the current lane. It never pushes to the configured target or changes the worktree. A missing, changed, or different target head, a changed gate lane, or changed local assumptions refuses without replacing the lane.
+
+The lane is at the submitted head when a run created commits but ended before its first push and you kept your local branch at that head with `--recover --keep-local`. If the lane is at any other head that the local head does not fast-forward, for example after you rebase commits you kept, adoption does not apply. Status reports `safety: gate_lane_run_reconciles` with `next_action.code: run_pipeline`, and `axi sync --check` exits `0`. The fresh run archives and replaces that lane when its work survives in the local head, and otherwise refuses without changing the lane. The note names the lane head and the Git command to inspect it with if the run refuses.
+
+If the gate lane cannot be read, or an existing recovery ref conflicts with a head adoption must preserve, status reports `safety: blocked_gate_lane_not_adoptable` with `next_action.code: inspect_and_reconcile_manually` and a note naming the problem or the conflicting ref, and `axi sync --check` exits `1`. If the gate has no lane for the branch, or the lane is an ancestor of the local head, nothing is stale, so status offers `run_pipeline` and the fresh run creates or fast-forwards the lane. Status does not contact the push target, so adoption can still refuse until the local head is published there.
 
 ### Custody recovery
 

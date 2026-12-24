@@ -445,3 +445,96 @@ func TestGetStepLogCapsResponseToTail(t *testing.T) {
 		t.Fatalf("logOutput did not keep the expected tail")
 	}
 }
+
+func TestPullRequestDecodesDestinationBranchName(t *testing.T) {
+	t.Parallel()
+	repo := RepoRef{Workspace: "test", RepoSlug: "repo"}
+
+	tests := []struct {
+		name     string
+		prJSON   string
+		wantBase string
+	}{
+		{
+			name:     "destination branch populated",
+			prJSON:   `{"id":42,"state":"OPEN","destination":{"branch":{"name":"epic/feature"}},"links":{"html":{"href":"https://bitbucket.org/test/repo/pull-requests/42"}}}`,
+			wantBase: "epic/feature",
+		},
+		{
+			name:     "destination branch trimmed",
+			prJSON:   `{"id":42,"state":"OPEN","destination":{"branch":{"name":"  develop \t\n"}},"links":{"html":{"href":"https://bitbucket.org/test/repo/pull-requests/42"}}}`,
+			wantBase: "develop",
+		},
+		{
+			name:     "missing destination",
+			prJSON:   `{"id":42,"state":"OPEN","links":{"html":{"href":"https://bitbucket.org/test/repo/pull-requests/42"}}}`,
+			wantBase: "",
+		},
+		{
+			name:     "empty destination branch",
+			prJSON:   `{"id":42,"state":"OPEN","destination":{"branch":{"name":"   "}},"links":{"html":{"href":"https://bitbucket.org/test/repo/pull-requests/42"}}}`,
+			wantBase: "",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch {
+				case r.Method == http.MethodGet && r.URL.Path == "/2.0/repositories/test/repo/pullrequests":
+					_, _ = fmt.Fprintf(w, `{"values":[%s]}`, tt.prJSON)
+				case r.Method == http.MethodGet && r.URL.Path == "/2.0/repositories/test/repo/pullrequests/42":
+					_, _ = w.Write([]byte(tt.prJSON))
+				case r.Method == http.MethodPost && r.URL.Path == "/2.0/repositories/test/repo/pullrequests":
+					_, _ = w.Write([]byte(tt.prJSON))
+				case r.Method == http.MethodPut && r.URL.Path == "/2.0/repositories/test/repo/pullrequests/42":
+					_, _ = w.Write([]byte(tt.prJSON))
+				default:
+					t.Fatalf("unexpected request: %s %s", r.Method, r.URL.Path)
+				}
+			}))
+			defer server.Close()
+
+			client := &Client{
+				baseURL:    server.URL,
+				email:      "test@example.com",
+				token:      "token",
+				httpClient: &http.Client{Timeout: time.Second},
+			}
+
+			found, err := client.FindOpenPRBySourceBranch(context.Background(), repo, "feature", "")
+			if err != nil {
+				t.Fatalf("FindOpenPRBySourceBranch() error = %v", err)
+			}
+			if found == nil || found.BaseBranch != tt.wantBase {
+				t.Fatalf("FindOpenPRBySourceBranch().BaseBranch = %#v, want %q", found, tt.wantBase)
+			}
+
+			got, err := client.GetPR(context.Background(), repo, 42)
+			if err != nil {
+				t.Fatalf("GetPR() error = %v", err)
+			}
+			if got == nil || got.BaseBranch != tt.wantBase {
+				t.Fatalf("GetPR().BaseBranch = %#v, want %q", got, tt.wantBase)
+			}
+
+			created, err := client.CreatePR(context.Background(), repo, "feature", "main", "title", "body", false)
+			if err != nil {
+				t.Fatalf("CreatePR() error = %v", err)
+			}
+			if created == nil || created.BaseBranch != tt.wantBase {
+				t.Fatalf("CreatePR().BaseBranch = %#v, want %q", created, tt.wantBase)
+			}
+
+			updated, err := client.UpdatePR(context.Background(), repo, 42, "title", "body")
+			if err != nil {
+				t.Fatalf("UpdatePR() error = %v", err)
+			}
+			if updated == nil || updated.BaseBranch != tt.wantBase {
+				t.Fatalf("UpdatePR().BaseBranch = %#v, want %q", updated, tt.wantBase)
+			}
+		})
+	}
+}

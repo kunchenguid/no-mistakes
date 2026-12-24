@@ -78,7 +78,8 @@ func ParseEffort(raw string) (Effort, error) {
 			return e, nil
 		}
 	}
-	return "", fmt.Errorf("invalid effort %q (valid: %s)", raw, strings.Join(EffortNames(), ", "))
+	// Never echo the value: a mis-pasted secret would reach terminals and logs.
+	return "", fmt.Errorf("invalid effort (valid: %s)", strings.Join(EffortNames(), ", "))
 }
 
 // Profile is the harness-neutral tuning surface: what the operator asked for,

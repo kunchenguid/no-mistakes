@@ -58,6 +58,35 @@ func TestDoctorAcceptsConfiguredACPBridge(t *testing.T) {
 	}
 }
 
+func TestDoctorOmitsInvalidEffortValue(t *testing.T) {
+	restore := telemetry.SetDefaultForTesting(&telemetryRecorder{})
+	defer restore()
+
+	const value = "EXAMPLE-NOT-A-REAL-SECRET"
+	nmHome := t.TempDir()
+	t.Setenv("NM_HOME", nmHome)
+	configYAML := "agent: codex\nagent_config:\n  codex:\n    effort: " + value + "\n"
+	if err := os.WriteFile(filepath.Join(nmHome, "config.yaml"), []byte(configYAML), 0o644); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	binDir := t.TempDir()
+	writeDoctorGitBinary(t, binDir)
+	t.Setenv("PATH", binDir)
+
+	out, err := executeCmd("doctor")
+	if err != nil {
+		t.Fatalf("doctor failed: %v\n%s", err, out)
+	}
+	if strings.Contains(out, value) {
+		t.Errorf("doctor output echoes the invalid effort value:\n%s", out)
+	}
+	for _, want := range []string{"gate validation", "agent_config.codex", "invalid effort (valid: minimal,"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("doctor output should contain %q, got:\n%s", want, out)
+		}
+	}
+}
+
 func writeDoctorGitBinary(t *testing.T, dir string) {
 	t.Helper()
 	name := "git"

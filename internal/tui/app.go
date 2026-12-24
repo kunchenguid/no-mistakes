@@ -383,7 +383,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.syncConfirm = false
 		m.recoverConfirm = false
 		m.branchSync = &msg.state
-		if msg.state.Error != "" {
+		// Custody that returned while the gate lane still needs reconciliation
+		// is a success; the branch status itself names the follow-up.
+		returnedWithLaneWork := msg.state.Recovered && msg.state.Safety == branchsync.SafetyGateLaneNotAdoptable
+		if msg.state.Error != "" && !returnedWithLaneWork {
 			m.err = fmt.Errorf("branch sync: %s", msg.state.Error)
 		}
 		return m, nil

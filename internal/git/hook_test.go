@@ -476,6 +476,76 @@ func TestPostReceiveHook_FallsBackToHookLocationForGateDir(t *testing.T) {
 	}
 }
 
+// TestGateHooks_KeepWindowsDriveLetterGateDir covers issue #1615: Git for
+// Windows reports `git rev-parse --absolute-git-dir` in native drive form
+// (`C:/Users/...`). Both managed hooks must hand that value to the daemon
+// unchanged instead of re-deriving the MSYS form (`/c/Users/...`) through
+// `pwd -P`, which admit-push resolves to `C:\c\Users\...` on Windows.
+func TestGateHooks_KeepWindowsDriveLetterGateDir(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("gate hooks are /bin/sh-only; this fakes Git for Windows output on a POSIX shell")
+	}
+	const driveGateDir = "C:/Users/x/gate.git"
+	for _, tc := range []struct {
+		name   string
+		hook   string
+		script func(string) string
+	}{
+		{name: "pre-receive", hook: "pre-receive", script: preReceiveHookScript},
+		{name: "post-receive", hook: "post-receive", script: postReceiveHookScript},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base := t.TempDir()
+			bare := filepath.Join(base, "test.git")
+			if err := InitBare(context.Background(), bare); err != nil {
+				t.Fatal(err)
+			}
+
+			argsPath := filepath.Join(base, "args.txt")
+			fakeBin := filepath.Join(base, "fake-no-mistakes")
+			fakeScript := "#!/bin/sh\nprintf '%s\\n' \"$@\" > " + shellSingleQuote(argsPath) + "\nexit 0\n"
+			if err := os.WriteFile(fakeBin, []byte(fakeScript), 0o755); err != nil {
+				t.Fatal(err)
+			}
+
+			// Stand in for Git for Windows: the absolute git dir comes back in
+			// native drive-letter form.
+			fakePath := filepath.Join(base, "bin")
+			if err := os.MkdirAll(fakePath, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			fakeGit := "#!/bin/sh\nif [ \"$1\" = rev-parse ] && [ \"$2\" = --absolute-git-dir ]; then\n  printf '%s\\n' " + shellSingleQuote(driveGateDir) + "\n  exit 0\nfi\nexit 1\n"
+			if err := os.WriteFile(filepath.Join(fakePath, "git"), []byte(fakeGit), 0o755); err != nil {
+				t.Fatal(err)
+			}
+
+			hookPath := filepath.Join(bare, "hooks", tc.hook)
+			if err := os.MkdirAll(filepath.Dir(hookPath), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(hookPath, []byte(tc.script(fakeBin)), 0o755); err != nil {
+				t.Fatal(err)
+			}
+
+			cmd := exec.Command("/bin/sh", hookPath)
+			cmd.Dir = bare
+			cmd.Stdin = strings.NewReader("oldrev newrev refs/heads/main\n")
+			cmd.Env = []string{"PATH=" + fakePath + ":/usr/bin:/bin"}
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("run hook: %v: %s", err, out)
+			}
+
+			args, err := os.ReadFile(argsPath)
+			if err != nil {
+				t.Fatalf("fake binary should have recorded argv: %v", err)
+			}
+			if gate := gateArgFromArgv(string(args)); gate != driveGateDir {
+				t.Fatalf("--gate = %q, want the drive-letter gate dir %q kept as reported; argv:\n%s", gate, driveGateDir, args)
+			}
+		})
+	}
+}
+
 // gateArgFromArgv returns the value following the first "--gate" token in a
 // newline-separated argv dump, or "" if absent.
 func gateArgFromArgv(argv string) string {

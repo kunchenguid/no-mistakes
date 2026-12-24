@@ -4,6 +4,7 @@ import (
 	"database/sql/driver"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"strings"
 )
 
@@ -338,6 +339,16 @@ const (
 	AgentDevin       AgentName = "devin"
 	AgentAntigravity AgentName = "antigravity"
 )
+
+// IsRovoCLIBinary reports whether bin is the Rovo CLI (`rovo`), which runs
+// Rovo Dev's commands directly instead of under `acli rovodev`.
+func IsRovoCLIBinary(bin string) bool {
+	base := strings.ToLower(filepath.Base(bin))
+	for _, ext := range []string{".exe", ".cmd", ".bat"} {
+		base = strings.TrimSuffix(base, ext)
+	}
+	return base == "rovo"
+}
 
 // ACPAlias describes a first-class agent name that resolves to an ACP target.
 type ACPAlias struct {

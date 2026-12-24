@@ -156,7 +156,7 @@ func stubCollisionVars(t *testing.T, procs []daemonProcessInfo, enumErr error, h
 func TestReconcileCollidingDaemons_NoMatchIsNoOp(t *testing.T) {
 	root := t.TempDir()
 	p := paths.WithRoot(root)
-	procs := []daemonProcessInfo{{PID: 4242, Root: filepath.Join(t.TempDir(), "other")}}
+	procs := []daemonProcessInfo{{PID: foreignPID(4242), Root: filepath.Join(t.TempDir(), "other")}}
 	_, restore := stubCollisionVars(t, procs, nil, nil, nil)
 	defer restore()
 
@@ -193,7 +193,7 @@ func TestReconcileCollidingDaemons_RefusesWhenHealthyStrayExists(t *testing.T) {
 	p := paths.WithRoot(root) // canonical start uses the real path
 	strayRoot := link         // stray was started via the symlink spelling
 
-	procs := []daemonProcessInfo{{PID: 99999, Root: strayRoot}}
+	procs := []daemonProcessInfo{{PID: foreignPID(99999), Root: strayRoot}}
 	_, restore := stubCollisionVars(t, procs, nil, func(r string) bool { return r == strayRoot }, nil)
 	defer restore()
 
@@ -214,7 +214,8 @@ func TestReconcileCollidingDaemons_ReapsStaleStrayAndResetsManagedUnit(t *testin
 		t.Fatal(err)
 	}
 
-	procs := []daemonProcessInfo{{PID: 8888, Root: root}}
+	strayPID := foreignPID(8888)
+	procs := []daemonProcessInfo{{PID: strayPID, Root: root}}
 	killed, restore := stubCollisionVars(t, procs, nil, func(string) bool { return false }, nil)
 	defer restore()
 
@@ -243,8 +244,8 @@ func TestReconcileCollidingDaemons_ReapsStaleStrayAndResetsManagedUnit(t *testin
 		t.Fatalf("expected nil, got %v", err)
 	}
 
-	if !(*killed)[8888] {
-		t.Error("stale stray pid 8888 was not killed")
+	if !(*killed)[strayPID] {
+		t.Errorf("stale stray pid %d was not killed", strayPID)
 	}
 	if _, err := os.Stat(p.Socket()); !os.IsNotExist(err) {
 		t.Errorf("stale socket should have been cleaned up, stat err=%v", err)
@@ -295,6 +296,17 @@ func containsCmd(cmds []string, want string) bool {
 }
 
 func selfPID() int { return os.Getpid() }
+
+// foreignPID returns a positive PID guaranteed to differ from the current
+// process's PID so tests exercising self-PID exclusion paths cannot flake when
+// the OS assigns the test binary a hardcoded seed (notably on Windows, where
+// PIDs are multiples of 4).
+func foreignPID(seed int) int {
+	if seed <= 0 || seed == os.Getpid() {
+		return os.Getpid() + 1
+	}
+	return seed
+}
 
 // TestListDaemonProcesses_FindsSpawnedDaemonRunHelper spawns the test binary
 // with an argv that looks exactly like a managed daemon (`daemon run --root X`)
