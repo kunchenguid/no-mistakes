@@ -14,6 +14,9 @@ type Withheld struct {
 	// Pending restates the withheld findings that stay open. One left out is
 	// left to the next observation.
 	Pending []types.Finding
+	// Decided says the resolver judged the selected checks against a current
+	// read, so the repair must not judge them a second time.
+	Decided bool
 }
 
 // DispatchResolver is a step that can refuse part of a repair no person chose.

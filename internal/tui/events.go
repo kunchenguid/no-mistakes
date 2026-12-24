@@ -231,6 +231,9 @@ func (m *Model) applySnapshot(run *ipc.RunInfo) bool {
 	m.syntheticSteps = false
 	m.invalidateInactiveStepDiffs()
 	for _, s := range steps {
+		if s.Status != types.StepStatusAwaitingApproval && s.Status != types.StepStatusFixReview {
+			delete(m.yoloAnswered, s.StepName)
+		}
 		// A gate reached while the model was out of sync still needs its
 		// diff, which is derived rather than carried by the snapshot.
 		if s.Status == types.StepStatusFixReview {
@@ -336,6 +339,9 @@ func (m *Model) updateStepStatus(name types.StepName, status types.StepStatus) {
 	for i := range m.steps {
 		if m.steps[i].StepName == name {
 			m.steps[i].Status = status
+			if status != types.StepStatusAwaitingApproval && status != types.StepStatusFixReview {
+				delete(m.yoloAnswered, name)
+			}
 			if status != types.StepStatusFixReview {
 				m.invalidateStepDiff(name)
 			}

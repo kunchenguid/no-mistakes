@@ -59,8 +59,8 @@ func TestModel_Yolo_NeverSendsReportOnlyChecksToTheFixer(t *testing.T) {
 			if cmd == nil {
 				t.Fatal("yolo sent nothing")
 			}
-			if msg := cmd(); msg != nil {
-				t.Fatalf("automatic response failed: %v", msg)
+			if reply, ok := cmd().(yoloReplyMsg); ok && reply.err != nil {
+				t.Fatalf("automatic response failed: %v", reply.err)
 			}
 			calls := snapshot()
 			if len(calls) != 1 || calls[0].Action != tc.action || !slices.Equal(calls[0].FindingIDs, tc.ids) || !calls[0].Unattended {
@@ -70,51 +70,90 @@ func TestModel_Yolo_NeverSendsReportOnlyChecksToTheFixer(t *testing.T) {
 	}
 }
 
-// Intent (issue #1794): a request the daemon withheld whole ran no fixer, so
-// yolo may still send its one fix; a refused one is never followed by approval.
-func TestModel_Yolo_UndispatchedFixIsNotSpent(t *testing.T) {
+// Rule (issue #1794): yolo's one fix is spent only when a fixer ran. It never
+// answers the same gate twice, whichever of the reply and the next gate arrives
+// first.
+func TestModel_Yolo_WaitsForTheReplyAndANewerGate(t *testing.T) {
 	const gate = `{"findings":[{"id":"ci-1","severity":"error","description":"test","action":"auto-fix","category":"ci-check"}]}`
+	const nextGate = `{"findings":[{"id":"ci-7","severity":"error","description":"lint","action":"auto-fix","category":"ci-check"}]}`
 	for _, tc := range []struct {
 		name   string
 		result ipc.RespondResult
-		next   types.ApprovalAction // what yolo sends at the next park; "" for nothing
+		next   types.ApprovalAction // what yolo sends at the next gate; "" for nothing
 	}{
 		{name: "withheld whole", result: ipc.RespondResult{OK: true, NothingDispatched: true}, next: types.ActionFix},
 		{name: "dispatched", result: ipc.RespondResult{OK: true}, next: types.ActionApprove},
 		{name: "refused", result: ipc.RespondResult{Refusal: "cannot tell what may be repaired"}},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			sock, client, snapshot := captureRespondResult(t, tc.result)
-			run := testRun()
-			findings := gate
-			run.Steps = []ipc.StepResultInfo{{StepName: types.StepCI, Status: types.StepStatusAwaitingApproval, FindingsJSON: &findings}}
-			m := NewModel(sock, client, run)
-			m.yoloMode = true
-			cmd := m.maybeAutoApproveCmd()
-			if cmd == nil {
-				t.Fatal("yolo sent nothing")
+		for _, replyFirst := range []bool{true, false} {
+			order := "gate first"
+			if replyFirst {
+				order = "reply first"
 			}
-			var follow tea.Cmd
-			if msg := cmd(); msg != nil {
-				updated, next := m.Update(msg)
-				m, follow = updated.(Model), next
-			} else {
-				follow = m.maybeAutoApproveCmd()
-			}
-			if tc.next == "" {
-				if follow != nil || m.maybeAutoApproveCmd() != nil {
-					t.Fatal("yolo answered again after a refusal")
+			t.Run(tc.name+", "+order, func(t *testing.T) {
+				sock, client, snapshot := captureRespondResult(t, tc.result)
+				run := testRun()
+				findings := gate
+				run.Steps = []ipc.StepResultInfo{{StepName: types.StepCI, Status: types.StepStatusAwaitingApproval, FindingsJSON: &findings}}
+				m := NewModel(sock, client, run)
+				m.yoloMode = true
+				step := types.StepCI
+				park := func(findings string) {
+					status := string(types.StepStatusAwaitingApproval)
+					m.applyEvent(ipc.Event{Type: ipc.EventStepCompleted, RunID: run.ID, StepName: &step, Status: &status, Findings: &findings})
 				}
-				return
-			}
-			if follow == nil {
-				t.Fatal("yolo sent nothing at the next park")
-			}
-			follow()
-			calls := snapshot()
-			if len(calls) != 2 || calls[1].Action != tc.next {
-				t.Fatalf("calls = %+v, want a second %s", calls, tc.next)
-			}
-		})
+				advance := func() {
+					m.applyEvent(ipc.Event{Type: ipc.EventStepStarted, RunID: run.ID, StepName: &step})
+					park(nextGate)
+				}
+				var sent []tea.Cmd
+				collect := func(cmd tea.Cmd) {
+					if cmd != nil {
+						sent = append(sent, cmd)
+					}
+				}
+				first := m.maybeAutoApproveCmd()
+				if first == nil {
+					t.Fatal("yolo sent nothing")
+				}
+				reply := first()
+				deliver := func() {
+					updated, follow := m.Update(reply)
+					m = updated.(Model)
+					collect(follow)
+				}
+				if replyFirst {
+					deliver()
+					park(gate) // the old gate, delivered again
+					collect(m.maybeAutoApproveCmd())
+					if len(sent) != 0 {
+						t.Fatal("yolo answered the gate it had already answered")
+					}
+					advance()
+					collect(m.maybeAutoApproveCmd())
+				} else {
+					advance()
+					collect(m.maybeAutoApproveCmd())
+					if len(sent) != 0 {
+						t.Fatal("yolo answered before the daemon replied")
+					}
+					deliver()
+				}
+				if tc.next == "" {
+					if len(sent) != 0 {
+						t.Fatal("yolo answered again after a refusal")
+					}
+					return
+				}
+				if len(sent) != 1 {
+					t.Fatalf("yolo sent %d responses at the next gate, want one", len(sent))
+				}
+				sent[0]()
+				calls := snapshot()
+				if len(calls) != 2 || calls[1].Action != tc.next || tc.next == types.ActionFix && !slices.Equal(calls[1].FindingIDs, []string{"ci-7"}) {
+					t.Fatalf("calls = %+v, want a second %s for the new gate", calls, tc.next)
+				}
+			})
+		}
 	}
 }

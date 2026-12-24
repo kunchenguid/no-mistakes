@@ -12,11 +12,12 @@ import (
 	"github.com/kunchenguid/no-mistakes/internal/types"
 )
 
-type yoloUndispatchedMsg struct{ step types.StepName }
-
-type yoloRefusedMsg struct {
-	step types.StepName
-	err  error
+// yoloReplyMsg is the daemon's answer to a response yolo sent.
+type yoloReplyMsg struct {
+	step         types.StepName
+	undispatched bool // a fix request the step withheld whole
+	refused      bool
+	err          error
 }
 
 // Model is the root bubbletea model for the TUI.
@@ -89,6 +90,10 @@ type Model struct {
 	yoloMode         bool                    // auto-resolve every step awaiting human action
 	yoloApproved     map[types.StepName]bool // steps already finalized (approved) this run
 	yoloFixed        map[types.StepName]bool // steps yolo has already requested a fix for
+	yoloInFlight     map[types.StepName]bool // steps with a fix request not yet answered
+	// yoloAnswered identifies the gate yolo sent a fix request for, until the
+	// step is seen to leave it, so the same gate is never answered twice.
+	yoloAnswered map[types.StepName]string
 
 	// Guarded local-branch synchronization. Cached state is rendered passively;
 	// only the explicit u flow calls Refresh or Apply.
@@ -130,6 +135,8 @@ func NewModel(socketPath string, client *ipc.Client, run *ipc.RunInfo) Model {
 		syntheticSteps:      syntheticSteps,
 		yoloApproved:        make(map[types.StepName]bool),
 		yoloFixed:           make(map[types.StepName]bool),
+		yoloInFlight:        make(map[types.StepName]bool),
+		yoloAnswered:        make(map[types.StepName]string),
 	}
 	// Populate findings and start times from initial step data (for re-attach scenarios).
 	for _, s := range steps {
@@ -411,16 +418,22 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, m.startSpinnerIfNeeded()
 
-	case yoloUndispatchedMsg:
-		// No fixer ran, so the step still has yolo's one fix.
-		delete(m.yoloFixed, msg.step)
+	case yoloReplyMsg:
+		delete(m.yoloInFlight, msg.step)
+		if msg.refused {
+			// A refused fix must not be followed by an automatic approval.
+			m.yoloApproved[msg.step] = true
+		}
+		if msg.err != nil {
+			m.err = msg.err
+			return m, nil
+		}
+		if msg.undispatched {
+			// No fixer ran, so the step still has yolo's one fix.
+			delete(m.yoloFixed, msg.step)
+		}
+		// A newer gate may have arrived while the request was out.
 		return m, m.maybeAutoApproveCmd()
-
-	case yoloRefusedMsg:
-		// A refused fix must not be followed by an automatic approval.
-		m.yoloApproved[msg.step] = true
-		m.err = msg.err
-		return m, nil
 
 	case errMsg:
 		m.err = msg.err

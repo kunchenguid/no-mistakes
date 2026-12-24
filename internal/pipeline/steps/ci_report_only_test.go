@@ -5,10 +5,15 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"os"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/kunchenguid/no-mistakes/internal/db"
+	"github.com/kunchenguid/no-mistakes/internal/paths"
+	"github.com/kunchenguid/no-mistakes/internal/pipeline/steps/internal/stepstest"
 
 	"github.com/kunchenguid/no-mistakes/internal/agent"
 	"github.com/kunchenguid/no-mistakes/internal/config"
@@ -247,6 +252,7 @@ func TestCIStep_ResolveDispatch(t *testing.T) {
 		checks   string
 		list     []string
 		moved    bool
+		upstream string
 		withheld []string
 		pending  string // the category the withheld finding stays open as; "" leaves none
 	}{
@@ -258,7 +264,9 @@ func TestCIStep_ResolveDispatch(t *testing.T) {
 		{name: "a replaced job", selected: finding(setup, first), checks: `[{"id":2,"name":"preview","bucket":"fail","required":false}]`, list: listed, withheld: []string{"ci-1"}},
 		{name: "a check the provider no longer publishes", selected: finding(setup, first), checks: `[{"id":2,"name":"build","bucket":"pass","required":true}]`, list: listed},
 		{name: "a moved head", selected: finding(fix, first), checks: `[]`, list: listed, moved: true, withheld: []string{"ci-1"}, pending: fix},
-		{name: "an unlisted check at a moved head", selected: finding(fix, first), checks: `[]`, list: []string{"other"}, moved: true},
+		// The moved head would withhold the check had anything been read.
+		{name: "a checkout that is not on GitHub", selected: finding(fix, first), checks: `[]`, list: listed, moved: true, upstream: "https://gitlab.com/test/repo"},
+		{name: "an unlisted failed check at a moved head", selected: finding(fix, first), checks: `[]`, list: []string{"other"}, moved: true, withheld: []string{"ci-1"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -266,6 +274,10 @@ func TestCIStep_ResolveDispatch(t *testing.T) {
 			sctx := newTestContext(t, &mockAgent{name: "test"}, dir, baseSHA, headSHA, config.Commands{})
 			prURL := "https://github.com/test/repo/pull/42"
 			sctx.Run.PRURL = &prURL
+			if tc.upstream != "" {
+				mergeRequest := tc.upstream + "/-/merge_requests/42"
+				sctx.Repo.UpstreamURL, sctx.Run.PRURL = tc.upstream, &mergeRequest
+			}
 			sctx.Config.CI.ReportOnlyChecks = tc.list
 			sctx.Env = fakeCIGH(t, "OPEN", tc.checks)
 			liveHead := headSHA
@@ -332,6 +344,122 @@ func TestCIStep_RepairsAPersonsReportOnlySelection(t *testing.T) {
 				t.Fatalf("fixer ran %d times with log targets %v, want %d with %v", len(ag.calls), logs.targets, tc.calls, tc.logged)
 			}
 		})
+	}
+}
+
+// Intent (issue #1794): one read decides what an unattended repair covers. The
+// repair acts on that decision even if the next read differs, and a finding it
+// withheld is in neither the record's selection nor the history's declines.
+func TestCIStep_UnattendedRepairUsesOneDecision(t *testing.T) {
+	t.Parallel()
+	check := func(name string, job int, bucket string, required bool) string {
+		state := map[string]string{"fail": "FAILURE", "pass": "SUCCESS"}[bucket]
+		return fmt.Sprintf(`{"name":%q,"state":%q,"bucket":%q,"required":%t,"link":"https://github.com/test/repo/actions/runs/%d/job/%d"}`, name, state, bucket, required, job, job+1)
+	}
+	observed := "[" + check("preview", 900, "fail", true) + "," + check("build", 910, "fail", true) + "]"
+	decided := "[" + check("preview", 900, "fail", false) + "," + check("build", 910, "fail", true) + "]"
+	later := "[" + check("preview", 900, "fail", false) + "," + check("build", 910, "pass", true) + "]"
+
+	dir, baseSHA, headSHA := setupGitRepo(t)
+	env, logFile := stepstest.FakeCIGHLoggedSequence(t, "OPEN", []string{observed, decided, later}, "", "")
+	env = append(env, "FAKE_CLI_PR_HEAD_SHA="+headSHA,
+		`FAKE_CLI_RUN_LIST=[{"databaseId":900,"name":"preview","workflowName":"preview"},{"databaseId":910,"name":"build","workflowName":"build"}]`)
+	ag := &mockAgent{name: "test", runFn: func(context.Context, agent.RunOpts) (*agent.Result, error) {
+		return &agent.Result{Output: json.RawMessage(`{"summary":"no code change","code_change_needed":false}`)}, nil
+	}}
+	sctx := newTestContext(t, ag, dir, baseSHA, headSHA, config.Commands{})
+	sctx.Config.CI.ReportOnlyChecks = []string{"preview"}
+	sctx.Config.AutoFix = config.AutoFix{CI: 0}
+	sctx.Config.CITimeout = 30 * time.Minute
+
+	p := paths.WithRoot(t.TempDir())
+	if err := p.EnsureDirs(); err != nil {
+		t.Fatal(err)
+	}
+	repo, err := sctx.DB.InsertRepo(dir, "https://github.com/test/repo", "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := sctx.DB.InsertRun(repo.ID, "refs/heads/feature", headSHA, baseSHA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sctx.DB.UpdateRunPRURL(run.ID, "https://github.com/test/repo/pull/42"); err != nil {
+		t.Fatal(err)
+	}
+	if run, err = sctx.DB.GetRun(run.ID); err != nil {
+		t.Fatal(err)
+	}
+	step := &envCIStep{CIStep: &CIStep{waitForNextPoll: func(context.Context, time.Duration) error { return nil }}, env: env}
+	executor := pipeline.NewExecutor(sctx.DB, p, sctx.Config, ag, []pipeline.Step{step}, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- executor.Execute(ctx, run, repo, dir) }()
+
+	park := func(rounds int) (string, []*db.StepRound) {
+		t.Helper()
+		deadline := time.Now().Add(30 * time.Second)
+		for time.Now().Before(deadline) {
+			steps, err := sctx.DB.GetStepsByRun(run.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(steps) == 1 && executor.AwaitingApproval() {
+				recorded, err := sctx.DB.GetRoundsByStep(steps[0].ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(recorded) >= rounds {
+					return steps[0].ID, recorded
+				}
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatalf("CI step never parked with %d rounds", rounds)
+		return "", nil
+	}
+
+	_, rounds := park(1)
+	gate, err := types.ParseFindingsJSON(*rounds[0].FindingsJSON)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := map[string]string{}
+	for _, item := range gate.Items {
+		ids[item.Check] = item.ID
+	}
+	dispositions, err := executor.RespondWithOverrides(types.StepCI, types.ActionFix, []string{ids["preview"], ids["build"]}, nil, nil, nil, "", pipeline.ResponseOptions{Unattended: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(dispositions.Fixed, []string{ids["build"]}) || len(dispositions.Ignored) != 0 {
+		t.Fatalf("dispositions = %+v, want only build fixed and nothing ignored", dispositions)
+	}
+	stepID, rounds := park(2)
+	cancel()
+	<-done
+
+	if len(ag.calls) != 1 {
+		t.Fatalf("fixer ran %d times, want once for build", len(ag.calls))
+	}
+	gh, err := os.ReadFile(logFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(gh), "run view 910 --repo test/repo --log-failed") || strings.Contains(string(gh), "run view 900 --repo test/repo --log-failed") {
+		t.Fatalf("gh calls = %s\nwant build's log and not preview's", gh)
+	}
+	var selected []string
+	if err := json.Unmarshal([]byte(*rounds[0].SelectedFindingIDs), &selected); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(selected, []string{ids["build"]}) {
+		t.Fatalf("recorded selection = %v, want build only", selected)
+	}
+	history := roundHistoryPromptSection(&pipeline.StepContext{Ctx: context.Background(), DB: sctx.DB, StepResultID: stepID})
+	if !strings.Contains(history, "build") || strings.Contains(history, "user_chose_to_ignore:") {
+		t.Fatalf("history = %s\nwant the repair of build and no decline", history)
 	}
 }
 

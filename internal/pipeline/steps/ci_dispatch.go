@@ -11,10 +11,11 @@ import (
 	"github.com/kunchenguid/no-mistakes/internal/types"
 )
 
-// ResolveDispatch withholds from a repair nobody chose the listed checks that
-// the provider no longer requires, or whose selected job has been replaced.
-// Only GitHub says whether a check is required, so the list reads nothing and
-// changes nothing elsewhere.
+// ResolveDispatch decides, against one read, which selected checks a repair
+// nobody chose may include: none that stopped failing, was replaced, moved to
+// another head, or is a listed check the provider no longer requires. Only
+// GitHub says whether a check is required, so the list reads nothing and changes
+// nothing elsewhere.
 func (s *CIStep) ResolveDispatch(sctx *pipeline.StepContext, selectedFindingsJSON string) (pipeline.Withheld, error) {
 	reportOnly := reportOnlyChecks(sctx)
 	if len(reportOnly) == 0 || resolvedProvider(sctx) != scm.ProviderGitHub {
@@ -24,28 +25,33 @@ func (s *CIStep) ResolveDispatch(sctx *pipeline.StepContext, selectedFindingsJSO
 	if err != nil {
 		return pipeline.Withheld{}, fmt.Errorf("parse selected CI findings: %w", err)
 	}
-	listed := slices.DeleteFunc(selected.Items, func(finding Finding) bool {
-		return !isCheckFinding(finding) || !slices.Contains(reportOnly, finding.Check)
+	judged := slices.DeleteFunc(selected.Items, func(finding Finding) bool {
+		return !isCheckFinding(finding) || !isFailingCheckFinding(finding) && !slices.Contains(reportOnly, finding.Check)
 	})
-	if len(listed) == 0 {
+	if len(judged) == 0 {
 		return pipeline.Withheld{}, nil
 	}
 	checks, moved, err := readRunHeadChecks(sctx.Ctx, sctx)
 	if err != nil {
 		return pipeline.Withheld{}, err
 	}
-	var withheld pipeline.Withheld
-	for _, finding := range listed {
-		target := scm.CheckTarget{Name: finding.Check, ProviderID: finding.CheckID}
+	// One failure that is gone makes the others' evidence stale too.
+	stale := moved || slices.ContainsFunc(judged, func(finding Finding) bool {
+		return isFailingCheckFinding(finding) && !checkTargetStillFailing(checks, findingTarget(finding))
+	})
+	withheld := pipeline.Withheld{Decided: true}
+	for _, finding := range judged {
+		target := findingTarget(finding)
+		listed := slices.Contains(reportOnly, finding.Check)
 		switch {
-		case moved:
+		case moved && listed:
 			finding.Description += " (not re-read before this repair: the PR head moved)"
-		case targetIsReportOnly(checks, target, reportOnly):
+		case !moved && targetIsReportOnly(checks, target, reportOnly):
 			finding = reportOnlyFinding(finding)
-		case slices.ContainsFunc(checks, func(check scm.Check) bool { return check.Name == target.Name }) &&
-			!slices.ContainsFunc(checks, func(check scm.Check) bool { return checkMatchesTarget(check, target) }):
-			// A replaced job has a new identity, which the next observation
-			// classifies by itself.
+		case stale && isFailingCheckFinding(finding),
+			listed && slices.ContainsFunc(checks, func(check scm.Check) bool { return check.Name == target.Name }) &&
+				!slices.ContainsFunc(checks, func(check scm.Check) bool { return checkMatchesTarget(check, target) }):
+			// The next observation classifies what is there then.
 			withheld.IDs = append(withheld.IDs, finding.ID)
 			continue
 		default:
@@ -54,7 +60,12 @@ func (s *CIStep) ResolveDispatch(sctx *pipeline.StepContext, selectedFindingsJSO
 		withheld.IDs = append(withheld.IDs, finding.ID)
 		withheld.Pending = append(withheld.Pending, finding)
 	}
+	s.observedCompletedAt = terminalFailureCompletionTimes(checks)
 	return withheld, nil
+}
+
+func findingTarget(finding Finding) scm.CheckTarget {
+	return scm.CheckTarget{Name: finding.Check, ProviderID: finding.CheckID}
 }
 
 // readRunHeadChecks reads the checks for the commit this run published, the one

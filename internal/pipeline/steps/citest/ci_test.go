@@ -2861,16 +2861,156 @@ func TestCIStep_HeldWorkflowDoesNotDeferAGenuineFailureBesideIt(t *testing.T) {
 	}
 }
 
-// Intent (issue #1794): a listed, non-required setup failure parks as it stands,
-// with no rerun whose replacement could go missing.
-func TestCIStep_ListedOptionalSetupFailureIsNotRerun(t *testing.T) {
+// Intent (issue #1794): a listed optional check whose setup failure was re-run
+// is still named, and stays report-only, when the provider never publishes the
+// rerun - whether the rerun grace or the idle timeout ends the wait.
+func TestCIStep_MissingSetupRerunStaysReportOnly(t *testing.T) {
 	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		polls int // polls before the idle timeout expires; 0 leaves it unexpired
+	}{
+		{name: "the rerun grace runs out"},
+		{name: "the idle timeout expires first", polls: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			missingSetupRerun(t, tc.polls)
+		})
+	}
+}
+
+func missingSetupRerun(t *testing.T, timeoutAfter int) {
 	dir, upstream, baseSHA, headSHA := setupCIRerunRepo(t)
 
 	const build = `{"name":"build","state":"SUCCESS","bucket":"pass","required":true}`
 	failed := `[` + build + `,{"name":"preview","state":"FAILURE","bucket":"fail","required":false,"link":"https://github.com/test/repo/actions/runs/900/job/901"}]`
-	env, logFile := stepstest.FakeCIGHLoggedSequence(t, "OPEN", []string{failed, failed, failed}, "", "")
+	omitted := `[` + build + `]`
+	env, logFile := stepstest.FakeCIGHLoggedSequence(t, "OPEN", []string{failed, omitted, omitted, omitted, omitted}, "", "")
 	env = append(env, `FAKE_CLI_RUN_JOBS=[{"databaseId":901,"name":"preview","status":"completed","conclusion":"failure","steps":[{"name":"Set up job","number":1,"status":"completed","conclusion":"failure"}]}]`)
+
+	prURL := "https://github.com/test/repo/pull/42"
+	ag := &stepstest.MockAgent{AgentName: "test"}
+	sctx := stepstest.NewTestContextWithDBRecords(t, ag, dir, baseSHA, headSHA, config.Commands{})
+	sctx.Env = env
+	sctx.Run.PRURL = &prURL
+	sctx.Repo.UpstreamURL = upstream
+	sctx.Config.CITimeout = 30 * time.Minute
+	sctx.Config.AutoFix = config.AutoFix{CI: 3}
+	sctx.Config.CI = config.CI{RerunTransient: 1, ReportOnlyChecks: []string{"preview"}}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	sctx.Ctx = ctx
+
+	clock := time.Now()
+	polls := 0
+	step := (&steps.CIStep{}).SetNow(func() time.Time { return clock }).SetWaitForNextPoll(func(ctx context.Context, interval time.Duration) error {
+		polls++
+		if polls == timeoutAfter {
+			clock = clock.Add(time.Hour)
+		}
+		if polls >= 8 {
+			cancel()
+			return ctx.Err()
+		}
+		return nil
+	})
+
+	outcome, err := step.Execute(sctx)
+	if err != nil || outcome == nil || !outcome.NeedsApproval {
+		t.Fatalf("outcome = %+v err = %v, want a decision for the missing rerun; gh log:\n%s", outcome, err, ghLog(t, logFile))
+	}
+	findings, err := types.ParseFindingsJSON(outcome.Findings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(findings.Items) != 1 || findings.Items[0].Category != types.FindingCategoryCITransientReportOnly {
+		t.Fatalf("findings = %+v, want one %s", findings.Items, types.FindingCategoryCITransientReportOnly)
+	}
+	if got := findings.Items[0]; got.Check != "preview" || !strings.Contains(got.Description, "rerun never appeared") {
+		t.Fatalf("finding = %+v, want preview's rerun reported as never appearing", got)
+	}
+	if strings.Contains(findings.Items[0].Description, "cancelled") {
+		t.Fatalf("description blames a cancellation nobody observed: %s", findings.Items[0].Description)
+	}
+	if got := strings.Count(ghLog(t, logFile), "run rerun"); got != 1 {
+		t.Fatalf("rerun requests = %d, want one", got)
+	}
+}
+
+// Intent (issue #1794): the idle timeout can end monitoring while a listed setup
+// failure is still on screen, just after its rerun was asked for or before any
+// rerun. It is reported as report-only and never handed to the repair.
+func TestCIStep_TimeoutKeepsAnObservedSetupFailure(t *testing.T) {
+	t.Parallel()
+	const failed = `{"name":"preview","state":"FAILURE","bucket":"fail","required":false,"link":"https://github.com/test/repo/actions/runs/900/job/901"}`
+	for _, tc := range []struct {
+		name   string
+		checks string
+		reruns int
+	}{
+		{name: "right after its rerun was asked for", checks: `[` + failed + `]`, reruns: 1},
+		{name: "while another check is pending", checks: `[` + failed + `,{"name":"slow","state":"IN_PROGRESS","bucket":"pending","required":true}]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir, upstream, baseSHA, headSHA := setupCIRerunRepo(t)
+			env, logFile := stepstest.FakeCIGHLoggedSequence(t, "OPEN", []string{tc.checks, tc.checks, tc.checks}, "", "")
+			env = append(env, `FAKE_CLI_RUN_JOBS=[{"databaseId":901,"name":"preview","status":"completed","conclusion":"failure","steps":[{"name":"Set up job","number":1,"status":"completed","conclusion":"failure"}]}]`)
+
+			prURL := "https://github.com/test/repo/pull/42"
+			sctx := stepstest.NewTestContextWithDBRecords(t, &stepstest.MockAgent{AgentName: "test"}, dir, baseSHA, headSHA, config.Commands{})
+			sctx.Env = env
+			sctx.Run.PRURL = &prURL
+			sctx.Repo.UpstreamURL = upstream
+			sctx.Config.CITimeout = 30 * time.Minute
+			sctx.Config.AutoFix = config.AutoFix{CI: 3}
+			sctx.Config.CI = config.CI{RerunTransient: 1, ReportOnlyChecks: []string{"preview"}}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			sctx.Ctx = ctx
+
+			clock := time.Now()
+			polls := 0
+			step := (&steps.CIStep{}).SetNow(func() time.Time { return clock }).SetWaitForNextPoll(func(ctx context.Context, _ time.Duration) error {
+				polls++
+				clock = clock.Add(time.Hour)
+				if polls >= 8 {
+					cancel()
+					return ctx.Err()
+				}
+				return nil
+			})
+
+			outcome, err := step.Execute(sctx)
+			if err != nil || outcome == nil || !outcome.NeedsApproval || outcome.AutoFixable {
+				t.Fatalf("outcome = %+v err = %v, want a decision with no fix round; gh log:\n%s", outcome, err, ghLog(t, logFile))
+			}
+			findings, err := types.ParseFindingsJSON(outcome.Findings)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(findings.Items) != 1 || findings.Items[0].Check != "preview" || findings.Items[0].Category != types.FindingCategoryCITransientReportOnly {
+				t.Fatalf("findings = %+v, want preview as %s", findings.Items, types.FindingCategoryCITransientReportOnly)
+			}
+			if got := strings.Count(ghLog(t, logFile), "run rerun"); got != tc.reruns {
+				t.Fatalf("rerun requests = %d, want %d", got, tc.reruns)
+			}
+		})
+	}
+}
+
+// Intent (issue #1794): a required setup failure keeps its configured rerun and
+// today's handling when a listed, non-required job shares its name.
+func TestCIStep_SameNamedRequiredSetupFailureKeepsItsRerun(t *testing.T) {
+	t.Parallel()
+	dir, upstream, baseSHA, headSHA := setupCIRerunRepo(t)
+
+	const green = `{"name":"lint","state":"SUCCESS","bucket":"pass","required":true}`
+	failed := `[` + green + `,{"name":"preview","state":"FAILURE","bucket":"fail","required":false,"link":"https://github.com/test/repo/actions/runs/900/job/901"},{"name":"preview","state":"FAILURE","bucket":"fail","required":true,"link":"https://github.com/test/repo/actions/runs/910/job/911"}]`
+	omitted := `[` + green + `]`
+	env, logFile := stepstest.FakeCIGHLoggedSequence(t, "OPEN", []string{failed, omitted, omitted, omitted, omitted}, "", "")
+	env = append(env, `FAKE_CLI_RUN_JOBS=[{"databaseId":901,"name":"preview","status":"completed","conclusion":"failure","steps":[{"name":"Set up job","number":1,"status":"completed","conclusion":"failure"}]},{"databaseId":911,"name":"preview","status":"completed","conclusion":"failure","steps":[{"name":"Set up job","number":1,"status":"completed","conclusion":"failure"}]}]`)
 
 	prURL := "https://github.com/test/repo/pull/42"
 	sctx := stepstest.NewTestContextWithDBRecords(t, &stepstest.MockAgent{AgentName: "test"}, dir, baseSHA, headSHA, config.Commands{})
@@ -2894,67 +3034,17 @@ func TestCIStep_ListedOptionalSetupFailureIsNotRerun(t *testing.T) {
 	})
 
 	outcome, err := step.Execute(sctx)
-	if err != nil || outcome == nil || !outcome.NeedsApproval || outcome.AutoFixable {
-		t.Fatalf("outcome = %+v err = %v, want a decision with no fix round; gh log:\n%s", outcome, err, ghLog(t, logFile))
+	if err != nil || outcome == nil || !outcome.NeedsApproval {
+		t.Fatalf("outcome = %+v err = %v, want a decision; gh log:\n%s", outcome, err, ghLog(t, logFile))
 	}
 	findings, err := types.ParseFindingsJSON(outcome.Findings)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(findings.Items) != 1 || findings.Items[0].Check != "preview" || findings.Items[0].Category != types.FindingCategoryCITransientReportOnly {
-		t.Fatalf("findings = %+v, want preview as %s", findings.Items, types.FindingCategoryCITransientReportOnly)
+	if len(findings.Items) != 1 || findings.Items[0].Category != types.FindingCategoryCITransient {
+		t.Fatalf("findings = %+v, want one %s", findings.Items, types.FindingCategoryCITransient)
 	}
-	if got := strings.Count(ghLog(t, logFile), "run rerun"); got != 0 {
-		t.Fatalf("rerun requests = %d, want none", got)
-	}
-}
-
-// Intent (issue #1794): the idle timeout can end monitoring while a listed
-// setup failure is still on screen beside a pending check. It is reported as
-// report-only and never handed to the repair.
-func TestCIStep_TimeoutKeepsAnObservedSetupFailure(t *testing.T) {
-	t.Parallel()
-	const checks = `[{"name":"preview","state":"FAILURE","bucket":"fail","required":false,"link":"https://github.com/test/repo/actions/runs/900/job/901"},{"name":"slow","state":"IN_PROGRESS","bucket":"pending","required":true}]`
-	dir, upstream, baseSHA, headSHA := setupCIRerunRepo(t)
-	env, logFile := stepstest.FakeCIGHLoggedSequence(t, "OPEN", []string{checks, checks, checks}, "", "")
-	env = append(env, `FAKE_CLI_RUN_JOBS=[{"databaseId":901,"name":"preview","status":"completed","conclusion":"failure","steps":[{"name":"Set up job","number":1,"status":"completed","conclusion":"failure"}]}]`)
-
-	prURL := "https://github.com/test/repo/pull/42"
-	sctx := stepstest.NewTestContextWithDBRecords(t, &stepstest.MockAgent{AgentName: "test"}, dir, baseSHA, headSHA, config.Commands{})
-	sctx.Env = env
-	sctx.Run.PRURL = &prURL
-	sctx.Repo.UpstreamURL = upstream
-	sctx.Config.CITimeout = 30 * time.Minute
-	sctx.Config.AutoFix = config.AutoFix{CI: 3}
-	sctx.Config.CI = config.CI{RerunTransient: 1, ReportOnlyChecks: []string{"preview"}}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	sctx.Ctx = ctx
-
-	clock := time.Now()
-	polls := 0
-	step := (&steps.CIStep{}).SetNow(func() time.Time { return clock }).SetWaitForNextPoll(func(ctx context.Context, _ time.Duration) error {
-		polls++
-		clock = clock.Add(time.Hour)
-		if polls >= 8 {
-			cancel()
-			return ctx.Err()
-		}
-		return nil
-	})
-
-	outcome, err := step.Execute(sctx)
-	if err != nil || outcome == nil || !outcome.NeedsApproval || outcome.AutoFixable {
-		t.Fatalf("outcome = %+v err = %v, want a decision with no fix round; gh log:\n%s", outcome, err, ghLog(t, logFile))
-	}
-	findings, err := types.ParseFindingsJSON(outcome.Findings)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(findings.Items) != 1 || findings.Items[0].Check != "preview" || findings.Items[0].Category != types.FindingCategoryCITransientReportOnly {
-		t.Fatalf("findings = %+v, want preview as %s", findings.Items, types.FindingCategoryCITransientReportOnly)
-	}
-	if got := strings.Count(ghLog(t, logFile), "run rerun"); got != 0 {
-		t.Fatalf("rerun requests = %d, want none", got)
+	if got := strings.Count(ghLog(t, logFile), "run rerun"); got != 1 {
+		t.Fatalf("rerun requests = %d, want one", got)
 	}
 }

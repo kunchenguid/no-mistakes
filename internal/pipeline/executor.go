@@ -462,20 +462,6 @@ func (e *Executor) RespondWithOverrides(step types.StepName, action types.Approv
 		// then match no finding downstream: the fixer would receive nothing and
 		// the round would record the real finding as declined.
 		response.findingIDs = split.Fixed
-		// Only this response's own selection is resolved: one an earlier gate
-		// recorded was settled when it was made.
-		if option.Unattended && e.waitingDispatch != nil && len(response.findingIDs) > 0 {
-			withheld, err := e.waitingDispatch(filterFindingsJSON(e.waitingFindings, response.findingIDs))
-			if err != nil {
-				e.mu.Unlock()
-				return RespondDispositions{}, &RespondRefusal{
-					Message: fmt.Sprintf("cannot tell what may be repaired: %v", err),
-					Help:    "The gate is still parked: choose the findings yourself, or approve, skip, or abort.",
-				}
-			}
-			response.withheld = withheld
-			response.findingIDs = excludeFindingIDs(response.findingIDs, withheld.IDs)
-		}
 		response.ignoreFindingIDs = split.Ignored
 		previous := ""
 		for _, round := range rounds {
@@ -490,6 +476,23 @@ func (e *Executor) RespondWithOverrides(step types.StepName, action types.Approv
 				raw = *round.UserFindingsJSON
 			}
 			previous = filterFindingsJSON(raw, findingIDsFromSelectionJSON(*round.SelectedFindingIDs))
+		}
+		// A choice an earlier response recorded was settled when it was made,
+		// even when this response repeats it.
+		undecided := excludeFindingIDs(response.findingIDs, findingIDsInPayloadOrder(previous))
+		if option.Unattended && e.waitingDispatch != nil && len(undecided) > 0 {
+			withheld, err := e.waitingDispatch(filterFindingsJSON(e.waitingFindings, undecided))
+			if err != nil {
+				e.mu.Unlock()
+				return RespondDispositions{}, &RespondRefusal{
+					Message: fmt.Sprintf("cannot tell what may be repaired: %v", err),
+					Help:    "The gate is still parked: choose the findings yourself, or approve, skip, or abort.",
+				}
+			}
+			// The earlier choice still needs the repair's own freshness check.
+			withheld.Decided = withheld.Decided && previous == ""
+			response.withheld = withheld
+			response.findingIDs = excludeFindingIDs(response.findingIDs, withheld.IDs)
 		}
 		response.addedFindings = resolveAddedFindingIDs(response.addedFindings, e.waitingFindings, previous)
 		// A nonempty previous means recovery parked a round that already
@@ -863,6 +866,7 @@ type stepExecutionState struct {
 	coverageRound          *db.StepRound
 	previousFindings       string
 	deferredFindings       string
+	repairDecided          bool
 	roundNum               int
 	autoFixAttempts        int
 	executionMS            int64
@@ -1222,6 +1226,7 @@ func (e *Executor) Resume(ctx context.Context, run *db.Run, repo *db.Repo, workD
 			state.fixing = true
 			state.previousFindings = merged
 			state.deferredFindings = response.withheld.deferred(excludeFindingsJSON(gate.findings, findingIDList(selected)))
+			state.repairDecided = response.withheld.Decided
 			state.outstandingFindings = outstandingFindings
 			state.selectedOutstandingIDs = selectedOutstandingIDs
 		}
@@ -1704,6 +1709,7 @@ func (e *Executor) executeStep(ctx context.Context, step Step, sr *db.StepResult
 		CarriedFindings:      answerRoundCarriedFindings(state.answering, outstandingFindings),
 		PreviousFindings:     state.previousFindings,
 		DeferredFindings:     state.deferredFindings,
+		RepairDecided:        state.repairDecided,
 		Log:                  writeLog,
 		LogChunk:             writeLogChunk,
 		LogFile: func(text string) {
@@ -1812,6 +1818,7 @@ func (e *Executor) executeStep(ctx context.Context, step Step, sr *db.StepResult
 		sctx.SkipFixExecution = false
 		sctx.PreviousFindings = ""
 		sctx.DeferredFindings = ""
+		sctx.RepairDecided = false
 		nextTrigger = "monitor"
 	}
 
@@ -2062,6 +2069,7 @@ rounds:
 				sctx.SkipFixExecution = false
 				sctx.PreviousFindings = fixableFindings
 				sctx.DeferredFindings = withheld.deferred(excludeFindingsJSON(effectiveFindings, findingIDList(fixableFindings)))
+				sctx.RepairDecided = withheld.Decided
 				if carryFindings {
 					pendingVerificationIDs = combineFindingIDLists(pendingVerificationIDs, findingIDList(fixableFindings))
 					selectedOutstandingIDs = combineFindingIDLists(selectedOutstandingIDs, findingIDList(fixableFindings))
@@ -2235,6 +2243,7 @@ rounds:
 				selectedFindings, mergedFindings, normalizedOutstanding, selectedForPersistence := normalizeFixSelection(effectiveFindings, response, carryFindings)
 				sctx.PreviousFindings = mergedFindings
 				sctx.DeferredFindings = response.withheld.deferred(excludeFindingsJSON(effectiveFindings, findingIDList(selectedFindings)))
+				sctx.RepairDecided = response.withheld.Decided
 				redispatched = false
 				if carryFindings {
 					// APPEND-ONLY: the selection is additionally handed to the fixer
@@ -2446,10 +2455,37 @@ func (e *Executor) persistResponseDecision(step types.StepName, response approva
 		// A fix response with nothing to select still has caller provenance.
 		return e.db.SetStepResponseOrigin(e.waitingStepResultID, response.origin)
 	}
+	persisted = markWithheld(persisted, e.waitingFindings, response.withheld.IDs)
 	if err := e.db.SetStepRoundUserDecision(e.waitingRoundID, &idsJSON, db.RoundSelectionSourceUser, &persisted, response.origin); err != nil {
 		return fmt.Errorf("record the response's selection: %w", err)
 	}
 	return nil
+}
+
+// markWithheld adds the gate findings dispatch kept back to a response's
+// recorded payload, so no reader takes their absence from the selection for a
+// decline.
+func markWithheld(persisted, gate string, withheld []string) string {
+	if len(withheld) == 0 {
+		return persisted
+	}
+	findings, err := types.ParseFindingsJSON(persisted)
+	if err != nil {
+		return persisted
+	}
+	kept, err := types.ParseFindingsJSON(filterFindingsJSON(gate, withheld))
+	if err != nil {
+		return persisted
+	}
+	for _, item := range kept.Items {
+		item.Withheld = true
+		findings.Items = append(findings.Items, item)
+	}
+	encoded, err := types.MarshalFindingsJSON(findings)
+	if err != nil {
+		return persisted
+	}
+	return encoded
 }
 
 // restorePendingDecision folds the decision a re-parked round already recorded

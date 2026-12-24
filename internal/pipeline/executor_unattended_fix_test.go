@@ -24,12 +24,16 @@ type dispatchStep struct {
 	resolved     *[][]string   // the selection each resolve was asked about
 	fixed        *[][]string   // what each fix round was handed
 	observations *atomic.Int32 // read while the executor still runs
+	recordedAt   *[]int        // selections already recorded when each resolve ran
+	headJudged   bool          // the resolver answers for the selected checks
+	decided      *[]bool       // what each fix round was told about them
 }
 
 func newDispatchStep(withhold ...string) dispatchStep {
 	return dispatchStep{
 		withhold: func(int) []string { return withhold },
 		resolved: new([][]string), fixed: new([][]string), observations: new(atomic.Int32),
+		recordedAt: new([]int), decided: new([]bool),
 	}
 }
 
@@ -38,18 +42,30 @@ func (s dispatchStep) Name() types.StepName { return types.StepCI }
 func (s dispatchStep) Execute(sctx *StepContext) (*StepOutcome, error) {
 	if sctx.Fixing {
 		*s.fixed = append(*s.fixed, findingIDsInPayloadOrder(sctx.PreviousFindings))
+		*s.decided = append(*s.decided, sctx.RepairDecided)
 		return &StepOutcome{NeedsApproval: true, Findings: dispatchGate}, nil
 	}
 	s.observations.Add(1)
 	return &StepOutcome{NeedsApproval: true, AutoFixable: true, Findings: dispatchGate}, nil
 }
 
-func (s dispatchStep) ResolveDispatch(_ *StepContext, selected string) (Withheld, error) {
+func (s dispatchStep) ResolveDispatch(sctx *StepContext, selected string) (Withheld, error) {
 	*s.resolved = append(*s.resolved, findingIDsInPayloadOrder(selected))
 	if s.resolveErr != nil {
 		return Withheld{}, s.resolveErr
 	}
-	var withheld Withheld
+	rounds, err := sctx.DB.GetRoundsByStep(sctx.StepResultID)
+	if err != nil {
+		return Withheld{}, err
+	}
+	recorded := 0
+	for _, round := range rounds {
+		if round.SelectedFindingIDs != nil {
+			recorded++
+		}
+	}
+	*s.recordedAt = append(*s.recordedAt, recorded)
+	withheld := Withheld{Decided: s.headJudged}
 	refused := s.withhold(len(*s.resolved))
 	for _, id := range findingIDsInPayloadOrder(selected) {
 		if slices.Contains(refused, id) {
@@ -190,8 +206,17 @@ func TestExecutor_DispatchIsDecidedOnce(t *testing.T) {
 				if autoFixes != wantAuto {
 					t.Fatalf("automatic attempts = %d, want %d", autoFixes, wantAuto)
 				}
-				if by == "a person" && len(*step.resolved) != 0 {
-					t.Fatalf("a person's selection was put to the step: %v", *step.resolved)
+				// One judgement per request or automatic observation, each
+				// before anything about it is recorded.
+				resolves := 1
+				switch {
+				case by == "a person":
+					resolves = 0
+				case by == "the automatic loop" && want == nil:
+					resolves = 2
+				}
+				if len(*step.resolved) != resolves || !slices.Equal(*step.recordedAt, make([]int, resolves)) {
+					t.Fatalf("resolves = %v with %v selections already recorded, want %d with none", *step.resolved, *step.recordedAt, resolves)
 				}
 				// An empty dispatch observes again, once.
 				observations := int32(1)
@@ -283,12 +308,16 @@ func TestExecutor_RecoveredGateDecidesOnlyTheNewSelection(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
 		earlier      bool // a person chose ci-1 before the stop
+		respond      []string
 		resolved     [][]string
 		fixed        [][]string
+		decided      []bool
 		observations int32
 	}{
-		{name: "an earlier choice stands", earlier: true, resolved: [][]string{{"ci-2"}}, fixed: [][]string{{"ci-1"}}},
-		{name: "an empty request observes again", resolved: [][]string{{"ci-1", "ci-2"}}, observations: 1},
+		// The repair re-reads a choice made before the stop itself.
+		{name: "an earlier choice stands when repeated", earlier: true, respond: []string{"ci-1", "ci-2"}, resolved: [][]string{{"ci-2"}}, fixed: [][]string{{"ci-1"}}, decided: []bool{false}},
+		{name: "an earlier choice stands when omitted", earlier: true, respond: []string{"ci-2"}, resolved: [][]string{{"ci-2"}}, fixed: [][]string{{"ci-1"}}, decided: []bool{false}},
+		{name: "an empty request observes again", respond: []string{"ci-1", "ci-2"}, resolved: [][]string{{"ci-1", "ci-2"}}, observations: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			database, p, run, repo := setupTest(t)
@@ -310,13 +339,11 @@ func TestExecutor_RecoveredGateDecidesOnlyTheNewSelection(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			respondIDs := []string{"ci-1", "ci-2"}
 			if tc.earlier {
 				selected, chosen := `["ci-1"]`, filterFindingsJSON(dispatchGate, []string{"ci-1"})
 				if err := database.SetStepRoundUserDecision(round.ID, &selected, db.RoundSelectionSourceUser, &chosen); err != nil {
 					t.Fatal(err)
 				}
-				respondIDs = []string{"ci-2"}
 			}
 			if err := database.UpdateStepStatusWithDuration(stepResult.ID, types.StepStatusAwaitingApproval, 25); err != nil {
 				t.Fatal(err)
@@ -330,17 +357,63 @@ func TestExecutor_RecoveredGateDecidesOnlyTheNewSelection(t *testing.T) {
 			}
 
 			step := newDispatchStep("ci-1", "ci-2")
+			step.headJudged = true
 			r := dispatchRun{t: t, exec: NewExecutor(database, p, &config.Config{}, nil, []Step{step}, nil), db: database, run: run, done: make(chan error, 1)}
 			workDir := t.TempDir()
 			go func() { r.done <- r.exec.Resume(context.Background(), run, repo, workDir) }()
-			if _, err := r.respond(types.ActionFix, respondIDs, true); err != nil {
+			if _, err := r.respond(types.ActionFix, tc.respond, true); err != nil {
 				t.Fatal(err)
 			}
 			r.finish()
 			if !equalIDLists(*step.resolved, tc.resolved) || !equalIDLists(*step.fixed, tc.fixed) || step.observations.Load() != tc.observations {
 				t.Fatalf("resolved %v, fixed %v, observations %d; want %v, %v, %d", *step.resolved, *step.fixed, step.observations.Load(), tc.resolved, tc.fixed, tc.observations)
 			}
+			if !slices.Equal(*step.decided, tc.decided) {
+				t.Fatalf("repair told %v that its checks were judged, want %v", *step.decided, tc.decided)
+			}
 		})
+	}
+}
+
+// Intent (issue #1794): a finding dispatch keeps back stays open. It is recorded
+// as withheld, and no later gate takes it for a person's decline.
+func TestExecutor_WithheldFindingIsNobodysDecision(t *testing.T) {
+	step := newDispatchStep("ci-1")
+	r := startDispatchRun(t, step, 0)
+	dispositions, err := r.respond(types.ActionFix, []string{"ci-1", "ci-2"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(dispositions.Ignored, "ci-1") {
+		t.Fatalf("dispositions = %+v, want ci-1 not ignored", dispositions)
+	}
+	r.finish()
+	steps, err := r.db.GetStepsByRun(r.run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rounds, err := r.db.GetRoundsByStep(steps[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rounds[0].UserFindingsJSON == nil {
+		t.Fatal("the response recorded no payload")
+	}
+	recorded, err := types.ParseFindingsJSON(*rounds[0].UserFindingsJSON)
+	if err != nil {
+		t.Fatal(err)
+	}
+	withheld := map[string]bool{}
+	for _, item := range recorded.Items {
+		withheld[item.ID] = item.Withheld
+	}
+	if !withheld["ci-1"] || withheld["ci-2"] {
+		t.Fatalf("recorded payload = %+v, want only ci-1 marked withheld", recorded.Items)
+	}
+	// The abort that ends this run is a person's decision, on its own round.
+	decided := earlierUserDecisionIDs(rounds[:1], dispatchGate)
+	if decided["ci-1"] || !decided["ci-2"] {
+		t.Fatalf("decided by a person = %v, want only ci-2", decided)
 	}
 }
 

@@ -1259,9 +1259,9 @@ The setting never covers a required check. A listed check keeps normal handling,
 
 `axi run --yes` and yolo mode never send a report-only failure to the fixer. When nothing else at the gate is left to act on, they also do not approve it: the gate waits for your response, at a fix review too. You can choose the finding and answer `fix`, or approve.
 
-Before a repair that nobody chose is recorded, the pipeline checks GitHub again. A listed check that is no longer required is left out and stays reported. So is a listed check whose job was replaced, or whose pull request head moved. A repair that leaves out everything does not count as an `auto_fix.ci` attempt or as the one `--yes` or yolo fix. The step then observes the checks once more, and waits for a person if it still has nothing to send.
+Before a repair that nobody chose is recorded, the pipeline checks GitHub again. A listed check that is no longer required is left out and stays reported. So is a listed check whose job was replaced, or whose pull request head moved. With the list set, the same check also leaves out any selected failing check that stopped failing or sits on a moved head. A repair that leaves out everything does not count as an `auto_fix.ci` attempt or as the one `--yes` or yolo fix. The step then observes the checks once more, and waits for a person if it still has nothing to send.
 
-[`ci.rerun_transient`](#cirerun_transient) does not rerun a listed setup failure that is not required. It parks as it stands.
+[`ci.rerun_transient`](#cirerun_transient) still reruns a listed setup failure. If that failure was not required and its rerun never appears, the gate reports the missing rerun as report-only.
 
 It is not accepted in the global config, since check names belong to one repository.
 

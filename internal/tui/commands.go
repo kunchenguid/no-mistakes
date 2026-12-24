@@ -123,7 +123,7 @@ func (m Model) maybeAutoApproveCmd() tea.Cmd {
 		return nil
 	}
 	step := awaitingStep(m.steps)
-	if step == nil || m.yoloApproved[step.StepName] {
+	if step == nil || m.yoloApproved[step.StepName] || m.yoloInFlight[step.StepName] || m.yoloAnswered[step.StepName] == m.gateIdentity(step) {
 		return nil
 	}
 	if pipeline.HasReviewFixRoundLimit(m.stepFindings[step.StepName]) {
@@ -160,10 +160,19 @@ func (m Model) maybeAutoApproveCmd() tea.Cmd {
 	if step.Status != types.StepStatusFixReview && !m.yoloFixed[step.StepName] && m.stepHasUnattendedWork(step.StepName) {
 		m.yoloFixed[step.StepName] = true
 		m.selectUnattendedFindings(step.StepName)
-		return m.respondAs(types.ActionFix, true)
+		cmd := m.respondAs(types.ActionFix, true)
+		if cmd != nil {
+			m.yoloInFlight[step.StepName] = true
+			m.yoloAnswered[step.StepName] = m.gateIdentity(step)
+		}
+		return cmd
 	}
 	m.yoloApproved[step.StepName] = true
 	return m.respondAs(types.ActionApprove, true)
+}
+
+func (m Model) gateIdentity(step *ipc.StepResultInfo) string {
+	return fmt.Sprintf("%s\x00%d\x00%d\x00%s", step.Status, step.RoundCount, step.FixRoundCount, m.stepFindings[step.StepName])
 }
 
 func (m Model) respondCmd(action types.ApprovalAction) tea.Cmd {
@@ -217,13 +226,19 @@ func (m Model) respondAs(action types.ApprovalAction, unattended bool) tea.Cmd {
 				params.AddedFindings = append([]types.Finding(nil), added...)
 			}
 		}
+		failed := func(err error) tea.Msg {
+			if unattended && action == types.ActionFix {
+				return yoloReplyMsg{step: step.StepName, err: err}
+			}
+			return errMsg{err}
+		}
 		var result ipc.RespondResult
 		send := func() error {
 			result = ipc.RespondResult{}
 			return m.client.Call(ipc.MethodRespond, params, &result)
 		}
 		if err := send(); err != nil {
-			return errMsg{err}
+			return failed(err)
 		}
 		if !result.OK && len(result.DeclinedEarlierFix) > 0 {
 			// The operator left unchecked a finding an earlier round of this
@@ -233,7 +248,7 @@ func (m Model) respondAs(action types.ApprovalAction, unattended bool) tea.Cmd {
 			// fix is what leaving it alone keeps.
 			params.IgnoreFindingIDs = withoutIDs(params.IgnoreFindingIDs, result.DeclinedEarlierFix)
 			if err := send(); err != nil {
-				return errMsg{err}
+				return failed(err)
 			}
 		}
 		if !result.OK {
@@ -247,12 +262,13 @@ func (m Model) respondAs(action types.ApprovalAction, unattended bool) tea.Cmd {
 				message = message + " - " + result.Help
 			}
 			if unattended {
-				return yoloRefusedMsg{step: step.StepName, err: errors.New(message)}
+				return yoloReplyMsg{step: step.StepName, refused: true, err: errors.New(message)}
 			}
 			return errMsg{errors.New(message)}
 		}
-		if result.NothingDispatched {
-			return yoloUndispatchedMsg{step: step.StepName}
+		// Only a fix request is held in flight and waits for its reply.
+		if unattended && action == types.ActionFix {
+			return yoloReplyMsg{step: step.StepName, undispatched: result.NothingDispatched}
 		}
 		return nil
 	}

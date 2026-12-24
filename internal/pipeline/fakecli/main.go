@@ -1090,6 +1090,10 @@ func fakeCIGHSequenceHandler(args []string) {
 	if strings.Contains(joined, "run rerun") {
 		fakeCIGHRerun()
 	}
+	if runs := os.Getenv("FAKE_CLI_RUN_LIST"); runs != "" && strings.Contains(joined, "run list") {
+		fmt.Println(runs)
+		os.Exit(0)
+	}
 	if strings.Contains(joined, "run view") && strings.Contains(joined, "--json jobs") {
 		printFakeRunJobs()
 		os.Exit(0)

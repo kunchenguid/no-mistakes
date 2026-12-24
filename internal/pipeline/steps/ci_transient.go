@@ -101,6 +101,10 @@ type rerunRollupState struct {
 	graceRemaining int
 	headSHA        string
 	observedLinks  map[string]bool
+	// optionalSetupFailure keeps the report-only evidence for a replacement
+	// the provider never publishes. It holds only when every same-named
+	// failure was an optional setup failure.
+	optionalSetupFailure bool
 }
 
 // checkRerunBudget records how many reruns each check has consumed during this
@@ -129,6 +133,8 @@ type persistedRollupState struct {
 	GraceRemaining int       `json:"grace_remaining"`
 	HeadSHA        string    `json:"head_sha,omitempty"`
 	ObservedLinks  []string  `json:"observed_links,omitempty"`
+
+	OptionalSetupFailure bool `json:"optional_setup_failure,omitempty"`
 }
 
 // marshal renders the budget for persistence. An empty budget marshals to the
@@ -151,6 +157,8 @@ func (b *checkRerunBudget) marshal() (string, error) {
 				GraceRemaining: state.graceRemaining,
 				HeadSHA:        state.headSHA,
 				ObservedLinks:  observedLinks,
+
+				OptionalSetupFailure: state.optionalSetupFailure,
 			}
 		}
 	}
@@ -188,6 +196,8 @@ func (b *checkRerunBudget) unmarshal(encoded string) error {
 			graceRemaining: state.GraceRemaining,
 			headSHA:        state.HeadSHA,
 			observedLinks:  observedLinks,
+
+			optionalSetupFailure: state.OptionalSetupFailure,
 		}
 	}
 	return nil
@@ -213,9 +223,16 @@ func (b *checkRerunBudget) spend(check scm.Check, checks []scm.Check, headSHA st
 	}
 	b.spent[check.Name]++
 	observedLinks := map[string]bool{}
+	optionalSetupFailure := check.Optional && check.PreRunFailure
 	for _, observed := range checks {
-		if observed.Name == check.Name && observed.Link != "" {
+		if observed.Name != check.Name {
+			continue
+		}
+		if observed.Link != "" {
 			observedLinks[observed.Link] = true
+		}
+		if checkFailedTerminally(observed) && !(observed.Optional && observed.PreRunFailure) {
+			optionalSetupFailure = false
 		}
 	}
 	b.rollup[check.Name] = rerunRollupState{
@@ -223,8 +240,14 @@ func (b *checkRerunBudget) spend(check scm.Check, checks []scm.Check, headSHA st
 		graceRemaining: rerunRollupGracePolls,
 		headSHA:        headSHA,
 		observedLinks:  observedLinks,
+
+		optionalSetupFailure: optionalSetupFailure,
 	}
 	return b.spent[check.Name]
+}
+
+func (b *checkRerunBudget) rerunOfOptionalSetupFailure(name string) bool {
+	return b.rollup[name].optionalSetupFailure
 }
 
 func (b *checkRerunBudget) retireResolvedReruns(checks []scm.Check, currentHead string, persist func(*checkRerunBudget) error) (bool, error) {
@@ -541,11 +564,7 @@ func (s *CIStep) rerunTransientChecks(sctx *pipeline.StepContext, host scm.Host,
 	if !ok {
 		return false, nil
 	}
-	// A listed, non-required setup failure is reported as it stands. A rerun
-	// that never appears would leave nothing to say it was not required.
-	candidates := slices.DeleteFunc(transientRerunCandidates(checks, &s.transientReruns, limit), func(check scm.Check) bool {
-		return reportOnlyCheck(reportOnlyChecks(sctx), check)
-	})
+	candidates := transientRerunCandidates(checks, &s.transientReruns, limit)
 	if len(candidates) == 0 {
 		return false, nil
 	}
@@ -705,7 +724,7 @@ func markPreRunInfraFailures(sctx *pipeline.StepContext, host scm.Host, checks [
 // cancellation. reruns reports how many reruns this run spent on each check.
 // The summary names the diagnosis; it is empty when there is nothing to
 // report.
-func unresolvedTransientFindings(names []string, checks []scm.Check, reruns func(string) int, reportOnly []string) ([]Finding, string) {
+func unresolvedTransientFindings(names []string, checks []scm.Check, reruns func(string) int, reportOnly []string, rerunOfOptionalSetupFailure func(string) bool) ([]Finding, string) {
 	unresolved := unresolvedTransientChecks(names, checks)
 	if len(unresolved) == 0 {
 		return nil, ""
@@ -717,6 +736,7 @@ func unresolvedTransientFindings(names []string, checks []scm.Check, reruns func
 		}
 	}
 	items := make([]Finding, 0, len(unresolved))
+	neverAppeared := 0
 	for _, check := range unresolved {
 		item := Finding{
 			Severity:    "warning",
@@ -726,13 +746,41 @@ func unresolvedTransientFindings(names []string, checks []scm.Check, reruns func
 			Check:       check.Name,
 			CheckID:     check.ProviderID,
 		}
-		if reportOnlyCheck(reportOnly, check) {
+		missing := !slices.ContainsFunc(checks, func(observed scm.Check) bool {
+			return observed.Name == check.Name && observed.Bucket == scm.CheckBucketCancel
+		})
+		unpublished := missing && rerunOfOptionalSetupFailure != nil && rerunOfOptionalSetupFailure(check.Name) && slices.Contains(reportOnly, check.Name)
+		if unpublished {
+			neverAppeared++
+			item.Description = missingRerunDescription(check.Name)
+		}
+		if unpublished || reportOnlyCheck(reportOnly, check) {
 			item.Category = types.FindingCategoryCITransientReportOnly
 			item.Description += reportOnlyNote
 		}
 		items = append(items, item)
 	}
+	if neverAppeared == len(unresolved) {
+		return items, "CI check reruns never appeared"
+	}
 	return items, unresolvedTransientSummary(len(unresolved), preRunCount)
+}
+
+// missingOptionalSetupReruns returns the listed names whose replacement for a
+// non-required setup failure has not appeared in checks.
+func (b *checkRerunBudget) missingOptionalSetupReruns(names []string, checks []scm.Check, reportOnly []string) []string {
+	var missing []string
+	for _, name := range names {
+		if b.rerunOfOptionalSetupFailure(name) && slices.Contains(reportOnly, name) &&
+			!slices.ContainsFunc(checks, func(check scm.Check) bool { return check.Name == name }) {
+			missing = append(missing, name)
+		}
+	}
+	return missing
+}
+
+func missingRerunDescription(name string) string {
+	return fmt.Sprintf("CI check's rerun never appeared: %s - its setup failed before repository steps ran and no replacement has been published, so there is no new result to judge", name)
 }
 
 // unresolvedTransientChecks keeps the cause attached to each provider check.

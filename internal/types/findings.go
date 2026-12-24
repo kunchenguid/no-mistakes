@@ -236,6 +236,9 @@ type Finding struct {
 	// every non-CI finding.
 	Check   string `json:"check,omitempty"`
 	CheckID string `json:"check_id,omitempty"`
+	// Withheld marks, in a round's recorded response, a finding an unattended
+	// request named and dispatch kept back. It stays open: nobody declined it.
+	Withheld bool `json:"withheld,omitempty"`
 }
 
 // TestScenario is one named end-to-end scenario the test step derived from the
@@ -307,6 +310,7 @@ type findingWire struct {
 	Category            string `json:"category,omitempty"`
 	Check               string `json:"check,omitempty"`
 	CheckID             string `json:"check_id,omitempty"`
+	Withheld            bool   `json:"withheld,omitempty"`
 	RequiresHumanReview *bool  `json:"requires_human_review,omitempty"`
 }
 
@@ -713,6 +717,7 @@ func (f *Finding) UnmarshalJSON(data []byte) error {
 	f.Category = wire.Category
 	f.Check = wire.Check
 	f.CheckID = wire.CheckID
+	f.Withheld = wire.Withheld
 	if f.Action == "" && wire.RequiresHumanReview != nil {
 		if *wire.RequiresHumanReview {
 			f.Action = ActionAskUser

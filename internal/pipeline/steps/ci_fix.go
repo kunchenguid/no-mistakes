@@ -88,7 +88,7 @@ func (s *CIStep) repairFromFindings(sctx *pipeline.StepContext, host scm.Host, p
 		}
 	}
 	failingTargets := ciFixTargetsFromFindings(failingFindings)
-	if len(failingTargets.Checks) > 0 {
+	if len(failingTargets.Checks) > 0 && !sctx.RepairDecided {
 		expectedHeadSHA, err := stepGitHeadSHA(sctx)
 		if err != nil {
 			return nil, fmt.Errorf("resolve head before snapshotting selected CI checks: %w", err)

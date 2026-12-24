@@ -469,13 +469,14 @@ func declinedFindingLines(r *db.StepRound, earlierFixes map[string]bool) []strin
 	}
 	raw := r.FindingsJSON
 	if raw != nil {
+		withheld := pipeline.WithheldFindingKeys(r)
 		findings, err := types.ParseFindingsJSON(*raw)
 		if err != nil {
 			return nil
 		}
 		kept := findings.Items[:0]
 		for _, item := range findings.Items {
-			if !earlierFixes[pipeline.FindingDecisionKey(item)] {
+			if key := pipeline.FindingDecisionKey(item); !earlierFixes[key] && !withheld[key] {
 				kept = append(kept, item)
 			}
 		}

@@ -245,6 +245,22 @@ func ChosenFindingKeys(round *db.StepRound) map[string]bool {
 	return keys
 }
 
+// WithheldFindingKeys identifies the findings of a round that its response
+// named and dispatch kept back. The round decided nothing about them.
+func WithheldFindingKeys(round *db.StepRound) map[string]bool {
+	keys := make(map[string]bool)
+	if round == nil || round.UserFindingsJSON == nil {
+		return keys
+	}
+	findings, _ := types.ParseFindingsJSON(*round.UserFindingsJSON)
+	for _, item := range findings.Items {
+		if item.Withheld {
+			keys[FindingDecisionKey(item)] = true
+		}
+	}
+	return keys
+}
+
 func earlierUserDecisionIDs(rounds []*db.StepRound, gate string) map[string]bool {
 	keys := make(map[string]bool)
 	for _, round := range rounds {
@@ -253,8 +269,11 @@ func earlierUserDecisionIDs(rounds []*db.StepRound, gate string) map[string]bool
 		}
 		if round.FindingsJSON != nil {
 			findings, _ := types.ParseFindingsJSON(*round.FindingsJSON)
+			withheld := WithheldFindingKeys(round)
 			for _, item := range findings.Items {
-				keys[FindingDecisionKey(item)] = true
+				if key := FindingDecisionKey(item); !withheld[key] {
+					keys[key] = true
+				}
 			}
 		}
 		for key := range ChosenFindingKeys(round) {

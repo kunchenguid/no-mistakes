@@ -140,9 +140,7 @@ func TestModel_Yolo_OrdinaryReviewFindingsAreStillFixed(t *testing.T) {
 	m.yoloMode = true
 
 	if cmd := m.maybeAutoApproveCmd(); cmd != nil {
-		if msg := cmd(); msg != nil {
-			t.Fatalf("automatic response failed: %v", msg)
-		}
+		deliverYoloReply(t, m, cmd)
 	}
 	calls := snapshot()
 	if len(calls) != 1 || calls[0].Action != types.ActionFix {
@@ -272,9 +270,7 @@ func TestModel_Yolo_FixesActionableFindings(t *testing.T) {
 	if cmd == nil {
 		t.Fatal("expected a yolo command for an awaiting step with actionable findings")
 	}
-	if msg := cmd(); msg != nil {
-		t.Fatalf("expected nil msg, got %#v", msg)
-	}
+	deliverYoloReply(t, m, cmd)
 
 	calls := snapshot()
 	if len(calls) != 1 {
@@ -304,9 +300,7 @@ func TestModel_Yolo_FixesAllActionableFindingsDespiteManualDeselection(t *testin
 	if cmd == nil {
 		t.Fatal("expected a yolo command for an awaiting step with actionable findings")
 	}
-	if msg := cmd(); msg != nil {
-		t.Fatalf("expected nil msg, got %#v", msg)
-	}
+	deliverYoloReply(t, m, cmd)
 
 	calls := snapshot()
 	if len(calls) != 1 {
@@ -361,7 +355,7 @@ func TestModel_Yolo_ApprovesFixReviewAfterFixingOnce(t *testing.T) {
 
 	// First gate: actionable findings -> fix.
 	if cmd := m.maybeAutoApproveCmd(); cmd != nil {
-		cmd()
+		m = deliverYoloReply(t, m, cmd)
 	} else {
 		t.Fatal("expected fix command on first gate")
 	}
@@ -475,4 +469,16 @@ func footerContains(plain string, needles ...string) bool {
 		}
 	}
 	return false
+}
+
+// deliverYoloReply sends a fix request and hands the daemon's reply back to the
+// model, as the program loop does.
+func deliverYoloReply(t *testing.T, m Model, cmd tea.Cmd) Model {
+	t.Helper()
+	reply, ok := cmd().(yoloReplyMsg)
+	if !ok || reply.err != nil {
+		t.Fatalf("automatic fix reply = %#v, want an accepted one", reply)
+	}
+	updated, _ := m.Update(reply)
+	return updated.(Model)
 }
