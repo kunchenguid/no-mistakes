@@ -12,8 +12,8 @@ import (
 	"github.com/kunchenguid/no-mistakes/internal/reviewqa"
 )
 
-// evidenceLinks describes a published evidence commit well enough to turn a
-// local artifact path into a stable PR link.
+// evidenceLinks carries either a published commit for stable PR links or
+// an explicit refusal to publish. Only the latter forbids local fallback.
 type evidenceLinks struct {
 	// blobBase and rawBase are the provider URL prefixes for the evidence
 	// COMMIT, not the branch: a later run may overwrite the same paths at the
@@ -27,9 +27,7 @@ type evidenceLinks struct {
 	dir string
 	// files is the set of published paths relative to root (slash separated).
 	files map[string]bool
-	// withheld means the operator keeps evidence on this machine, so the PR
-	// body leaves it out. A nil *evidenceLinks instead means there is no
-	// published copy, and the body cites the local file.
+	// withheld prevents the renderer from citing or embedding local evidence.
 	withheld bool
 	// fileInHead reports whether the run's head commit has a repository path.
 	// Such a file is public with the branch, so a withheld body may still link
@@ -45,14 +43,10 @@ func (e *evidenceLinks) isWithheld() bool {
 	return e != nil && e.withheld
 }
 
-// publishRunEvidence copies this run's evidence directory onto the repository's
-// orphan evidence branch and returns the links the PR body should use. It
-// returns nil whenever evidence is not opted in, there is nothing to publish,
-// or publication failed. The renderer then omits evidence-branch links that
-// would not resolve; it may still use an uploaded media attachment, otherwise
-// the artifact keeps its local-path rendering. When the operator's global
-// test.evidence.publish is false it publishes nothing and returns withheld
-// links.
+// publishRunEvidence publishes to the orphan evidence branch when enabled.
+// Check the operator's opt-out before any nil return. A nil result means
+// there is no evidence commit and permits the usual artifact fallbacks,
+// even when the repository never requested branch publication.
 func publishRunEvidence(sctx *pipeline.StepContext) *evidenceLinks {
 	if sctx != nil && sctx.Config != nil && sctx.Config.Test.Evidence.PublishDisabled {
 		target := ""

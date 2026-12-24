@@ -98,18 +98,14 @@ type testingSummaryOptions struct {
 	// under neither is dropped rather than rendered into the PR body. Empty
 	// disables the evidence half of the allowlist, which fails closed.
 	evidenceRoot string
-	// evidence links artifacts published to the repository's orphan evidence
-	// branch. It is nil when nothing was published, and the artifacts then
-	// render as local paths rather than as links that would not resolve.
-	// Withheld links leave evidence files and captured output out instead.
+	// evidence preserves the distinction between nil and withheld links
+	// from publishRunEvidence through artifact selection.
 	evidence *evidenceLinks
 	// attachments maps a local evidence path to a GitHub user-attachments URL
-	// uploaded at PR render time. Nil means nothing was uploaded; the renderer
-	// then keeps today's local-path or commit-pinned link.
+	// uploaded at PR render time. Nil means nothing was uploaded.
 	attachments map[string]string
-	// evidenceLinkBase is test.evidence.link_base_url, already normalized.
-	// Empty keeps local evidence files cited as local paths; set, every such
-	// citation is a link (evidence_links.go, the one owner of that rendering).
+	// evidenceLinkBase is the effective base from evidence_links.go, which
+	// also applies the opt-out to scenario references outside the artifact list.
 	evidenceLinkBase string
 }
 

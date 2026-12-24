@@ -25,7 +25,7 @@ type gitlabEvidenceUploader interface {
 // section. GitLab only. A later render strips the previous section and writes
 // this one again, reusing an upload when the file hash was already sent.
 //
-// With test.evidence.link_base_url set, every entry names its file as a link
+// With an effective evidenceLinkBase, every entry names its file as a link
 // under that base (evidence_links.go, shared with the Testing section). When
 // uploads are off, that is the whole entry: the section lists the run's
 // images as links and nothing leaves the machine. When uploads are on, the
