@@ -1419,6 +1419,12 @@ type EvidenceRaw struct {
 	// through LoadRepoFromBytes, so an earlier draft that refused the key by
 	// name broke eval capture for every run.
 	LinkBaseURL *string `yaml:"link_base_url"`
+	// Publish is the operator's tighten-only consent for evidence leaving this
+	// machine, the evidence counterpart of intent.publish_intent. Only an
+	// explicit false has an effect, whatever the repository opted in to. It is
+	// global-only and ignored from a repository for the same reasons as
+	// LinkBaseURL.
+	Publish *bool `yaml:"publish"`
 }
 
 // Test is the resolved test-step config. Prepare, BaseAttribution,
@@ -1478,6 +1484,10 @@ type Evidence struct {
 	// LinkBaseURL is the normalized test.evidence.link_base_url (trimmed, no
 	// trailing slash). Empty keeps evidence files cited as local paths.
 	LinkBaseURL string
+	// PublishDisabled records a global test.evidence.publish: false. It
+	// overrides StoreInRepo, both attach settings, and LinkBaseURL, which keep
+	// their configured values so the PR step can log what it skipped.
+	PublishDisabled bool
 }
 
 // EvalRaw is the YAML representation of local evaluation-corpus settings.
@@ -2080,6 +2090,10 @@ intent:
 # the run's images as links without uploading them. Unset
 # leaves PR bodies unchanged. Global-only like local_root; a repository value
 # is ignored. Hosting and access control of the served copy are yours.
+# publish: false keeps test evidence on this machine whatever a repository's
+# .no-mistakes.yaml opts in to: no evidence branch, no media uploads, and no
+# evidence links, local paths, or captured output in the PR body. It can only
+# reduce publication; true is the same as unset. Global-only like local_root.
 # evidence_dir: ~/Dropbox/no-mistakes-evidence
 # commit_message templates the evidence-branch commit subject with
 # {{.Branch}} and {{.RunID}}; it follows commit.fix_message's template rules.
@@ -2094,6 +2108,7 @@ intent:
 #     retention: 720h
 #     max_runs: 50
 #     link_base_url: https://evidence.example.com/no-mistakes
+#     publish: false
 
 # Local review evaluation corpus, used by "no-mistakes eval" to compare
 # agent candidates, pinned to an explicit model and reasoning effort, against
@@ -3943,10 +3958,11 @@ func applyTestOverrides(dst *Test, src *TestRaw) {
 	}
 }
 
-// applyEvidenceStorageOverrides applies the global-only local-storage half of
-// test.evidence. Merge calls it with the GlobalConfig copy and nothing else, so
-// neither a pushed nor a trusted repository config can move the daemon's
-// evidence directory or change its retention budget. Values are validated at
+// applyEvidenceStorageOverrides applies the global-only half of test.evidence:
+// local storage, plus the operator's say over what leaves this machine. Merge
+// calls it with the GlobalConfig copy and nothing else, so neither a pushed nor
+// a trusted repository config can move the daemon's evidence directory, change
+// its retention budget, or lift a publication opt-out. Values are validated at
 // config parse time (validateTestRaw), so an unusable value never reaches here.
 func applyEvidenceStorageOverrides(dst *Evidence, src *EvidenceRaw) {
 	if src.LocalRoot != nil && strings.TrimSpace(*src.LocalRoot) != "" {
@@ -3964,6 +3980,9 @@ func applyEvidenceStorageOverrides(dst *Evidence, src *EvidenceRaw) {
 		if base, err := normalizeEvidenceLinkBaseURL(*src.LinkBaseURL); err == nil {
 			dst.LinkBaseURL = base
 		}
+	}
+	if src.Publish != nil && !*src.Publish {
+		dst.PublishDisabled = true
 	}
 }
 

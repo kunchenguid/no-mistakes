@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -91,6 +92,29 @@ func evidenceDirFromPrompt(prompt string) string {
 		return ""
 	}
 	return strings.TrimSpace(line[k+2:])
+}
+
+// evidenceDirToken in a scenario's structured output stands for the run's
+// evidence directory. Real test agents report artifacts by the absolute path
+// the prompt gave them, which no static scenario can name.
+const evidenceDirToken = "{{evidence_dir}}"
+
+func expandEvidenceDir(prompt string, structured map[string]any) (map[string]any, error) {
+	raw, err := json.Marshal(structured)
+	if err != nil || !strings.Contains(string(raw), evidenceDirToken) {
+		return structured, err
+	}
+	dir := evidenceDirFromPrompt(prompt)
+	if dir == "" {
+		return nil, fmt.Errorf("scenario cites the evidence directory but the prompt names none")
+	}
+	quoted, err := json.Marshal(dir)
+	if err != nil {
+		return nil, err
+	}
+	var expanded map[string]any
+	err = json.Unmarshal([]byte(strings.ReplaceAll(string(raw), evidenceDirToken, strings.Trim(string(quoted), `"`))), &expanded)
+	return expanded, err
 }
 
 // writeEvidence drops scenario-supplied test evidence into the run's evidence

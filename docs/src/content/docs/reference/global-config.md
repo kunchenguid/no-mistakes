@@ -131,6 +131,7 @@ test:
     commit_message: "no-mistakes: evidence for {{.Branch}} (run {{.RunID}})"
     retention: 336h
     max_runs: 200
+    # publish: false # Keep test evidence on this machine whatever a repository opts in to
 
 providers:
   github:
@@ -1710,6 +1711,7 @@ By default, evidence artifacts are written to `<NM_HOME>/evidence/<run-id>`. [`e
 | `test.evidence.link_base_url` | `string` | unset                    | Opt-in `http(s)` base for links to locally served evidence; see [Evidence links](#evidence-links) (global-only) |
 | `test.evidence.retention`     | `string` | `336h` (14 days)         | How long a run's evidence survives; `unlimited`/`none`/`off`/`never` or a non-positive duration disables the bound |
 | `test.evidence.max_runs`      | `int`    | `200`                    | How many run directories survive regardless of age; `0` disables the bound |
+| `test.evidence.publish`       | `bool`   | `true`                   | Set `false` to keep test evidence on this machine whatever a repository opts in to; see [Keeping evidence on this machine](#keeping-evidence-on-this-machine) (global-only) |
 
 `compact: true` preserves the compact PR Testing section. Set `compact: false` to opt into inline screenshot/GIF previews, video embeds, visible log/text blocks, individual test-command bullets, and a summary bullet. Both modes retain inspectable artifact links alongside previews when published links are available. This presentation setting does not enable uploads or evidence publication; for commit-pinned inline images, also enable `store_in_repo`.
 
@@ -1731,6 +1733,19 @@ The publisher never force-pushes. It appends to the fetched evidence-branch tip 
 Publication is also refused when the remote cannot be read or pushed, an artifact exceeds 64 MiB, a run exceeds 500 files or 256 MiB, or another writer wins the retry. The PR body then keeps its local rendering instead of adding links that would not resolve.
 Evidence-branch publication currently supports GitHub links only. On other providers, no evidence branch is pushed. GitLab image uploads are independent of these publication settings; see [Pull request](/no-mistakes/reference/pipeline-steps/#pull-request).
 Enabling this pushes a branch to your remote, so pick a `branch` name your CI workflows do not build.
+
+#### Keeping evidence on this machine
+
+A repository can turn on `store_in_repo` and `attach_media`, and its values override your global ones. `publish: false` is your say as the operator, the evidence counterpart of [`intent.publish_intent: false`](#intent). It only reduces publication: `true` is the same as unset, and never publishes evidence for a repository that keeps it off.
+
+With `publish: false`, on every run on this machine:
+
+- No evidence branch is pushed, and no media is uploaded to GitHub or GitLab.
+- The PR body leaves out evidence files and captured output: no evidence links (`link_base_url` included), no local paths, and no inline excerpts. An artifact stays only as a link to its own `url` or to a file in the pushed branch.
+- The testing summary, verdict, scenario table, and tested commands are still published. Where they name this run's evidence directory, it becomes `{run-evidence}`; the rest of that text is published as the agent wrote it, so it can still quote output.
+- The PR step log says what it skipped and names this setting, so a skip does not read as a failed publication.
+
+Evidence is still collected locally, and `evidence_dir`, `local_root`, `retention`, and `max_runs` work as before. Evidence that an earlier run already published stays published.
 
 #### Local storage and cleanup
 
@@ -1760,7 +1775,7 @@ Reaping runs after each finished run and again at daemon startup. An upgraded da
 
 Surrounding whitespace and trailing slashes are trimmed; an empty value disables the setting. A value that is not an absolute `http(s)` URL, contains whitespace after trimming, carries credentials, or has a query or fragment fails configuration loading, in the global file and in a pushed repository copy alike. Hosting, access control, and how long the served copy survives are yours; the pipeline never checks that a link resolves, and `retention` still bounds the local copy. The setting is global-only like `local_root`: a repository cannot choose where a PR's evidence links point, so a valid `test.evidence.link_base_url` in `.no-mistakes.yaml` is ignored.
 
-The publication fields are global defaults. Repo config can override `store_in_repo`, `attach_media`, `compact`, `dir`, and `commit_message`; it can override `branch` only through the trusted default-branch copy. `local_root`, `retention`, `max_runs`, and `link_base_url` are global-only: a repository does not get to name a filesystem path this machine's daemon writes to, set the retention budget for a directory every repository on the machine shares, or choose where a PR's evidence links point.
+The publication fields are global defaults. Repo config can override `store_in_repo`, `attach_media`, `compact`, `dir`, and `commit_message`; it can override `branch` only through the trusted default-branch copy. `local_root`, `retention`, `max_runs`, `link_base_url`, and `publish` are global-only: a repository does not get to name a filesystem path this machine's daemon writes to, set the retention budget for a directory every repository on the machine shares, choose where a PR's evidence links point, or lift the operator's refusal to publish. A repository value for `publish` is ignored.
 
 `test.evidence.retention` and `test.evidence.max_runs` also bound `<NM_HOME>/logs/<run-id>` (per-run step logs), reaped on the same cadence rather than through a second config surface for the same kind of per-run diagnostic artifact.
 

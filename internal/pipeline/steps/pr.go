@@ -1033,6 +1033,9 @@ func (s *PRStep) buildPipelineSectionFor(sctx *pipeline.StepContext, provider sc
 		}
 		rounds[sr.ID] = r
 	}
+	if sctx.Config != nil && sctx.Config.Test.Evidence.PublishDisabled {
+		redactStepEvidence(steps, rounds, testEvidenceDir(sctx))
+	}
 
 	policy := pipelineAttestationPolicy{}
 	if sctx.Config != nil {

@@ -30,3 +30,25 @@ func TestRedactWorktrees_SingleBackslashRootKeepsBackslashSeparators(t *testing.
 		t.Errorf("RedactWorktrees(%q) = %q, want %q", text, got, want)
 	}
 }
+
+// Issue #1177: with evidence kept on the operator's machine, published prose
+// must not say where. Agents write the directory absolute or home-shortened.
+func TestRedactEvidence(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	run := filepath.Join(home, ".no-mistakes", "evidence", "01MAA4VMTC5SHX8ZPNPZ5A5501")
+	sep := string(filepath.Separator)
+	for text, want := range map[string]string{
+		"saved " + run + sep + "01-base.txt":                            "saved {run-evidence}" + sep + "01-base.txt",
+		"saved ~" + strings.TrimPrefix(run, home) + sep + "01-base.txt": "saved {run-evidence}" + sep + "01-base.txt",
+		"saved " + run + "-copy" + sep + "01-base.txt":                  "saved " + run + "-copy" + sep + "01-base.txt",
+	} {
+		if got := RedactEvidence(text, run); got != want {
+			t.Errorf("RedactEvidence(%q) = %q, want %q", text, got, want)
+		}
+	}
+	if got := RedactEvidence("saved 01-base.txt", ""); got != "saved 01-base.txt" {
+		t.Errorf("an unknown evidence directory changed the text to %q", got)
+	}
+}

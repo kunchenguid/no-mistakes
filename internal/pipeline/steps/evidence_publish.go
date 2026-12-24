@@ -6,10 +6,12 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/kunchenguid/no-mistakes/internal/db"
 	"github.com/kunchenguid/no-mistakes/internal/evidence"
 	"github.com/kunchenguid/no-mistakes/internal/paths"
 	"github.com/kunchenguid/no-mistakes/internal/pipeline"
 	"github.com/kunchenguid/no-mistakes/internal/reviewqa"
+	"github.com/kunchenguid/no-mistakes/internal/safepath"
 )
 
 // evidenceLinks describes a published evidence commit well enough to turn a
@@ -27,6 +29,18 @@ type evidenceLinks struct {
 	dir string
 	// files is the set of published paths relative to root (slash separated).
 	files map[string]bool
+	// withheld means the operator keeps evidence on this machine, so the PR
+	// body leaves it out. A nil *evidenceLinks instead means there is no
+	// published copy, and the body cites the local file.
+	withheld bool
+}
+
+// evidencePublishDisabledReason is what the step log gives for every surface
+// the opt-out skips, so a skip is not read as a failed publication.
+const evidencePublishDisabledReason = "global test.evidence.publish is false"
+
+func (e *evidenceLinks) isWithheld() bool {
+	return e != nil && e.withheld
 }
 
 // publishRunEvidence copies this run's evidence directory onto the repository's
@@ -34,8 +48,18 @@ type evidenceLinks struct {
 // returns nil whenever evidence is not opted in, there is nothing to publish,
 // or publication failed. The renderer then omits evidence-branch links that
 // would not resolve; it may still use an uploaded media attachment, otherwise
-// the artifact keeps its local-path rendering.
+// the artifact keeps its local-path rendering. When the operator's global
+// test.evidence.publish is false it publishes nothing and returns withheld
+// links.
 func publishRunEvidence(sctx *pipeline.StepContext) *evidenceLinks {
+	if sctx != nil && sctx.Config != nil && sctx.Config.Test.Evidence.PublishDisabled {
+		target := ""
+		if sctx.Config.Test.Evidence.StoreInRepo {
+			target = " to " + sctx.Config.Test.Evidence.Branch
+		}
+		sctx.Log(fmt.Sprintf("test evidence not published%s: %s; files stay in %s and the pull request body leaves them out", target, evidencePublishDisabledReason, testEvidenceDir(sctx)))
+		return &evidenceLinks{withheld: true}
+	}
 	if sctx == nil || sctx.Config == nil || sctx.Repo == nil || sctx.Run == nil || !sctx.Config.Test.Evidence.StoreInRepo {
 		return nil
 	}
@@ -125,6 +149,27 @@ func (e *evidenceLinks) target(artifactPath string, raw bool) string {
 		base = e.rawBase
 	}
 	return base + joinURLPath(e.dir, slashed)
+}
+
+// redactStepEvidence rewrites the run's evidence directory in the stored step
+// text a PR body quotes: findings, tested commands, scenarios, artifacts, and
+// errors. It edits the caller's copies before rendering, because the Testing
+// and Pipeline sections both cap scenario cells, and a path cut inside the
+// directory would no longer match.
+func redactStepEvidence(steps []*db.StepResult, rounds map[string][]*db.StepRound, evidenceDir string) {
+	redact := func(text **string) {
+		if *text != nil {
+			redacted := safepath.RedactEvidence(**text, evidenceDir)
+			*text = &redacted
+		}
+	}
+	for _, sr := range steps {
+		redact(&sr.FindingsJSON)
+		redact(&sr.Error)
+		for _, round := range rounds[sr.ID] {
+			redact(&round.FindingsJSON)
+		}
+	}
 }
 
 func joinURLPath(dir, rel string) string {

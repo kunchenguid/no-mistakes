@@ -101,6 +101,7 @@ type testingSummaryOptions struct {
 	// evidence links artifacts published to the repository's orphan evidence
 	// branch. It is nil when nothing was published, and the artifacts then
 	// render as local paths rather than as links that would not resolve.
+	// Withheld links leave evidence files and captured output out instead.
 	evidence *evidenceLinks
 	// attachments maps a local evidence path to a GitHub user-attachments URL
 	// uploaded at PR render time. Nil means nothing was uploaded; the renderer
@@ -617,6 +618,12 @@ func appendTestingArtifacts(artifacts []types.TestArtifact, seen map[string]bool
 		artifact.Path = sanitizeArtifactPath(artifact.Path, opts)
 		artifact.URL = sanitizeArtifactURL(artifact.URL)
 		artifact.Content = sanitizePromptMultilineText(artifact.Content)
+		if opts.evidence.isWithheld() {
+			artifact.Content = ""
+			if !artifactInCheckout(artifact.Path, opts) {
+				artifact.Path = ""
+			}
+		}
 		key := artifact.Kind + "\x00" + artifact.Label + "\x00" + artifact.Path + "\x00" + artifact.URL + "\x00" + artifact.Content
 		if artifact.Label == "" || seen[key] {
 			continue
@@ -1019,6 +1026,19 @@ func repoRelativeArtifactPath(target string, opts testingSummaryOptions) string 
 		return ""
 	}
 	return filepath.ToSlash(rel)
+}
+
+// artifactInCheckout reports whether target names a file of the branch under
+// validation, whose link discloses nothing the push did not. Agents also report
+// evidence files relative to the evidence directory, so a relative path counts
+// only when the checkout has the file.
+func artifactInCheckout(target string, opts testingSummaryOptions) bool {
+	rel := repoRelativeArtifactPath(target, opts)
+	if rel == "" || opts.repoRoot == "" {
+		return false
+	}
+	_, err := os.Stat(filepath.Join(opts.repoRoot, filepath.FromSlash(rel)))
+	return err == nil
 }
 
 func localArtifactPath(target string, opts testingSummaryOptions) string {

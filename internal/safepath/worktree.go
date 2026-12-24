@@ -17,6 +17,23 @@ const (
 	WorktreesPlaceholder = "{worktrees}"
 )
 
+// EvidencePlaceholder stands for a run's evidence directory in text published
+// while the operator keeps that directory's files on their machine.
+const EvidencePlaceholder = "{run-evidence}"
+
+// RedactEvidence rewrites a run's evidence directory to EvidencePlaceholder,
+// also where an agent already shortened the home prefix to "~". Call it before
+// RedactText and before any length cap: a path cut inside the directory no
+// longer matches.
+func RedactEvidence(text, evidenceDir string) string {
+	for _, root := range pathSpellings(evidenceDir) {
+		for _, spelling := range []string{root, RedactText(root)} {
+			text = replacePathPrefix(text, spelling, func(string) (int, string) { return 0, EvidencePlaceholder })
+		}
+	}
+	return text
+}
+
 // RedactWorktrees rewrites the run's worktree root, and as a fallback any path
 // into worktreesRoot, to the worktree placeholders. Call it before RedactText:
 // once the home prefix is "~", these roots no longer match. Either argument
