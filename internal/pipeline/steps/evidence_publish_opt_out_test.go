@@ -77,19 +77,21 @@ func TestPRStep_EvidencePublishOptOut_GitHubBody(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			dir, baseSHA, headSHA := setupGitRepo(t)
+			dir, baseSHA, _ := setupGitRepo(t)
+			agentCommit(t, dir, "CHANGES.md", "in the pushed branch")
+			headSHA := gitCmd(t, dir, "rev-parse", "HEAD")
 			sctx := newPRTestContext(t, prDraftAgent(), dir, baseSHA, headSHA, config.Commands{})
-			sctx.EvidenceDir = filepath.Join(t.TempDir(), "01MAA4VMTC5SHX8ZPNPZ5A5501")
+			sctx.EvidenceDir = filepath.Join(t.TempDir(), "R&D", "01MAA4VMTC5SHX8ZPNPZ5A5501")
 			refuseEvidencePublication(t, sctx, tc.extraRepo)
 			transcriptPath := writeEvidenceFile(t, sctx.EvidenceDir, "01-matching-base-unowned.txt", []byte(transcript))
 			screenshotPath := writeEvidenceFile(t, sctx.EvidenceDir, "axi-status.png", []byte("png-bytes"))
-			writeEvidenceFile(t, dir, "CHANGES.md", []byte("in the pushed branch"))
+			writeEvidenceFile(t, dir, "untracked.log", []byte("local only"))
 
 			// The path starts inside the cell's length cap and ends after it, so
 			// a cell capped before redaction would publish the start of it.
 			basis := strings.Repeat("ran the scenario; ", 9) + "transcript: " + transcriptPath
 			findings, err := json.Marshal(types.Findings{
-				TestingSummary: "Drove the scenario live and saved " + transcriptPath + ".",
+				TestingSummary: "Drove the scenario live and saved evidence in " + sctx.EvidenceDir + ".",
 				Tested:         []string{"cat " + transcriptPath},
 				Verdict:        "go",
 				Scenarios:      []types.TestScenario{{Name: scenario, Result: "pass", Live: true, Evidence: basis}},
@@ -99,6 +101,7 @@ func TestPRStep_EvidencePublishOptOut_GitHubBody(t *testing.T) {
 					{Kind: "log", Label: "Captured CLI output", Content: transcript},
 					{Kind: "screenshot", Label: "Status screen", Path: screenshotPath},
 					{Kind: "log", Label: "Changelog entry", Path: "CHANGES.md"},
+					{Kind: "log", Label: "Untracked log", Path: "untracked.log"},
 					{Kind: "log", Label: "Public CI log", URL: "https://github.com/test/repo/actions/runs/1"},
 				},
 			})
@@ -129,7 +132,7 @@ func TestPRStep_EvidencePublishOptOut_GitHubBody(t *testing.T) {
 			}
 			for _, leaked := range []string{
 				filepath.Dir(sctx.EvidenceDir), "local file:", mr1016LinkBase, "Scenario 1", "Transcript by relative path",
-				"Captured CLI output", "Status screen",
+				"Captured CLI output", "Status screen", "Untracked log", "untracked.log",
 			} {
 				if strings.Contains(content.Body, leaked) {
 					t.Errorf("body publishes %q", leaked)
@@ -141,7 +144,7 @@ func TestPRStep_EvidencePublishOptOut_GitHubBody(t *testing.T) {
 			}
 			for _, kept := range []string{
 				"| " + scenario + " | ✅ pass | live |",
-				"saved {run-evidence}",
+				"saved evidence in {run-evidence}.",
 				"opened a second pull request, see {run-evidence}",
 				"[Changelog entry](https://github.com/test/repo/blob/" + headSHA + "/CHANGES.md)",
 				"[Public CI log](https://github.com/test/repo/actions/runs/1)",
@@ -150,6 +153,9 @@ func TestPRStep_EvidencePublishOptOut_GitHubBody(t *testing.T) {
 					t.Errorf("body lost %q", kept)
 				}
 			}
+			if tc.name == "expanded" && !strings.Contains(content.Body, "cat {run-evidence}") {
+				t.Errorf("body lost the redacted test command")
+			}
 			if t.Failed() {
 				t.Logf("body:\n%s", content.Body)
 			}
@@ -157,6 +163,33 @@ func TestPRStep_EvidencePublishOptOut_GitHubBody(t *testing.T) {
 				t.Errorf("step log missing %q:\n%s", want, strings.Join(logs, "\n"))
 			}
 		})
+	}
+}
+
+func TestRedactStepEvidencePreservesUnknownFieldsAndHandlesPlainText(t *testing.T) {
+	t.Parallel()
+	steps, rounds := testStepWithArtifacts(`{"id":9007199254740993,"notes":["/srv/R\u0026D/RUN."]}`)
+	step := steps[0]
+	round := rounds[step.ID][0]
+	plain := "Saved evidence in /srv/R&D/RUN."
+	round.FindingsJSON = &plain
+	redactStepEvidence(steps, rounds, "/srv/R&D/RUN")
+
+	var decoded struct {
+		Artifacts []struct {
+			ID    int64
+			Notes []string
+		}
+	}
+	if err := json.Unmarshal([]byte(*step.FindingsJSON), &decoded); err != nil || len(decoded.Artifacts) != 1 {
+		t.Fatalf("invalid redacted findings %s: %v", *step.FindingsJSON, err)
+	}
+	extra := decoded.Artifacts[0]
+	if extra.ID != 9007199254740993 || len(extra.Notes) != 1 || extra.Notes[0] != "{run-evidence}." {
+		t.Errorf("redacted metadata = %+v", extra)
+	}
+	if got := *round.FindingsJSON; got != "Saved evidence in {run-evidence}." {
+		t.Errorf("redacted plain text = %q", got)
 	}
 }
 

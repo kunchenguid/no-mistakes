@@ -1,6 +1,7 @@
 package steps
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/url"
 	"path/filepath"
@@ -32,7 +33,8 @@ type evidenceLinks struct {
 	// withheld means the operator keeps evidence on this machine, so the PR
 	// body leaves it out. A nil *evidenceLinks instead means there is no
 	// published copy, and the body cites the local file.
-	withheld bool
+	withheld   bool
+	fileInHead func(string) bool
 }
 
 // evidencePublishDisabledReason is what the step log gives for every surface
@@ -58,7 +60,16 @@ func publishRunEvidence(sctx *pipeline.StepContext) *evidenceLinks {
 			target = " to " + sctx.Config.Test.Evidence.Branch
 		}
 		sctx.Log(fmt.Sprintf("test evidence not published%s: %s; files stay in %s and the pull request body leaves them out", target, evidencePublishDisabledReason, testEvidenceDir(sctx)))
-		return &evidenceLinks{withheld: true}
+		return &evidenceLinks{
+			withheld: true,
+			fileInHead: func(rel string) bool {
+				if rel == "" || sctx.Run == nil || sctx.WorkDir == "" || !isHexObjectID(sctx.Run.HeadSHA) {
+					return false
+				}
+				kind, err := stepGitRun(sctx, "cat-file", "-t", sctx.Run.HeadSHA+":"+rel)
+				return err == nil && kind == "blob"
+			},
+		}
 	}
 	if sctx == nil || sctx.Config == nil || sctx.Repo == nil || sctx.Run == nil || !sctx.Config.Test.Evidence.StoreInRepo {
 		return nil
@@ -157,19 +168,59 @@ func (e *evidenceLinks) target(artifactPath string, raw bool) string {
 // and Pipeline sections both cap scenario cells, and a path cut inside the
 // directory would no longer match.
 func redactStepEvidence(steps []*db.StepResult, rounds map[string][]*db.StepRound, evidenceDir string) {
-	redact := func(text **string) {
+	redactFindings := func(text **string) {
 		if *text != nil {
-			redacted := safepath.RedactEvidence(**text, evidenceDir)
+			redacted := redactEvidenceFindings(**text, evidenceDir)
 			*text = &redacted
 		}
 	}
 	for _, sr := range steps {
-		redact(&sr.FindingsJSON)
-		redact(&sr.Error)
+		redactFindings(&sr.FindingsJSON)
+		if sr.Error != nil {
+			redacted := safepath.RedactEvidence(*sr.Error, evidenceDir)
+			sr.Error = &redacted
+		}
 		for _, round := range rounds[sr.ID] {
-			redact(&round.FindingsJSON)
+			redactFindings(&round.FindingsJSON)
 		}
 	}
+}
+
+func redactEvidenceFindings(raw, evidenceDir string) string {
+	if !json.Valid([]byte(raw)) {
+		return safepath.RedactEvidence(raw, evidenceDir)
+	}
+	dec := json.NewDecoder(strings.NewReader(raw))
+	dec.UseNumber()
+	var out strings.Builder
+	last := 0
+	for {
+		start := int(dec.InputOffset())
+		token, err := dec.Token()
+		if err != nil {
+			break
+		}
+		value, ok := token.(string)
+		if !ok || !strings.ContainsAny(value, `/\`) {
+			continue
+		}
+		end := int(dec.InputOffset())
+		if strings.HasPrefix(strings.TrimLeft(raw[end:], " \t\r\n"), ":") {
+			continue
+		}
+		if redacted := safepath.RedactEvidence(value, evidenceDir); redacted != value {
+			quote := start + strings.IndexByte(raw[start:end], '"')
+			out.WriteString(raw[last:quote])
+			encoded, _ := json.Marshal(redacted)
+			out.Write(encoded)
+			last = end
+		}
+	}
+	if last == 0 {
+		return raw
+	}
+	out.WriteString(raw[last:])
+	return out.String()
 }
 
 func joinURLPath(dir, rel string) string {

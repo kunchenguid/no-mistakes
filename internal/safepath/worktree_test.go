@@ -40,6 +40,9 @@ func TestRedactEvidence(t *testing.T) {
 	run := filepath.Join(home, ".no-mistakes", "evidence", "01MAA4VMTC5SHX8ZPNPZ5A5501")
 	sep := string(filepath.Separator)
 	for text, want := range map[string]string{
+		"saved in " + run + ".": "saved in {run-evidence}.",
+		"saved in " + run + ". See " + run + ".old and " + run + "-2":   "saved in {run-evidence}. See " + run + ".old and " + run + "-2",
+		"saved in ~" + strings.TrimPrefix(run, home) + ".":              "saved in {run-evidence}.",
 		"saved " + run + sep + "01-base.txt":                            "saved {run-evidence}" + sep + "01-base.txt",
 		"saved ~" + strings.TrimPrefix(run, home) + sep + "01-base.txt": "saved {run-evidence}" + sep + "01-base.txt",
 		"saved " + run + "-copy" + sep + "01-base.txt":                  "saved " + run + "-copy" + sep + "01-base.txt",

@@ -28,10 +28,21 @@ const EvidencePlaceholder = "{run-evidence}"
 func RedactEvidence(text, evidenceDir string) string {
 	for _, root := range pathSpellings(evidenceDir) {
 		for _, spelling := range []string{root, RedactText(root)} {
-			text = replacePathPrefix(text, spelling, func(string) (int, string) { return 0, EvidencePlaceholder })
+			text = replacePathPrefix(text, spelling, evidenceBoundaryAfter, func(string) (int, string) { return 0, EvidencePlaceholder })
 		}
 	}
 	return text
+}
+
+func evidenceBoundaryAfter(text string, i int) bool {
+	if boundaryAfter(text, i) {
+		return true
+	}
+	if text[i] != '.' {
+		return false
+	}
+	rest := strings.TrimLeft(text[i:], ".")
+	return rest == "" || strings.ContainsRune(" \t\r\n\"'`)]},;:!?", rune(rest[0]))
 }
 
 // RedactWorktrees rewrites the run's worktree root, and as a fallback any path
@@ -40,13 +51,13 @@ func RedactEvidence(text, evidenceDir string) string {
 // may be empty.
 func RedactWorktrees(text, runWorktree, worktreesRoot string) string {
 	for _, root := range pathSpellings(runWorktree) {
-		text = replacePathPrefix(text, root, func(string) (int, string) { return 0, WorktreePlaceholder })
+		text = replacePathPrefix(text, root, boundaryAfter, func(string) (int, string) { return 0, WorktreePlaceholder })
 	}
 	for _, root := range pathSpellings(worktreesRoot) {
 		// A single backslash separates only in text that spells the root
 		// with single backslashes; after "/" or "\\" it starts a JSON escape.
 		single := strings.Contains(root, `\`) && !strings.Contains(root, `\\`)
-		text = replacePathPrefix(text, root, func(rest string) (int, string) {
+		text = replacePathPrefix(text, root, boundaryAfter, func(rest string) (int, string) {
 			// <repo-id>/<run-id> names one run worktree; anything shorter
 			// still drops the repo id.
 			repoID := pathSegment(rest, single)

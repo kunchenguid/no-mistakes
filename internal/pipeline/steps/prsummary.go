@@ -620,7 +620,8 @@ func appendTestingArtifacts(artifacts []types.TestArtifact, seen map[string]bool
 		artifact.Content = sanitizePromptMultilineText(artifact.Content)
 		if opts.evidence.isWithheld() {
 			artifact.Content = ""
-			if !artifactInCheckout(artifact.Path, opts) {
+			artifact.Path = repoRelativeArtifactPath(artifact.Path, opts)
+			if artifact.URL != "" || opts.evidence.fileInHead == nil || !opts.evidence.fileInHead(artifact.Path) {
 				artifact.Path = ""
 			}
 		}
@@ -1026,19 +1027,6 @@ func repoRelativeArtifactPath(target string, opts testingSummaryOptions) string 
 		return ""
 	}
 	return filepath.ToSlash(rel)
-}
-
-// artifactInCheckout reports whether target names a file of the branch under
-// validation, whose link discloses nothing the push did not. Agents also report
-// evidence files relative to the evidence directory, so a relative path counts
-// only when the checkout has the file.
-func artifactInCheckout(target string, opts testingSummaryOptions) bool {
-	rel := repoRelativeArtifactPath(target, opts)
-	if rel == "" || opts.repoRoot == "" {
-		return false
-	}
-	_, err := os.Stat(filepath.Join(opts.repoRoot, filepath.FromSlash(rel)))
-	return err == nil
 }
 
 func localArtifactPath(target string, opts testingSummaryOptions) string {
