@@ -109,12 +109,24 @@ const (
 	// failure. It is a separate category because no code change clears it, so
 	// it must never count as a defect Review missed.
 	FindingCategoryCITransientReportOnly = "ci-transient-report-only"
+	// FindingCategoryCIReviewBotReportOnly is the same exemption for a review
+	// bot's check. It keeps its comment details and their untrusted framing.
+	FindingCategoryCIReviewBotReportOnly = "ci-review-bot-report-only"
 )
 
 // IsReportOnlyCategory reports whether only a person may send a finding of
 // this category to the fixer.
 func IsReportOnlyCategory(category string) bool {
-	return category == FindingCategoryCIReportOnly || category == FindingCategoryCITransientReportOnly
+	switch category {
+	case FindingCategoryCIReportOnly, FindingCategoryCITransientReportOnly, FindingCategoryCIReviewBotReportOnly:
+		return true
+	}
+	return false
+}
+
+// IsReviewBotCategory reports whether a finding carries review-bot text.
+func IsReviewBotCategory(category string) bool {
+	return category == FindingCategoryCIReviewBot || category == FindingCategoryCIReviewBotReportOnly
 }
 
 // FindingCategoryReviewQuestion marks the synthetic finding the review step
@@ -607,12 +619,11 @@ func ForUnattendedFix(findings Findings) Findings {
 	return findings
 }
 
-// OnlyReportOnlyRemains reports whether report-only checks are all that is left
-// to decide. An unattended resolver must then wait: approving would accept the
-// failures on nobody's word.
-func OnlyReportOnlyRemains(findings Findings) bool {
-	return slices.ContainsFunc(findings.Items, func(item Finding) bool { return IsReportOnlyCategory(item.Category) }) &&
-		!HasActionableFindings(ForUnattendedFix(findings))
+// HasReportOnly reports whether a gate holds a report-only check. An unattended
+// resolver must never approve such a gate: approving would accept that failure
+// on nobody's word.
+func HasReportOnly(findings Findings) bool {
+	return slices.ContainsFunc(findings.Items, func(item Finding) bool { return IsReportOnlyCategory(item.Category) })
 }
 
 // HasReviewQuestion reports whether a gate is parked on a question its

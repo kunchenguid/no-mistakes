@@ -325,7 +325,8 @@ func TestCIFalseNegativesFromRun_ExcludesReportOnlySetupFailure(t *testing.T) {
 	}
 	mixed := `{"findings":[
 		{"id":"ci-1","severity":"warning","action":"ask-user","category":"ci-report-only","check":"preview","description":"preview failed its own step"},
-		{"id":"ci-2","severity":"warning","action":"ask-user","category":"ci-transient-report-only","check":"deploy","description":"deploy failed during setup"}
+		{"id":"ci-2","severity":"warning","action":"ask-user","category":"ci-transient-report-only","check":"deploy","description":"deploy failed during setup"},
+		{"id":"ci-3","severity":"warning","action":"ask-user","category":"ci-review-bot-report-only","check":"greptile","description":"bot found a defect"}
 	]}`
 	if _, err := sourceDB.InsertStepRound(steps[len(steps)-1].ID, 3, "auto_fix", &mixed, nil, 10); err != nil {
 		t.Fatal(err)
@@ -334,7 +335,7 @@ func TestCIFalseNegativesFromRun_ExcludesReportOnlySetupFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	selected := `["ci-1","ci-2"]`
+	selected := `["ci-1","ci-2","ci-3"]`
 	if err := sourceDB.SetStepRoundSelection(rounds[2].ID, &selected, db.RoundSelectionSourceUser); err != nil {
 		t.Fatal(err)
 	}
@@ -350,7 +351,7 @@ func TestCIFalseNegativesFromRun_ExcludesReportOnlySetupFailure(t *testing.T) {
 	for _, g := range gold {
 		descriptions = append(descriptions, g.Description)
 	}
-	if !slices.Contains(descriptions, "preview failed its own step") || slices.Contains(descriptions, "deploy failed during setup") {
+	if !slices.Contains(descriptions, "preview failed its own step") || !slices.Contains(descriptions, "bot found a defect") || slices.Contains(descriptions, "deploy failed during setup") {
 		t.Fatalf("gold = %v, want the real miss, not the setup failure", descriptions)
 	}
 }

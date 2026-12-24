@@ -1257,7 +1257,9 @@ A listed check that fails, including during GitHub's job setup, and that the pul
 
 The setting never covers a required check. A listed check keeps normal handling, and the step logs a warning, unless GitHub positively reports it as not required for this pull request. Other providers do not report that, so the list has no effect on them.
 
-`axi run --yes` and yolo mode never send a report-only failure to the fixer. When nothing else at the gate is left to act on, they also do not approve it: the gate waits for your response, at a fix review too. You can choose the finding and answer `fix`, or approve.
+`axi run --yes` and yolo mode never send a report-only failure to the fixer, and never approve a gate that holds one. While other findings still need their one unattended fix, they send that fix and leave the report-only failure open. Then the gate waits for your response, at a fix review and after that fix too. You can choose the finding and answer `fix`, or approve.
+
+The list covers review-bot checks too. The findings of a listed bot check that is not required keep their comment details and are report-only.
 
 Before a repair that nobody chose is recorded, the pipeline checks GitHub again. A listed check that is no longer required is left out and stays reported. So is a listed check whose job was replaced, or whose pull request head moved. With the list set, the same check also leaves out any selected failing check that stopped failing or sits on a moved head. A choice you made before a daemon restart is checked in the same read. The list never applies to it: it is left out of the repair only when it, or another selected check, is no longer failing, and it stays recorded as your choice. A request `--yes` or yolo made before a restart is not your choice, and the list applies to it again. A repair that leaves out everything does not count as an `auto_fix.ci` attempt or as the one `--yes` or yolo fix. The step then observes the checks once more, and waits for a person if it still has nothing to send.
 

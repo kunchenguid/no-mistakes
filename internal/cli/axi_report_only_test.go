@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"sync"
 	"testing"
@@ -17,7 +18,8 @@ import (
 
 // Rule (issue #1794): --yes never sends a report-only check to the fixer. It
 // fixes the other findings only when at least one of them is actionable, and
-// then lists each report-only one as ignored, which the daemon keeps open.
+// then lists each report-only one as ignored, which the daemon keeps open. It
+// never approves a gate that holds a report-only one, after its fix either.
 //
 // Every gate of up to four findings drawn from the five shapes a CI gate holds.
 func TestGateResolution_NeverSelectsReportOnlyChecks(t *testing.T) {
@@ -47,7 +49,7 @@ func TestGateResolution_NeverSelectsReportOnlyChecks(t *testing.T) {
 	for _, gate := range gates {
 		var items []types.Finding
 		var selected, notSelected []string
-		warranted := false
+		warranted, held := false, false
 		for position, shape := range gate {
 			item := shapes[shape].finding
 			item.ID = fmt.Sprintf("ci-%d", position+1)
@@ -57,6 +59,7 @@ func TestGateResolution_NeverSelectsReportOnlyChecks(t *testing.T) {
 				selected = append(selected, item.ID)
 			} else {
 				notSelected = append(notSelected, item.ID)
+				held = true
 			}
 			warranted = warranted || shapes[shape].warrants
 		}
@@ -64,13 +67,26 @@ func TestGateResolution_NeverSelectsReportOnlyChecks(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		wantAction, wantIDs, wantDeclined := types.ActionApprove, []string(nil), []string(nil)
+		settled := types.ActionApprove
+		if held {
+			settled = ""
+		}
+		wantAction, wantIDs, wantDeclined := settled, []string(nil), []string(nil)
 		if warranted {
 			wantAction, wantIDs, wantDeclined = types.ActionFix, selected, notSelected
 		}
 		action, ids, declined := gateResolution(stepView{Name: "ci", Status: string(types.StepStatusAwaitingApproval), FindingsJSON: string(raw)}, false)
 		if action != wantAction || !slices.Equal(ids, wantIDs) || !slices.Equal(declined, wantDeclined) {
 			t.Fatalf("gate %s: got %s %v declining %v, want %s %v declining %v", raw, action, ids, declined, wantAction, wantIDs, wantDeclined)
+		}
+		for _, after := range []struct {
+			status types.StepStatus
+			fixed  bool
+		}{{types.StepStatusFixReview, false}, {types.StepStatusAwaitingApproval, true}} {
+			action, ids, declined := gateResolution(stepView{Name: "ci", Status: string(after.status), FindingsJSON: string(raw)}, after.fixed)
+			if action != settled || ids != nil || declined != nil {
+				t.Fatalf("gate %s after a fix (%s): got %q %v declining %v, want %q", raw, after.status, action, ids, declined, settled)
+			}
 		}
 	}
 }
@@ -159,6 +175,7 @@ func TestDriveRun_YesAroundReportOnlyChecks(t *testing.T) {
 	gate := func(status types.StepStatus, rounds int, findings string) *ipc.RunInfo {
 		return &ipc.RunInfo{ID: "run-1", Status: types.RunRunning, Steps: []ipc.StepResultInfo{{StepName: types.StepCI, Status: status, RoundCount: rounds, FindingsJSON: &findings}}}
 	}
+	const mixed = `{"findings":[{"id":"ci-1","severity":"warning","description":"preview","action":"ask-user","category":"ci-report-only","check":"preview"},{"id":"ci-2","severity":"error","description":"build","action":"auto-fix","category":"ci-check","check":"build"}]}`
 	finished := &ipc.RunInfo{ID: "run-1", Status: types.RunCompleted}
 	for _, tc := range []struct {
 		name     string
@@ -169,6 +186,12 @@ func TestDriveRun_YesAroundReportOnlyChecks(t *testing.T) {
 	}{
 		{name: "report-only alone waits", runs: []*ipc.RunInfo{gate(types.StepStatusAwaitingApproval, 1, reportOnly)}},
 		{name: "report-only alone waits after a fix", runs: []*ipc.RunInfo{gate(types.StepStatusFixReview, 2, reportOnly)}},
+		{
+			name: "a mixed gate waits after the one fix",
+			runs: []*ipc.RunInfo{gate(types.StepStatusAwaitingApproval, 1, mixed), gate(types.StepStatusAwaitingApproval, 1, mixed), gate(types.StepStatusFixReview, 2, mixed)},
+			want: []types.ApprovalAction{types.ActionFix},
+			last: gate(types.StepStatusFixReview, 2, mixed),
+		},
 		{
 			name: "a dispatched fix is not repeated",
 			runs: []*ipc.RunInfo{gate(types.StepStatusAwaitingApproval, 1, failing), gate(types.StepStatusAwaitingApproval, 2, failing), finished},
@@ -238,7 +261,7 @@ func TestDriveRun_YesAroundReportOnlyChecks(t *testing.T) {
 			if last == nil {
 				last = tc.runs[0]
 			}
-			if err != nil || run != last {
+			if err != nil || !reflect.DeepEqual(run, last) {
 				t.Fatalf("run = %+v err = %v, want %+v", run, err, last)
 			}
 			mu.Lock()

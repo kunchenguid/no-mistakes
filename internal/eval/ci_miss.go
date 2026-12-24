@@ -25,12 +25,12 @@ const goldSourceCIFalseNegative = "recorded-ci-false-negative"
 // code defect Review could have caught: a failing check the provider attributes
 // to the job (ci-check, or ci-report-only when the repository keeps it out of
 // automatic repair) or a review bot's comment about the change
-// (ci-review-bot). A ci-transient failure is a provider/infra outcome no code
+// (ci-review-bot, or ci-review-bot-report-only for a listed bot check). A ci-transient failure is a provider/infra outcome no code
 // change clears, and a merge conflict is not a defect Review reads for, so both
 // are excluded.
 func isCIFalseNegativeCategory(category string) bool {
 	switch category {
-	case types.FindingCategoryCICheck, types.FindingCategoryCIReportOnly, types.FindingCategoryCIReviewBot:
+	case types.FindingCategoryCICheck, types.FindingCategoryCIReportOnly, types.FindingCategoryCIReviewBot, types.FindingCategoryCIReviewBotReportOnly:
 		return true
 	default:
 		return false
@@ -39,7 +39,7 @@ func isCIFalseNegativeCategory(category string) bool {
 
 // CIFalseNegativesFromRun reads a finished run's persisted CI findings and
 // returns false-negative gold for every ci-check / ci-report-only /
-// ci-review-bot finding the
+// ci-review-bot / ci-review-bot-report-only finding the
 // run surfaced, confirmed, and fixed.
 //
 // The CI step already persists its structured findings on each round

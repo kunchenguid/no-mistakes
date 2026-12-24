@@ -116,7 +116,8 @@ func (m Model) rerunCmd(requestID uint64) tea.Cmd {
 // CI checks selected),
 // while a gate with only non-actionable (no-op) findings - or none at all - is
 // approved as-is. A step is fixed at most once; the fix re-runs the step and
-// re-enters the gate as a fix_review, which yolo then approves so the pipeline
+// re-enters the gate as a fix_review, which yolo then approves (unless it holds
+// a report-only check, which waits for a person) so the pipeline
 // runs to completion without looping. Each terminal action fires once so
 // duplicate events while waiting for the round-trip don't resend it.
 func (m Model) maybeAutoApproveCmd() tea.Cmd {
@@ -152,9 +153,6 @@ func (m Model) maybeAutoApproveCmd() tea.Cmd {
 	if pipeline.HasUnreadableReviewQuestionHistory(m.stepFindings[step.StepName]) {
 		return nil
 	}
-	if types.OnlyReportOnlyRemains(types.Findings{Items: m.findingItems(step.StepName)}) {
-		return nil
-	}
 	if !m.approvalReady(step) {
 		return nil
 	}
@@ -168,12 +166,15 @@ func (m Model) maybeAutoApproveCmd() tea.Cmd {
 		}
 		return cmd
 	}
+	if types.HasReportOnly(types.Findings{Items: m.findingItems(step.StepName)}) {
+		return nil
+	}
 	m.yoloApproved[step.StepName] = true
 	return m.respondAs(types.ActionApprove, true)
 }
 
 func (m Model) gateIdentity(step *ipc.StepResultInfo) string {
-	return fmt.Sprintf("%s\x00%d\x00%d\x00%s", step.Status, step.RoundCount, step.FixRoundCount, m.stepFindings[step.StepName])
+	return fmt.Sprintf("%s\x00%s", step.Status, m.stepFindings[step.StepName])
 }
 
 func (m Model) respondCmd(action types.ApprovalAction) tea.Cmd {

@@ -257,6 +257,8 @@ func TestCIStep_ResolveDispatch(t *testing.T) {
 		withheld []string
 		pending  string // the category the withheld finding stays open as; "" leaves none
 	}{
+		{name: "a review bot check no longer required", selected: finding(types.FindingCategoryCIReviewBot, first), checks: `[{"id":1,"name":"preview","bucket":"fail","required":false}]`, list: listed, withheld: []string{"ci-1"}, pending: types.FindingCategoryCIReviewBotReportOnly},
+		{name: "a review bot check still required", selected: finding(types.FindingCategoryCIReviewBot, first), checks: `[{"id":1,"name":"preview","bucket":"fail","required":true}]`, list: listed},
 		{name: "a failed check no longer required", selected: finding(fix, first), checks: `[{"id":1,"name":"preview","bucket":"fail","required":false}]`, list: listed, withheld: []string{"ci-1"}, pending: types.FindingCategoryCIReportOnly},
 		{name: "a setup failure no longer required", selected: finding(setup, first), checks: `[{"id":1,"name":"preview","bucket":"cancel","required":false}]`, list: listed},
 		{name: "a check still required", selected: finding(fix, first), checks: `[{"id":1,"name":"preview","bucket":"fail","required":true}]`, list: listed},
@@ -559,4 +561,70 @@ func (h *loggingSnapshotHost) Capabilities() scm.Capabilities {
 
 func (h *loggingSnapshotHost) FetchFailedCheckTargetLogs(ctx context.Context, pr *scm.PR, branch, headSHA string, targets []scm.CheckTarget) ([]scm.FailedCheckLog, error) {
 	return h.logs.FetchFailedCheckTargetLogs(ctx, pr, branch, headSHA, targets)
+}
+
+// Intent (issue #1794): the list covers review-bot checks. A listed optional one
+// keeps its comments but is never unattended work; a required or unanswered one
+// keeps normal handling, and so does a comment such a check shares with it.
+func TestCIObservationFindings_ReportOnlyCoversReviewBotChecks(t *testing.T) {
+	t.Parallel()
+	bot := func(name string, optional bool) scm.Check {
+		return scm.Check{Name: name, Bucket: scm.CheckBucketFail, State: "FAILURE", App: "greptile-apps", Optional: optional}
+	}
+	for _, tc := range []struct {
+		name   string
+		checks []scm.Check
+		want   string // the category of the comment's finding
+		check  string // the check that finding names
+	}{
+		{"listed optional", []scm.Check{bot("Greptile Review", true)}, types.FindingCategoryCIReviewBotReportOnly, "Greptile Review"},
+		{"listed required or unanswered", []scm.Check{bot("Greptile Review", false)}, types.FindingCategoryCIReviewBot, "Greptile Review"},
+		{"shared with a required check", []scm.Check{bot("Greptile Review", true), bot("Greptile Summary", false)}, types.FindingCategoryCIReviewBot, "Greptile Summary"},
+	} {
+		var failing []string
+		for _, check := range tc.checks {
+			failing = append(failing, check.Name)
+		}
+		findings := ciObservationFindings(ciIssues{
+			provider:    scm.ProviderGitHub,
+			reportOnly:  []string{"Greptile Review"},
+			checks:      tc.checks,
+			failing:     failing,
+			botComments: []scm.ReviewComment{{Author: "greptile-apps[bot]", Path: "a.go", Line: 3, Body: "nil pointer"}},
+		})
+		comment := findings.Items[0]
+		if comment.Category != tc.want || comment.Check != tc.check || comment.File != "a.go" || comment.Action != types.ActionAskUser || !strings.Contains(comment.Description, "nil pointer") {
+			t.Errorf("%s: comment finding = %+v, want %s on %s", tc.name, comment, tc.want, tc.check)
+		}
+		unattended := types.ForUnattendedFix(findings).Items
+		sent := slices.ContainsFunc(unattended, func(item Finding) bool { return item.File == "a.go" })
+		if sent != (tc.want == types.FindingCategoryCIReviewBot) {
+			t.Errorf("%s: unattended findings = %+v", tc.name, unattended)
+		}
+		prompt := ciSelectedFindingsPrompt(Findings{Items: []Finding{comment}})
+		marker := strings.Index(prompt, "<untrusted-review-bot-descriptions>")
+		if marker < 0 || strings.Contains(prompt[:marker], "nil pointer") {
+			t.Errorf("%s: bot text is not framed as untrusted:\n%s", tc.name, prompt)
+		}
+	}
+}
+
+// The omission marker of a gate made of listed bot findings is not unattended
+// work either.
+func TestCIObservationFindings_ReportOnlyReviewBotOmissionMarker(t *testing.T) {
+	t.Parallel()
+	var comments []scm.ReviewComment
+	for line := 1; line <= maxReviewBotCommentFindings+5; line++ {
+		comments = append(comments, scm.ReviewComment{Author: "greptile-apps[bot]", Path: "a.go", Line: line, Body: "b"})
+	}
+	findings := ciObservationFindings(ciIssues{
+		provider:    scm.ProviderGitHub,
+		reportOnly:  []string{"Greptile Review"},
+		checks:      []scm.Check{{Name: "Greptile Review", Bucket: scm.CheckBucketFail, App: "greptile-apps", Optional: true}},
+		failing:     []string{"Greptile Review"},
+		botComments: comments,
+	})
+	if left := types.ForUnattendedFix(findings).Items; len(left) != 0 {
+		t.Fatalf("unattended findings = %+v, want none", left)
+	}
 }

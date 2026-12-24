@@ -34,6 +34,25 @@ type reviewBotCheck struct {
 	// observed under ci.review_bot_comments: always, and unlike a red check
 	// it produces nothing when the bot left no unresolved comment.
 	green bool
+	// reportOnly marks a listed, optional failing check: no unattended
+	// resolver sends its findings to the fixer.
+	reportOnly bool
+}
+
+func (c reviewBotCheck) finding(description string) Finding {
+	finding := Finding{
+		Severity:    types.FindingSeverityWarning,
+		Action:      types.ActionAskUser,
+		Category:    types.FindingCategoryCIReviewBot,
+		Check:       c.check.Name,
+		CheckID:     c.check.ProviderID,
+		Description: description,
+	}
+	if c.reportOnly {
+		finding.Category = types.FindingCategoryCIReviewBotReportOnly
+		finding.Description += reportOnlyNote
+	}
+	return finding
 }
 
 // ciIssues is one settled observation of the pull request: what the monitor
@@ -129,7 +148,7 @@ func ciObservationFindings(issues ciIssues) Findings {
 			continue
 		}
 		if known {
-			botChecks = append(botChecks, reviewBotCheck{check: check, bot: bot})
+			botChecks = append(botChecks, reviewBotCheck{check: check, bot: bot, reportOnly: reportOnlyCheck(issues.reportOnly, check)})
 			continue
 		}
 		if reportOnlyCheck(issues.reportOnly, check) {
@@ -154,6 +173,17 @@ func ciObservationFindings(issues ciIssues) Findings {
 			Description: ciCheckDescription(check),
 		})
 	}
+	// A comment two checks of one app share belongs to the one that keeps
+	// normal handling.
+	slices.SortStableFunc(botChecks, func(a, b reviewBotCheck) int {
+		switch {
+		case a.reportOnly == b.reportOnly:
+			return 0
+		case a.reportOnly:
+			return 1
+		}
+		return -1
+	})
 	if issues.greenBots {
 		for _, green := range greenReviewBotChecks(bots, issues.checks) {
 			if issues.registeredBotsOnly && green.check.Name == "" {
@@ -339,16 +369,9 @@ func reviewBotFindings(provider scm.Provider, checks []reviewBotCheck, comments 
 			if url := strings.TrimSpace(comment.URL); i < attached && url != "" {
 				body += " - " + url
 			}
-			candidates = append(candidates, Finding{
-				Severity:    types.FindingSeverityWarning,
-				Action:      types.ActionAskUser,
-				Category:    types.FindingCategoryCIReviewBot,
-				Check:       checked.check.Name,
-				CheckID:     checked.check.ProviderID,
-				File:        comment.Path,
-				Line:        comment.Line,
-				Description: fmt.Sprintf("%s: %s", strings.TrimSpace(comment.Author), body),
-			})
+			finding := checked.finding(fmt.Sprintf("%s: %s", strings.TrimSpace(comment.Author), body))
+			finding.File, finding.Line = comment.Path, comment.Line
+			candidates = append(candidates, finding)
 		}
 		incompleteReview := checked.check.ExternalReview != "" && checked.check.State != "UNRESOLVED_FINDINGS"
 		if checked.green || matched && !incompleteReview {
@@ -369,14 +392,7 @@ func reviewBotFindings(provider scm.Provider, checks []reviewBotCheck, comments 
 		default:
 			description += " - no unresolved review comments were found, so decide whether to proceed"
 		}
-		candidates = append(candidates, Finding{
-			Severity:    types.FindingSeverityWarning,
-			Action:      types.ActionAskUser,
-			Category:    types.FindingCategoryCIReviewBot,
-			Check:       checked.check.Name,
-			CheckID:     checked.check.ProviderID,
-			Description: description,
-		})
+		candidates = append(candidates, checked.finding(description))
 	}
 	findingSize := func(item Finding) int {
 		raw, _ := json.Marshal(item)
@@ -397,22 +413,30 @@ func reviewBotFindings(provider scm.Provider, checks []reviewBotCheck, comments 
 	if omitted == 0 {
 		return items
 	}
-	marker := Finding{
-		Severity:    types.FindingSeverityWarning,
-		Action:      types.ActionAskUser,
-		Category:    types.FindingCategoryCIReviewBot,
-		Check:       checks[0].check.Name,
-		CheckID:     checks[0].check.ProviderID,
-		Description: fmt.Sprintf("%d more review-bot findings were omitted from this gate; read them on the pull request", omitted),
+	// The marker is report-only when everything it stands for is, so it never
+	// hands an unattended resolver a listed check.
+	marker := func() Finding {
+		finding := Finding{
+			Severity:    types.FindingSeverityWarning,
+			Action:      types.ActionAskUser,
+			Category:    types.FindingCategoryCIReviewBot,
+			Check:       checks[0].check.Name,
+			CheckID:     checks[0].check.ProviderID,
+			Description: fmt.Sprintf("%d more review-bot findings were omitted from this gate; read them on the pull request", omitted),
+		}
+		rest := candidates[len(items):]
+		if !slices.ContainsFunc(rest, func(item Finding) bool { return !types.IsReportOnlyCategory(item.Category) }) {
+			finding.Category, finding.Check, finding.CheckID = rest[0].Category, rest[0].Check, rest[0].CheckID
+		}
+		return finding
 	}
-	for len(items) > 0 && (len(items) >= maxReviewBotCommentFindings || bytesUsed+findingSize(marker) > maxReviewBotObservationBytes) {
+	for len(items) > 0 && (len(items) >= maxReviewBotCommentFindings || bytesUsed+findingSize(marker()) > maxReviewBotObservationBytes) {
 		last := items[len(items)-1]
 		items = items[:len(items)-1]
 		bytesUsed -= findingSize(last)
 		omitted++
-		marker.Description = fmt.Sprintf("%d more review-bot findings were omitted from this gate; read them on the pull request", omitted)
 	}
-	return append(items, marker)
+	return append(items, marker())
 }
 
 // clipUTF8 shortens s to at most limit bytes without splitting a character,
@@ -432,7 +456,7 @@ func reviewBotSummary(items []Finding) string {
 	byCheck := map[string]int{}
 	var order []string
 	for _, item := range items {
-		if item.Category != types.FindingCategoryCIReviewBot {
+		if !types.IsReviewBotCategory(item.Category) {
 			continue
 		}
 		if _, ok := byCheck[item.Check]; !ok {
@@ -617,6 +641,7 @@ func (s *CIStep) earlyReviewBotFindings(sctx *pipeline.StepContext, host scm.Hos
 	findings := ciObservationFindings(ciIssues{
 		provider:           host.Provider(),
 		requiredReviews:    requiredReviews(sctx),
+		reportOnly:         reportOnlyChecks(sctx),
 		checks:             completed,
 		failing:            failing,
 		reruns:             s.transientReruns.used,
@@ -671,7 +696,7 @@ func (s *CIStep) ContinueAfterApproval(sctx *pipeline.StepContext, findingsJSON 
 		return false
 	}
 	for _, item := range parsed.Items {
-		if item.Category != types.FindingCategoryCIReviewBot {
+		if !types.IsReviewBotCategory(item.Category) {
 			return false
 		}
 	}

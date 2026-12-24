@@ -1311,7 +1311,8 @@ func emitLaunchReceipt(cmd *cobra.Command, receipt ipc.LaunchReceipt) {
 //
 // Auto-resolution means "agree to fix every finding": a gate with actionable
 // findings is fixed (every finding but a report-only CI check selected), and the resulting fix_review is
-// accepted; gates with only non-actionable findings are approved. Each step is
+// accepted; gates with only non-actionable findings are approved. A gate that
+// holds a report-only check is never approved. Each step is
 // fixed at most once so a finding the fix cannot clear converges to an approval
 // instead of looping forever. Protected-path and Test unvalidated-work refusals
 // always return their gate for an explicit response, including under --yes, as
@@ -1407,10 +1408,6 @@ func driveRunScoped(ctx context.Context, progress io.Writer, client *ipc.Client,
 				fmt.Fprintf(progress, "%s: unvalidated work in the run worktree requires an explicit response; --yes leaves this gate awaiting a response\n", gate.Name)
 				return run, false, nil
 			}
-			if parked, err := types.ParseFindingsJSON(gate.FindingsJSON); err == nil && types.OnlyReportOnlyRemains(parked) {
-				fmt.Fprintf(progress, "%s: only report-only checks are failing; --yes leaves this gate awaiting a response\n", gate.Name)
-				return run, false, nil
-			}
 			// The round count tells a re-park after a new observation from a
 			// duplicate event for the gate just answered.
 			gateKey := fmt.Sprintf("%s\x00%s\x00%d", gate.Name, gate.Status, gate.RoundCount)
@@ -1421,6 +1418,10 @@ func driveRunScoped(ctx context.Context, progress io.Writer, client *ipc.Client,
 				continue
 			}
 			action, findingIDs, ignoreIDs := gateResolution(gate, fixedSteps[gate.Name])
+			if action == "" {
+				fmt.Fprintf(progress, "%s: a report-only check is failing; --yes leaves this gate awaiting a response\n", gate.Name)
+				return run, false, nil
+			}
 			result, err := sendRespond(client, runID, types.StepName(gate.Name), action, findingIDs, ignoreIDs, nil, nil, "", types.ResponseOriginAutoYes)
 			if err != nil && len(result.DeclinedEarlierFix) > 0 {
 				// A recovered gate keeps a fix chosen before the daemon
@@ -1467,15 +1468,20 @@ func ciReadyToMerge(rv runView) bool {
 // findings, or actionable findings that carry no IDs (which a fix would resolve
 // to zero selections) are approved. Report-only CI checks are left out of both
 // the decision and the selection (types.ForUnattendedFix); a fix lists them as
-// ignored, which the daemon keeps open.
+// ignored, which the daemon keeps open. A gate that holds one is never
+// approved: the empty action leaves it for a person.
 func gateResolution(gate stepView, alreadyFixed bool) (types.ApprovalAction, []string, []string) {
-	if alreadyFixed || gate.Status == string(types.StepStatusFixReview) {
-		return types.ActionApprove, nil, nil
-	}
 	all, err := types.ParseFindingsJSON(gate.FindingsJSON)
+	approve := types.ActionApprove
+	if types.HasReportOnly(all) {
+		approve = ""
+	}
+	if alreadyFixed || gate.Status == string(types.StepStatusFixReview) {
+		return approve, nil, nil
+	}
 	parsed := types.ForUnattendedFix(all)
 	if err != nil || !types.HasActionableFindings(parsed) {
-		return types.ActionApprove, nil, nil
+		return approve, nil, nil
 	}
 	ids := make([]string, 0, len(parsed.Items))
 	// A fix response must account for every finding the gate shows, so the
@@ -1491,7 +1497,7 @@ func gateResolution(gate stepView, alreadyFixed bool) (types.ApprovalAction, []s
 		}
 	}
 	if len(ids) == 0 {
-		return types.ActionApprove, nil, nil
+		return approve, nil, nil
 	}
 	return types.ActionFix, ids, declined
 }

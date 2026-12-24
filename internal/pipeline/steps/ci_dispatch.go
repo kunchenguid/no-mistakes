@@ -115,6 +115,8 @@ func reportOnlyFinding(finding Finding) Finding {
 		finding.Category = types.FindingCategoryCIReportOnly
 	case types.FindingCategoryCITransient:
 		finding.Category = types.FindingCategoryCITransientReportOnly
+	case types.FindingCategoryCIReviewBot:
+		finding.Category = types.FindingCategoryCIReviewBotReportOnly
 	default:
 		return finding
 	}
@@ -127,7 +129,8 @@ func reportOnlyFinding(finding Finding) Finding {
 // isCheckFinding reports whether a finding names a check a repair can target.
 func isCheckFinding(finding Finding) bool {
 	switch finding.Category {
-	case types.FindingCategoryCICheck, types.FindingCategoryCIReportOnly, types.FindingCategoryCITransient, types.FindingCategoryCITransientReportOnly:
+	case types.FindingCategoryCICheck, types.FindingCategoryCIReportOnly, types.FindingCategoryCITransient, types.FindingCategoryCITransientReportOnly,
+		types.FindingCategoryCIReviewBot, types.FindingCategoryCIReviewBotReportOnly:
 		return finding.Check != ""
 	}
 	return false

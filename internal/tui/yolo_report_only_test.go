@@ -10,7 +10,7 @@ import (
 )
 
 // Intent (issue #1794): yolo never sends a report-only check to the fixer, and
-// waits for a person when nothing else is left.
+// never approves a gate that holds one.
 func TestModel_Yolo_NeverSendsReportOnlyChecksToTheFixer(t *testing.T) {
 	const reportOnly = `{"id":"ci-1","severity":"warning","description":"preview","action":"ask-user","category":"ci-report-only"}`
 	const setupOnly = `{"id":"ci-1","severity":"warning","description":"preview","action":"ask-user","category":"ci-transient-report-only"}`
@@ -25,6 +25,8 @@ func TestModel_Yolo_NeverSendsReportOnlyChecksToTheFixer(t *testing.T) {
 		{name: "alone it waits", findings: `{"findings":[` + reportOnly + `]}`},
 		{name: "a setup failure alone waits", findings: `{"findings":[` + setupOnly + `]}`},
 		{name: "it waits at a fix review too", findings: `{"findings":[` + reportOnly + `]}`, fixReview: true},
+		{name: "a mixed gate waits at a fix review", findings: `{"findings":[` + reportOnly + `,{"id":"ci-2","severity":"error","description":"test","action":"auto-fix","category":"ci-check"}]}`, fixReview: true},
+		{name: "a listed review bot waits", findings: `{"findings":[{"id":"ci-1","severity":"warning","description":"bot","action":"ask-user","category":"ci-review-bot-report-only"}]}`},
 		{
 			name:     "a setup failure stays behind the fix",
 			findings: `{"findings":[` + setupOnly + `,{"id":"ci-2","severity":"error","description":"test","action":"auto-fix","category":"ci-check"}]}`,
@@ -170,13 +172,15 @@ func TestModel_Yolo_AnswersAGateOnlyTheSnapshotCarries(t *testing.T) {
 		next       string
 		replyFirst bool
 		answered   bool
+		rounds     int // the snapshot's round count, which events never carry
 	}{
 		{name: "required, after the reply", next: required, replyFirst: true, answered: true},
 		{name: "required, before the reply", next: required, answered: true},
 		{name: "report-only", next: reportOnly, replyFirst: true},
+		{name: "the same gate with its round count", next: gate, rounds: 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			sock, client, snapshot := captureRespondResult(t, ipc.RespondResult{OK: true, NothingDispatched: true})
+			sock, client, snapshot := captureRespondResult(t, ipc.RespondResult{OK: true, NothingDispatched: tc.rounds == 0})
 			run := testRun()
 			findings, next := gate, tc.next
 			run.Steps = []ipc.StepResultInfo{{StepName: types.StepCI, Status: types.StepStatusAwaitingApproval, FindingsJSON: &findings}}
@@ -199,7 +203,7 @@ func TestModel_Yolo_AnswersAGateOnlyTheSnapshotCarries(t *testing.T) {
 				update(reply)
 			}
 			reconciled := *run
-			reconciled.Steps = []ipc.StepResultInfo{{StepName: types.StepCI, Status: types.StepStatusAwaitingApproval, FindingsJSON: &next}}
+			reconciled.Steps = []ipc.StepResultInfo{{StepName: types.StepCI, Status: types.StepStatusAwaitingApproval, RoundCount: tc.rounds, FindingsJSON: &next}}
 			update(runReconciledMsg{run: &reconciled, subscriptionID: m.subscriptionID})
 			if !tc.replyFirst {
 				if len(sent) != 0 {
@@ -209,7 +213,7 @@ func TestModel_Yolo_AnswersAGateOnlyTheSnapshotCarries(t *testing.T) {
 			}
 			if !tc.answered {
 				if len(sent) != 0 {
-					t.Fatal("yolo answered a gate that only has report-only checks")
+					t.Fatal("yolo answered a gate it had to leave alone")
 				}
 				return
 			}

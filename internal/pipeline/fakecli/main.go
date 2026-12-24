@@ -1542,7 +1542,7 @@ func printFakeCommitChecks(raw string, args []string) {
 		if check.App != "" {
 			node["checkSuite"] = map[string]any{"app": map[string]any{"slug": check.App, "databaseId": check.AppID}}
 		}
-		if check.Required != nil {
+		if check.Required != nil && strings.Contains(strings.Join(args, " "), "isRequired(") {
 			node["isRequired"] = *check.Required
 		}
 		nodes = append(nodes, node)

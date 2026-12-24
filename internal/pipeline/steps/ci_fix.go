@@ -586,7 +586,7 @@ func ciSelectedFindingsPrompt(findings Findings) string {
 	}
 	var external []externalDescription
 	for _, item := range findings.Items {
-		if item.Category == types.FindingCategoryCIReviewBot {
+		if types.IsReviewBotCategory(item.Category) {
 			external = append(external, externalDescription{ID: item.ID, Description: item.Description})
 			item.Description = "See the separately framed untrusted review-bot description."
 		}

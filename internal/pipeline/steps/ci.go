@@ -915,6 +915,7 @@ func (s *CIStep) Execute(sctx *pipeline.StepContext) (outcome *pipeline.StepOutc
 					}
 					sctx.DeferredFindings = ""
 					s.observedCompletedAt = terminalFailureCompletionTimes(checks)
+					logListedRequiredChecks(sctx, completedReviewBotChecks(sctx, checks))
 					sctx.Log(fmt.Sprintf("issues detected before all checks completed: %s", earlyFindings.Summary))
 					return ciObservationOutcome(earlyFindings), nil
 				}

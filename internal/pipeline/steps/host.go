@@ -152,6 +152,7 @@ func buildHost(sctx *pipeline.StepContext, provider scm.Provider) (scm.Host, str
 		gh := github.NewWithFork(cmdFactory, func() bool { return stepCLIAvailable(sctx, provider) }, host, repo, forkRepo, draft)
 		if sctx.Config != nil {
 			gh.WithRequiredReviews(sctx.Config.CI.RequiredReviews, sctx.Config.CI.RequiredReviewAppID)
+			gh.WithRequiredStatus(len(sctx.Config.CI.ReportOnlyChecks) > 0)
 		}
 		return gh, ""
 	case scm.ProviderGitLab:
