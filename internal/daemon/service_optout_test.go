@@ -1,8 +1,10 @@
 package daemon
 
 import (
+	"bytes"
 	"errors"
 	"os"
+	"os/user"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -78,46 +80,102 @@ func TestStartServiceManagerNeverStartsDetachedAndInstallsNothing(t *testing.T) 
 	}
 }
 
-// A unit from before the opt-out would start on the host at the next login and
-// make Stop go through a service that does not own the detached daemon.
-func TestStartServiceManagerNeverRetiresAnInstalledUnit(t *testing.T) {
-	for name, systemctlErr := range map[string]error{
-		"reachable manager":   nil,
-		"unreachable manager": errors.New("Failed to connect to bus"),
+func writeServiceDefinition(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A definition from before the opt-out would start on the host at the next
+// login, so it is removed, but only once its service was stopped: systemd and
+// launchd keep restarting a loaded service whose file is gone.
+func TestStartServiceManagerNeverRetiresAnInstalledService(t *testing.T) {
+	scopedUnit := func(p *paths.Paths) string { return systemdUserServicePath(p) }
+	scopedPlist := func(p *paths.Paths) string { return launchAgentPath(p) }
+	legacyUnit := func(*paths.Paths) string { return legacySystemdUserServicePath() }
+	legacyPlist := func(*paths.Paths) string { return legacyLaunchAgentPath() }
+	for _, tc := range []struct {
+		name, goos string
+		definition func(*paths.Paths) string
+		failing    string
+		failure    string
+		wantVerbs  []string
+		wantKept   bool
+	}{
+		{name: "systemd", goos: "linux", definition: scopedUnit, wantVerbs: []string{"stop", "disable", "daemon-reload"}},
+		{name: "systemd unreachable", goos: "linux", definition: scopedUnit, failing: "systemctl", failure: "Failed to connect to bus", wantVerbs: []string{"stop"}, wantKept: true},
+		{name: "systemd disable fails", goos: "linux", definition: scopedUnit, failing: "systemctl --user disable", failure: "access denied", wantVerbs: []string{"stop", "disable"}, wantKept: true},
+		{name: "launchd", goos: "darwin", definition: scopedPlist, wantVerbs: []string{"bootout"}},
+		{name: "launchd not loaded", goos: "darwin", definition: scopedPlist, failing: "launchctl bootout", failure: "exit status 3: No such process", wantVerbs: []string{"bootout"}},
+		{name: "launchd bootout fails", goos: "darwin", definition: scopedPlist, failing: "launchctl bootout", failure: "exit status 5: Input/output error", wantVerbs: []string{"bootout"}, wantKept: true},
+		{name: "legacy systemd", goos: "linux", definition: legacyUnit, wantVerbs: []string{"stop", "disable"}},
+		{name: "legacy systemd unreachable", goos: "linux", definition: legacyUnit, failing: "systemctl", failure: "Failed to connect to bus", wantVerbs: []string{"stop", "disable"}, wantKept: true},
+		{name: "legacy launchd bootout fails", goos: "darwin", definition: legacyPlist, failing: "launchctl bootout", failure: "exit status 5: Input/output error", wantVerbs: []string{"bootout"}, wantKept: true},
 	} {
-		t.Run(name, func(t *testing.T) {
-			p, commands := optOutFixture(t, "linux", optOutConfig)
-			unit := systemdUserServicePath(p)
-			if err := os.MkdirAll(filepath.Dir(unit), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(unit, []byte("[Unit]\n"), 0o644); err != nil {
-				t.Fatal(err)
-			}
+		t.Run(tc.name, func(t *testing.T) {
+			p, commands := optOutFixture(t, tc.goos, optOutConfig)
+			serviceCurrentUser = func() (*user.User, error) { return &user.User{Uid: "501"}, nil }
+			var warnings bytes.Buffer
+			oldWarnings := serviceWarningOutput
+			t.Cleanup(func() { serviceWarningOutput = oldWarnings })
+			serviceWarningOutput = &warnings
+			definition := tc.definition(p)
+			writeServiceDefinition(t, definition, "WorkingDirectory="+p.Root()+"\n")
 			record := serviceCommandRunner
 			serviceCommandRunner = func(name string, args ...string) ([]byte, error) {
 				_, _ = record(name, args...)
-				return nil, systemctlErr
+				if tc.failing != "" && strings.HasPrefix(name+" "+strings.Join(args, " "), tc.failing) {
+					return nil, errors.New(tc.failure)
+				}
+				return nil, nil
 			}
 			daemonHealthCheck = healthyAfterLaunch(p)
 
 			if err := Start(p); err != nil {
 				t.Fatalf("Start: %v", err)
 			}
-			want := []string{
-				"systemctl --user stop " + systemdServiceName(p),
-				"systemctl --user disable " + systemdServiceName(p),
+			var verbs []string
+			for _, command := range *commands {
+				verbs = append(verbs, strings.Fields(strings.Replace(command, " --user", "", 1))[1])
 			}
-			if systemctlErr == nil {
-				want = append(want, "systemctl --user daemon-reload")
+			if !slices.Equal(verbs, tc.wantVerbs) {
+				t.Errorf("commands = %v, want verbs %v", *commands, tc.wantVerbs)
 			}
-			if !slices.Equal(*commands, want) {
-				t.Fatalf("commands = %v, want %v", *commands, want)
+			_, statErr := os.Stat(definition)
+			if kept := statErr == nil; kept != tc.wantKept {
+				t.Errorf("definition kept = %v, want %v", kept, tc.wantKept)
 			}
-			if managedServiceInstalled(p) {
-				t.Fatal("unit file should be removed")
+			warned := strings.Contains(warnings.String(), "still installed") && strings.Contains(warnings.String(), "on the host")
+			if warned != tc.wantKept || (!tc.wantKept && warnings.Len() != 0) {
+				t.Errorf("warning = %q, want one only when the definition is kept (%v)", warnings.String(), tc.wantKept)
 			}
 		})
+	}
+}
+
+// The service of a kept definition can be stopped while a detached daemon, not
+// owned by it, serves the root. Stop has to end that daemon as well.
+func TestStopServiceManagerNeverStopsTheDetachedDaemonBesideAKeptUnit(t *testing.T) {
+	p, _ := startTestDaemon(t)
+	t.Cleanup(stubServiceRuntime(t))
+	runtimeGOOS = "linux"
+	home := t.TempDir()
+	serviceUserHomeDir = func() (string, error) { return home, nil }
+	serviceCommandRunner = func(string, ...string) ([]byte, error) { return nil, nil }
+	if err := os.WriteFile(p.ConfigFile(), []byte(optOutConfig), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	writeServiceDefinition(t, systemdUserServicePath(p), "[Unit]\n")
+
+	if err := Stop(p); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	if alive, err := IsRunning(p); err != nil || alive {
+		t.Fatalf("daemon running = %v, %v after Stop", alive, err)
 	}
 }
 
@@ -125,12 +183,7 @@ func TestStartServiceManagerNeverRetiresAnInstalledUnit(t *testing.T) {
 func TestStopServiceManagerNeverStillStopsAnInstalledUnit(t *testing.T) {
 	p, commands := optOutFixture(t, "linux", optOutConfig)
 	unit := systemdUserServicePath(p)
-	if err := os.MkdirAll(filepath.Dir(unit), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(unit, []byte("[Unit]\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeServiceDefinition(t, unit, "[Unit]\n")
 	daemonHealthCheck = func(*paths.Paths) (bool, error) { return false, nil }
 
 	if err := Stop(p); err != nil {
@@ -144,16 +197,11 @@ func TestStopServiceManagerNeverStillStopsAnInstalledUnit(t *testing.T) {
 func TestStartServiceManagerNeverDoesNotRefreshAServiceUnderARunningDaemon(t *testing.T) {
 	p, commands := optOutFixture(t, "linux", optOutConfig)
 	unit := systemdUserServicePath(p)
-	if err := os.MkdirAll(filepath.Dir(unit), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(unit, []byte("stale\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeServiceDefinition(t, unit, "stale\n")
 	daemonHealthCheck = func(*paths.Paths) (bool, error) { return true, nil }
 
-	if err := Start(p); err == nil || !strings.Contains(err.Error(), "daemon restart") {
-		t.Fatalf("Start error = %v, want it to point at daemon restart", err)
+	if err := Start(p); err == nil || !strings.Contains(err.Error(), "daemon restart") || !strings.Contains(err.Error(), "on the host") {
+		t.Fatalf("Start error = %v, want it to point at daemon restart where the manager is reachable", err)
 	}
 	if err := os.Remove(unit); err != nil {
 		t.Fatal(err)

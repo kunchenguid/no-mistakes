@@ -958,7 +958,9 @@ daemon:
   service_manager: never
 ```
 
-If a service is already installed for this `NM_HOME`, run `no-mistakes daemon restart` once after setting `never`. The restart stops the service, removes its definition, and starts a detached daemon. Until then a daemon that is already running stays as it is. If the service manager cannot be reached, the removal is best effort and logged in `~/.no-mistakes/logs/cli.log`.
+If a service is already installed for this `NM_HOME`, run `no-mistakes daemon restart` once after setting `never`. The restart stops the service, removes its definition, and starts a detached daemon. Until then a daemon that is already running stays as it is.
+
+If the service cannot be stopped, for example because the service manager is not reachable from a container that shares your home directory, the detached daemon still starts but the service definition is kept, and the command prints a warning that the service is still installed. The service manager may start that service again, so run `no-mistakes daemon restart` where it is reachable, such as on the host, to finish removing it. That leaves the detached daemon running there; to move it into the container, run `no-mistakes daemon restart` again inside the container.
 
 A detached daemon is not started at login or restarted after a crash; the next command that needs the daemon starts it. To go back, set `auto` and run `no-mistakes daemon restart`.
 

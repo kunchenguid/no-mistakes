@@ -103,9 +103,10 @@ func StartGuarded(p *paths.Paths, beforeRestart func() error) error {
 	if alive, _ := daemonHealthCheck(p); alive {
 		if optedOut {
 			// A definition left from before the opt-out means this daemon may
-			// still belong to the service; only a restart moves it off.
+			// still belong to the service; only a restart that reaches the
+			// service manager moves it off.
 			if managedServiceInstalled(p) {
-				return fmt.Errorf("daemon already running with a service still installed; run 'no-mistakes daemon restart' to apply daemon.service_manager: never")
+				return fmt.Errorf("daemon already running with a service still installed; %s", retireServiceAdvice)
 			}
 			return fmt.Errorf("daemon already running")
 		}
@@ -602,7 +603,10 @@ func Stop(p *paths.Paths) error {
 	instance := captureRunningDaemon(p)
 	if managed, err := stopManagedService(p); managed {
 		var detachedErr error
-		if err != nil {
+		// An opted-out daemon can run detached beside a service that could not
+		// be retired yet, so stopping that service does not stop the daemon.
+		optedOut, _ := serviceManagerOptedOut(p)
+		if err != nil || optedOut {
 			if alive, _ := daemonHealthCheck(p); alive {
 				detachedErr = stopDetachedDaemon(p)
 			}
@@ -613,6 +617,8 @@ func Stop(p *paths.Paths) error {
 				return fmt.Errorf("%w; detached shutdown: %v; wait for exit: %v", err, detachedErr, waitErr)
 			case err != nil:
 				return fmt.Errorf("%w; wait for exit: %v", err, waitErr)
+			case detachedErr != nil:
+				return fmt.Errorf("detached shutdown: %w; wait for exit: %v", detachedErr, waitErr)
 			default:
 				return waitErr
 			}

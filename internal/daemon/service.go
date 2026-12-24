@@ -3,7 +3,9 @@ package daemon
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/user"
@@ -36,7 +38,12 @@ const (
 	legacyWindowsTaskName     = "no-mistakes-daemon"
 )
 
+// retireServiceAdvice names the command that applies the opt-out. It has to run
+// where the service manager answers, which may not be where the caller is.
+const retireServiceAdvice = "run 'no-mistakes daemon restart' where its service manager is reachable, such as on the host, to apply daemon.service_manager: never"
+
 var runtimeGOOS = runtime.GOOS
+var serviceWarningOutput io.Writer = os.Stderr
 var serviceUserHomeDir = os.UserHomeDir
 var serviceCurrentUser = user.Current
 var serviceExecutablePath = os.Executable
@@ -319,45 +326,59 @@ func serviceManagerOptedOut(p *paths.Paths) (bool, error) {
 
 // retireManagedService stops and removes the service an earlier start installed
 // for this root, so an opted-out daemon is not started again by the service
-// manager at the next login, and a later Stop shuts the detached daemon down
-// directly instead of going through a service that does not own it. It runs no
-// service-manager command that changes anything when no service is installed.
+// manager at the next login. It runs no service-manager command that changes
+// anything when no service is installed.
 //
-// Best-effort, like the legacy-artifact cleanup it also runs: a container can
-// see the unit file through a shared home directory without being able to reach
-// the manager that owns it, and that must not block the detached start. The
-// singleton lock still prevents two daemons from serving one root.
+// A definition is removed only after its service was stopped. A loaded service
+// keeps running, and being restarted, from the manager's memory without its
+// file, and the file is what lets a later Stop or Start find and retire it.
+//
+// Failure never blocks the detached start: a container can see the unit file
+// through a shared home directory without being able to reach the manager that
+// owns it. The singleton lock still prevents two daemons from serving one root.
 func retireManagedService(p *paths.Paths) {
+	var legacyErr, err error
 	switch runtimeGOOS {
 	case "darwin":
-		cleanupLegacyLaunchAgent(p)
+		legacyErr = cleanupLegacyLaunchAgent(p, true)
 	case "linux":
-		cleanupLegacySystemdUnit(p)
+		legacyErr = cleanupLegacySystemdUnit(p, true)
 	case "windows":
-		cleanupLegacyWindowsTask(p)
+		legacyErr = cleanupLegacyWindowsTask(p, true)
 	}
-	if !managedServiceInstalled(p) {
+	installed := managedServiceInstalled(p)
+	if installed {
+		err = stopAndRemoveManagedService(p)
+	}
+	if legacyErr == nil && err == nil {
+		if installed {
+			slog.Info("removed managed service for daemon.service_manager: never")
+		}
 		return
 	}
+	slog.Warn("retire managed service for daemon.service_manager: never", "error", errors.Join(legacyErr, err))
+	if legacyErr != nil || managedServiceInstalled(p) {
+		fmt.Fprintf(serviceWarningOutput, "warning: the daemon service is still installed because it could not be stopped and removed; %s\n", retireServiceAdvice)
+	}
+}
+
+func stopAndRemoveManagedService(p *paths.Paths) error {
 	if _, err := stopManagedService(p); err != nil {
-		slog.Warn("stop managed service before opted-out daemon start", "error", err)
-	} else if err := waitForManagedServiceExit(p, 5*time.Second); err != nil {
-		slog.Warn("wait for managed service exit before opted-out daemon start", "error", err)
+		return err
 	}
-	var err error
+	if err := waitForManagedServiceExit(p, 5*time.Second); err != nil {
+		return err
+	}
 	switch runtimeGOOS {
 	case "darwin":
-		err = removeLaunchAgent(p)
+		return removeLaunchAgent(p)
 	case "linux":
-		err = removeSystemdUserService(p)
+		return removeSystemdUserService(p)
 	case "windows":
-		err = removeWindowsTask(p)
+		return removeWindowsTask(p)
+	default:
+		return nil
 	}
-	if err != nil {
-		slog.Warn("remove managed service for daemon.service_manager: never", "error", err)
-		return
-	}
-	slog.Info("removed managed service for daemon.service_manager: never")
 }
 
 // serviceInstanceSuffix returns a short stable suffix derived from p.Root()

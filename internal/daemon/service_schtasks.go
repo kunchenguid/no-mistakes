@@ -62,7 +62,7 @@ func installWindowsTask(p *paths.Paths, exe string) error {
 	if _, err := serviceCommandRunner("schtasks", args...); err != nil {
 		return fmt.Errorf("schtasks create: %w", err)
 	}
-	cleanupLegacyWindowsTask(p)
+	_ = cleanupLegacyWindowsTask(p, false)
 	return nil
 }
 
@@ -121,13 +121,19 @@ func encodeUTF16LEWithBOM(s string) []byte {
 	return out
 }
 
-func cleanupLegacyWindowsTask(p *paths.Paths) {
+// cleanupLegacyWindowsTask deletes a task installed by a pre-scoping binary for
+// this root. With keepIfNotStopped, a failed stop keeps the task and is returned;
+// otherwise removal is best-effort.
+func cleanupLegacyWindowsTask(p *paths.Paths, keepIfNotStopped bool) error {
 	data, err := serviceCommandRunner("schtasks", "/Query", "/TN", legacyWindowsTaskName, "/XML")
 	if err != nil || !serviceDefinitionMatchesRoot(data, p) {
-		return
+		return nil
 	}
-	_, _ = serviceCommandRunner("schtasks", "/End", "/TN", legacyWindowsTaskName)
+	if _, err := serviceCommandRunner("schtasks", "/End", "/TN", legacyWindowsTaskName); err != nil && keepIfNotStopped {
+		return fmt.Errorf("stop legacy scheduled task: %w", err)
+	}
 	_, _ = serviceCommandRunner("schtasks", "/Delete", "/TN", legacyWindowsTaskName, "/F")
+	return nil
 }
 
 func startWindowsTask(p *paths.Paths) error {
