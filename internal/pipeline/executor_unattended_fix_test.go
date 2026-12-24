@@ -2,7 +2,9 @@ package pipeline
 
 import (
 	"context"
-	"maps"
+	"encoding/json"
+	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -11,49 +13,281 @@ import (
 	"github.com/kunchenguid/no-mistakes/internal/types"
 )
 
-type unattendedRecordingStep struct{ seen chan map[string]bool }
+const dispatchGate = `{"findings":[{"id":"ci-1","severity":"error","description":"preview","action":"auto-fix","category":"ci-check","check":"preview"},{"id":"ci-2","severity":"error","description":"build","action":"auto-fix","category":"ci-check","check":"build"}]}`
 
-func (s unattendedRecordingStep) Name() types.StepName { return types.StepCI }
-
-func (s unattendedRecordingStep) Execute(sctx *StepContext) (*StepOutcome, error) {
-	if sctx.Fixing {
-		findings, err := types.ParseFindingsJSON(sctx.PreviousFindings)
-		if err != nil {
-			return nil, err
-		}
-		chosen := make(map[string]bool)
-		for _, item := range findings.Items {
-			chosen[item.ID] = item.PersonChose
-		}
-		s.seen <- chosen
-	}
-	return &StepOutcome{}, nil
+// dispatchStep is a CI step that always observes two failing checks and
+// refuses the named ones for a repair nobody chose.
+type dispatchStep struct {
+	withhold     func(resolve int) []string
+	resolveErr   error
+	resolved     *[][]string // the selection each resolve was asked about
+	fixed        *[][]string // what each fix round was handed
+	observations *int
 }
 
-// Intent (issue #1794): a fix round resumed from a parked gate still knows which
-// of its findings a person chose, so only the others stay subject to
-// ci.report_only_checks. A later response never relabels an earlier choice.
-func TestExecutor_RecoveredFixRoundCarriesWhoChoseIt(t *testing.T) {
-	const findings = `{"findings":[{"id":"ci-1","severity":"error","description":"build","action":"auto-fix","category":"ci-check","check":"build"},{"id":"ci-2","severity":"error","description":"test","action":"auto-fix","category":"ci-check","check":"test"}]}`
+func newDispatchStep(withhold ...string) dispatchStep {
+	return dispatchStep{
+		withhold: func(int) []string { return withhold },
+		resolved: new([][]string), fixed: new([][]string), observations: new(int),
+	}
+}
+
+func (s dispatchStep) Name() types.StepName { return types.StepCI }
+
+func (s dispatchStep) Execute(sctx *StepContext) (*StepOutcome, error) {
+	if sctx.Fixing {
+		*s.fixed = append(*s.fixed, findingIDsInPayloadOrder(sctx.PreviousFindings))
+		return &StepOutcome{NeedsApproval: true, Findings: dispatchGate}, nil
+	}
+	*s.observations++
+	return &StepOutcome{NeedsApproval: true, AutoFixable: true, Findings: dispatchGate}, nil
+}
+
+func (s dispatchStep) ResolveDispatch(_ *StepContext, selected string) (Withheld, error) {
+	*s.resolved = append(*s.resolved, findingIDsInPayloadOrder(selected))
+	if s.resolveErr != nil {
+		return Withheld{}, s.resolveErr
+	}
+	var withheld Withheld
+	refused := s.withhold(len(*s.resolved))
+	for _, id := range findingIDsInPayloadOrder(selected) {
+		if slices.Contains(refused, id) {
+			withheld.IDs = append(withheld.IDs, id)
+		}
+	}
+	return withheld, nil
+}
+
+type dispatchRun struct {
+	t    *testing.T
+	exec *Executor
+	db   *db.DB
+	run  *db.Run
+	done chan error
+}
+
+func startDispatchRun(t *testing.T, step dispatchStep, budget int) dispatchRun {
+	t.Helper()
+	database, p, run, repo := setupTest(t)
+	cfg := &config.Config{AutoFix: config.AutoFix{CI: budget}}
+	r := dispatchRun{t: t, exec: NewExecutor(database, p, cfg, nil, []Step{step}, nil), db: database, run: run, done: make(chan error, 1)}
+	workDir := t.TempDir()
+	go func() { r.done <- r.exec.Execute(context.Background(), run, repo, workDir) }()
+	return r
+}
+
+// respond retries until a gate is parked, then returns what it answered.
+func (r dispatchRun) respond(action types.ApprovalAction, ids []string, unattended bool) (RespondDispositions, error) {
+	r.t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if r.exec.AwaitingApproval() {
+			return r.exec.RespondWithOverrides(types.StepCI, action, ids, nil, nil, nil, "", ResponseOptions{Unattended: unattended})
+		}
+		if time.Now().After(deadline) {
+			r.t.Fatal("the step never parked")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func (r dispatchRun) finish() {
+	r.t.Helper()
+	if _, err := r.respond(types.ActionAbort, nil, false); err != nil {
+		r.t.Fatal(err)
+	}
+	waitDone(r.t, r.done)
+}
+
+// recorded returns each round's recorded selection, in round order, and the
+// number of automatic attempts the run counted.
+func (r dispatchRun) recorded() (selections [][]string, autoFixes int) {
+	r.t.Helper()
+	steps, err := r.db.GetStepsByRun(r.run.ID)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	rounds, err := r.db.GetRoundsByStep(steps[0].ID)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	for _, round := range rounds {
+		if round.SelectedFindingIDs == nil {
+			continue
+		}
+		var ids []string
+		if err := json.Unmarshal([]byte(*round.SelectedFindingIDs), &ids); err != nil {
+			r.t.Fatal(err)
+		}
+		if len(ids) > 0 {
+			selections = append(selections, ids)
+		}
+	}
+	stats, err := r.db.StepRoundStats(steps[0].ID)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return selections, stats.AutoFixRounds
+}
+
+// Rule (issue #1794): dispatch is decided once, before a round is recorded or
+// charged. The fixer gets the selection minus what the step refused, a person's
+// selection is never put to the step, the record names exactly what was
+// dispatched, and an empty dispatch runs no fixer and spends no attempt.
+//
+// Every subset the step can refuse of a two-finding selection, made by the
+// automatic loop, by an unattended gate response and by a person.
+func TestExecutor_DispatchIsDecidedOnce(t *testing.T) {
+	both := []string{"ci-1", "ci-2"}
 	for _, tc := range []struct {
-		name       string
-		earlier    string // the selection the parked round already recorded
-		unattended bool
-		want       map[string]bool
+		withheld   []string
+		dispatched []string // for a selection nobody chose
 	}{
-		{name: "a person answers", want: map[string]bool{"ci-2": true}},
-		{name: "nobody answers", unattended: true, want: map[string]bool{"ci-2": false}},
-		{
-			name:       "a person's earlier choice survives an unattended answer",
-			earlier:    `{"findings":[{"id":"ci-1","severity":"error","description":"build","action":"auto-fix","category":"ci-check","check":"build","person_chose":true}]}`,
-			unattended: true,
-			want:       map[string]bool{"ci-1": true, "ci-2": false},
-		},
-		{
-			name:    "an earlier unattended choice stays unattended when a person answers",
-			earlier: `{"findings":[{"id":"ci-1","severity":"error","description":"build","action":"auto-fix","category":"ci-check","check":"build"}]}`,
-			want:    map[string]bool{"ci-1": false, "ci-2": true},
-		},
+		{nil, both},
+		{[]string{"ci-1"}, []string{"ci-2"}},
+		{[]string{"ci-2"}, []string{"ci-1"}},
+		{both, nil},
+	} {
+		for _, by := range []string{"the automatic loop", "an unattended response", "a person"} {
+			want := tc.dispatched
+			if by == "a person" {
+				want = both
+			}
+			t.Run(by+" refused "+jsonIDs(tc.withheld), func(t *testing.T) {
+				step := newDispatchStep(tc.withheld...)
+				budget := 0
+				if by == "the automatic loop" {
+					budget = 1
+				}
+				r := startDispatchRun(t, step, budget)
+				if budget == 0 {
+					dispositions, err := r.respond(types.ActionFix, both, by == "an unattended response")
+					if err != nil {
+						t.Fatal(err)
+					}
+					if !slices.Equal(dispositions.Fixed, want) || dispositions.NothingDispatched != (want == nil) {
+						t.Fatalf("dispositions = %+v, want fixed %v", dispositions, want)
+					}
+				}
+				r.finish()
+
+				var rounds [][]string
+				if want != nil {
+					rounds = [][]string{want}
+				}
+				if !equalIDLists(*step.fixed, rounds) {
+					t.Fatalf("fix rounds = %v, want %v", *step.fixed, rounds)
+				}
+				selections, autoFixes := r.recorded()
+				if !equalIDLists(selections, rounds) {
+					t.Fatalf("recorded selections = %v, want %v", selections, rounds)
+				}
+				wantAuto := 0
+				if budget == 1 && want != nil {
+					wantAuto = 1
+				}
+				if autoFixes != wantAuto {
+					t.Fatalf("automatic attempts = %d, want %d", autoFixes, wantAuto)
+				}
+				if by == "a person" && len(*step.resolved) != 0 {
+					t.Fatalf("a person's selection was put to the step: %v", *step.resolved)
+				}
+				// An empty dispatch observes again, once.
+				observations := 1
+				if want == nil {
+					observations = 2
+				}
+				if *step.observations != observations {
+					t.Fatalf("observations = %d, want %d", *step.observations, observations)
+				}
+			})
+		}
+	}
+}
+
+// Intent (issue #1794): a repair withheld whole leaves the automatic attempt for
+// the next required failure.
+func TestExecutor_EmptyDispatchKeepsTheAttempt(t *testing.T) {
+	step := newDispatchStep()
+	step.withhold = func(resolve int) []string {
+		if resolve == 1 {
+			return []string{"ci-1", "ci-2"}
+		}
+		return nil
+	}
+	r := startDispatchRun(t, step, 1)
+	r.finish()
+	selections, autoFixes := r.recorded()
+	want := [][]string{{"ci-1", "ci-2"}}
+	if !equalIDLists(*step.fixed, want) || !equalIDLists(selections, want) || autoFixes != 1 {
+		t.Fatalf("fix rounds = %v, recorded = %v, attempts = %d, want one of both", *step.fixed, selections, autoFixes)
+	}
+}
+
+// Intent (issue #1794): the fresh observation gets no new idle clock for ever. A
+// second empty unattended request in a row is refused and the gate stays.
+func TestExecutor_SecondEmptyUnattendedFixIsRefused(t *testing.T) {
+	step := newDispatchStep("ci-1", "ci-2")
+	r := startDispatchRun(t, step, 0)
+	if _, err := r.respond(types.ActionFix, []string{"ci-1", "ci-2"}, true); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for len(*step.resolved) < 1 || *step.observations < 2 {
+		if time.Now().After(deadline) {
+			t.Fatal("the step never observed again")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	_, err := r.respond(types.ActionFix, []string{"ci-1", "ci-2"}, true)
+	var refusal *RespondRefusal
+	if !errors.As(err, &refusal) {
+		t.Fatalf("err = %v, want a refusal that leaves the gate parked", err)
+	}
+	r.finish()
+	if *step.observations != 2 || len(*step.fixed) != 0 {
+		t.Fatalf("observations = %d, fix rounds = %v, want 2 and none", *step.observations, *step.fixed)
+	}
+}
+
+// Intent (issue #1794): what may be repaired is unknown when the provider cannot
+// be read, so nothing unattended is dispatched and a person can still choose.
+func TestExecutor_UnreadableDispatchWaitsForAPerson(t *testing.T) {
+	for _, budget := range []int{0, 1} {
+		step := newDispatchStep()
+		step.resolveErr = errors.New("provider unavailable")
+		r := startDispatchRun(t, step, budget)
+		if budget == 0 {
+			var refusal *RespondRefusal
+			if _, err := r.respond(types.ActionFix, []string{"ci-1", "ci-2"}, true); !errors.As(err, &refusal) {
+				t.Fatalf("err = %v, want a refusal", err)
+			}
+		}
+		if _, err := r.respond(types.ActionFix, []string{"ci-1", "ci-2"}, false); err != nil {
+			t.Fatal(err)
+		}
+		r.finish()
+		selections, autoFixes := r.recorded()
+		want := [][]string{{"ci-1", "ci-2"}}
+		if !equalIDLists(*step.fixed, want) || !equalIDLists(selections, want) || autoFixes != 0 {
+			t.Fatalf("budget %d: fix rounds = %v, recorded = %v, attempts = %d, want only the person's", budget, *step.fixed, selections, autoFixes)
+		}
+	}
+}
+
+// Intent (issue #1794): at a gate recovered after a daemon stop, a selection
+// recorded earlier stands, only the new unattended selection is decided, and an
+// empty request observes again.
+func TestExecutor_RecoveredGateDecidesOnlyTheNewSelection(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		earlier      bool // a person chose ci-1 before the stop
+		resolved     [][]string
+		fixed        [][]string
+		observations int
+	}{
+		{name: "an earlier choice stands", earlier: true, resolved: [][]string{{"ci-2"}}, fixed: [][]string{{"ci-1"}}},
+		{name: "an empty request observes again", resolved: [][]string{{"ci-1", "ci-2"}}, observations: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			database, p, run, repo := setupTest(t)
@@ -67,19 +301,21 @@ func TestExecutor_RecoveredFixRoundCarriesWhoChoseIt(t *testing.T) {
 			if err := database.StartStep(stepResult.ID); err != nil {
 				t.Fatal(err)
 			}
-			if err := database.SetStepFindings(stepResult.ID, findings); err != nil {
+			if err := database.SetStepFindings(stepResult.ID, dispatchGate); err != nil {
 				t.Fatal(err)
 			}
-			parked := findings
+			parked := dispatchGate
 			round, err := database.InsertStepRound(stepResult.ID, 1, "initial", &parked, nil, 25)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if tc.earlier != "" {
-				selected := `["ci-1"]`
-				if err := database.SetStepRoundUserDecision(round.ID, &selected, db.RoundSelectionSourceUser, &tc.earlier); err != nil {
+			respondIDs := []string{"ci-1", "ci-2"}
+			if tc.earlier {
+				selected, chosen := `["ci-1"]`, filterFindingsJSON(dispatchGate, []string{"ci-1"})
+				if err := database.SetStepRoundUserDecision(round.ID, &selected, db.RoundSelectionSourceUser, &chosen); err != nil {
 					t.Fatal(err)
 				}
+				respondIDs = []string{"ci-2"}
 			}
 			if err := database.UpdateStepStatusWithDuration(stepResult.ID, types.StepStatusAwaitingApproval, 25); err != nil {
 				t.Fatal(err)
@@ -92,199 +328,26 @@ func TestExecutor_RecoveredFixRoundCarriesWhoChoseIt(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			step := unattendedRecordingStep{seen: make(chan map[string]bool, 1)}
-			exec := NewExecutor(database, p, nil, nil, []Step{step}, nil)
-			done := make(chan error, 1)
-			go func() { done <- exec.Resume(context.Background(), run, repo, t.TempDir()) }()
-			// An earlier selection is already decided, so only an undecided
-			// finding can be declined.
-			ignore := []string{"ci-1"}
-			if tc.earlier != "" {
-				ignore = nil
+			step := newDispatchStep("ci-1", "ci-2")
+			r := dispatchRun{t: t, exec: NewExecutor(database, p, &config.Config{}, nil, []Step{step}, nil), db: database, run: run, done: make(chan error, 1)}
+			workDir := t.TempDir()
+			go func() { r.done <- r.exec.Resume(context.Background(), run, repo, workDir) }()
+			if _, err := r.respond(types.ActionFix, respondIDs, true); err != nil {
+				t.Fatal(err)
 			}
-			deadline := time.Now().Add(5 * time.Second)
-			for {
-				_, err := exec.RespondWithOverrides(types.StepCI, types.ActionFix, []string{"ci-2"}, ignore, nil, nil, "", ResponseOptions{Unattended: tc.unattended})
-				if err == nil {
-					break
-				}
-				if time.Now().After(deadline) {
-					t.Fatalf("recovered gate never accepted the fix: %v", err)
-				}
-				time.Sleep(10 * time.Millisecond)
-			}
-			if err := waitDone(t, done); err != nil {
-				t.Fatalf("resume: %v", err)
-			}
-			if got := <-step.seen; !maps.Equal(got, tc.want) {
-				t.Fatalf("person-chosen marks = %v, want %v", got, tc.want)
+			r.finish()
+			if !equalIDLists(*step.resolved, tc.resolved) || !equalIDLists(*step.fixed, tc.fixed) || *step.observations != tc.observations {
+				t.Fatalf("resolved %v, fixed %v, observations %d; want %v, %v, %d", *step.resolved, *step.fixed, *step.observations, tc.resolved, tc.fixed, tc.observations)
 			}
 		})
 	}
 }
 
-// withholdingStep is a CI step whose first repair withholds some of what the
-// executor selected, the way a fresh report-only answer does, and then observes
-// another required failure.
-type withholdingStep struct {
-	database *db.DB
-	withheld []string
-	fixes    *int
+func equalIDLists(a, b [][]string) bool {
+	return slices.EqualFunc(a, b, func(x, y []string) bool { return slices.Equal(x, y) })
 }
 
-func (s withholdingStep) Name() types.StepName { return types.StepCI }
-
-func (s withholdingStep) Execute(sctx *StepContext) (*StepOutcome, error) {
-	if sctx.Fixing {
-		*s.fixes++
-		if *s.fixes == 1 && s.withheld != nil {
-			rounds, err := s.database.GetRoundsByStep(sctx.StepResultID)
-			if err != nil {
-				return nil, err
-			}
-			if err := s.database.SetStepRoundWithheldFindings(rounds[len(rounds)-1].ID, s.withheld); err != nil {
-				return nil, err
-			}
-		}
-	}
-	return &StepOutcome{NeedsApproval: true, AutoFixable: true, Findings: `{"findings":[{"id":"ci-1","severity":"error","description":"preview","action":"auto-fix","category":"ci-check","check":"preview"},{"id":"ci-2","severity":"error","description":"build","action":"auto-fix","category":"ci-check","check":"build"}]}`}, nil
-}
-
-func reportOnlyBudgetConfig() *config.Config {
-	return &config.Config{AutoFix: config.AutoFix{CI: 1}, CI: config.CI{ReportOnlyChecks: []string{"preview"}}}
-}
-
-// Intent (issue #1794): a listed optional check spends none of auto_fix.ci. A
-// repair that withheld everything it selected leaves the attempt for a later
-// required failure; a repair that sent anything to the fixer spent it.
-func TestExecutor_WhollyWithheldRepairSpendsNoAttempt(t *testing.T) {
-	for _, tc := range []struct {
-		name     string
-		withheld []string
-		fixes    int
-	}{
-		{name: "the whole selection", withheld: []string{"ci-1", "ci-2"}, fixes: 2},
-		{name: "part of the selection", withheld: []string{"ci-1"}, fixes: 1},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			database, p, run, repo := setupTest(t)
-			fixes := 0
-			step := withholdingStep{database: database, withheld: tc.withheld, fixes: &fixes}
-			exec := NewExecutor(database, p, reportOnlyBudgetConfig(), nil, []Step{step}, nil)
-			done := make(chan error, 1)
-			go func() { done <- exec.Execute(context.Background(), run, repo, t.TempDir()) }()
-			deadline := time.Now().Add(5 * time.Second)
-			for {
-				if err := exec.Respond(types.StepCI, types.ActionAbort, nil); err == nil {
-					break
-				}
-				if time.Now().After(deadline) {
-					t.Fatal("the step never parked")
-				}
-				time.Sleep(10 * time.Millisecond)
-			}
-			waitDone(t, done)
-			if fixes != tc.fixes {
-				t.Fatalf("fix rounds = %d, want %d", fixes, tc.fixes)
-			}
-			results, err := database.GetStepsByRun(run.ID)
-			if err != nil {
-				t.Fatal(err)
-			}
-			stats, err := database.StepRoundStats(results[0].ID)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if stats.AutoFixRounds != 1 {
-				t.Fatalf("attempts counted = %d, want the one that reached the fixer", stats.AutoFixRounds)
-			}
-			recovered, err := exec.durableExecutionState(results[0].ID)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if recovered.autoFixAttempts != 1 {
-				t.Fatalf("recovered attempts = %d, want 1", recovered.autoFixAttempts)
-			}
-		})
-	}
-}
-
-// Intent (issue #1794): a gate recovered after a daemon stop counts the same
-// attempts as the run that parked it.
-func TestExecutor_RecoveredGateDoesNotChargeAWithheldRepair(t *testing.T) {
-	const findings = `{"findings":[{"id":"ci-1","severity":"error","description":"preview","action":"auto-fix","category":"ci-check","check":"preview"},{"id":"ci-2","severity":"error","description":"build","action":"auto-fix","category":"ci-check","check":"build"}]}`
-	for _, tc := range []struct {
-		name     string
-		withheld []string
-		fixes    int
-	}{
-		{name: "the whole selection", withheld: []string{"ci-1", "ci-2"}, fixes: 2},
-		{name: "part of the selection", withheld: []string{"ci-1"}, fixes: 1},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			database, p, run, repo := setupTest(t)
-			if err := database.UpdateRunStatus(run.ID, types.RunRunning); err != nil {
-				t.Fatal(err)
-			}
-			stepResult, err := database.InsertStepResult(run.ID, types.StepCI)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := database.StartStep(stepResult.ID); err != nil {
-				t.Fatal(err)
-			}
-			if err := database.SetStepFindings(stepResult.ID, findings); err != nil {
-				t.Fatal(err)
-			}
-			observed := findings
-			selecting, err := database.InsertStepRound(stepResult.ID, 1, "initial", &observed, nil, 25)
-			if err != nil {
-				t.Fatal(err)
-			}
-			selected := `["ci-1","ci-2"]`
-			if err := database.SetStepRoundSelection(selecting.ID, &selected, db.RoundSelectionSourceAutoFix); err != nil {
-				t.Fatal(err)
-			}
-			if err := database.SetStepRoundWithheldFindings(selecting.ID, tc.withheld); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := database.InsertStepRound(stepResult.ID, 2, "auto_fix", &observed, nil, 25); err != nil {
-				t.Fatal(err)
-			}
-			if err := database.UpdateStepStatusWithDuration(stepResult.ID, types.StepStatusAwaitingApproval, 25); err != nil {
-				t.Fatal(err)
-			}
-			if err := database.SetRunAwaitingAgent(run.ID); err != nil {
-				t.Fatal(err)
-			}
-			run, err = database.GetRun(run.ID)
-			if err != nil {
-				t.Fatal(err)
-			}
-
-			fixes := 0
-			exec := NewExecutor(database, p, reportOnlyBudgetConfig(), nil, []Step{withholdingStep{database: database, fixes: &fixes}}, nil)
-			done := make(chan error, 1)
-			go func() { done <- exec.Resume(context.Background(), run, repo, t.TempDir()) }()
-			respond := func(action types.ApprovalAction, ids []string) {
-				deadline := time.Now().Add(5 * time.Second)
-				for {
-					err := exec.Respond(types.StepCI, action, ids)
-					if err == nil {
-						return
-					}
-					if time.Now().After(deadline) {
-						t.Fatalf("the gate never accepted %s: %v", action, err)
-					}
-					time.Sleep(10 * time.Millisecond)
-				}
-			}
-			respond(types.ActionFix, []string{"ci-1", "ci-2"})
-			respond(types.ActionAbort, nil)
-			waitDone(t, done)
-			if fixes != tc.fixes {
-				t.Fatalf("fix rounds after recovery = %d, want %d", fixes, tc.fixes)
-			}
-		})
-	}
+func jsonIDs(ids []string) string {
+	encoded, _ := json.Marshal(ids)
+	return string(encoded)
 }

@@ -507,8 +507,11 @@ type RespondResult struct {
 	Fixed   []string `json:"fixed,omitempty"`
 	Ignored []string `json:"ignored,omitempty"`
 	Kept    []string `json:"kept,omitempty"`
-	Refusal string   `json:"refusal,omitempty"`
-	Missing []string `json:"missing,omitempty"`
+	// NothingDispatched reports an unattended fix request withheld whole; no
+	// fixer runs for it.
+	NothingDispatched bool     `json:"nothing_dispatched,omitempty"`
+	Refusal           string   `json:"refusal,omitempty"`
+	Missing           []string `json:"missing,omitempty"`
 	// DeclinedEarlierFix names the findings the response tried to decline that
 	// an earlier round of the same step already chose to fix. Reverting an
 	// applied fix is out of scope for a gate response, so the response was

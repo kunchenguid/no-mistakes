@@ -1257,9 +1257,11 @@ A listed check that fails, including during GitHub's job setup, and that the pul
 
 The setting never covers a required check. A listed check keeps normal handling, and the step logs a warning, unless GitHub positively reports it as not required for this pull request. Other providers do not report that, so the list has no effect on them.
 
-`axi run --yes` and yolo mode never send a report-only failure to the fixer. A listed check that keeps normal handling is not report-only. When nothing else at the gate needs a fix, they accept the gate with the failure recorded. A person can still choose the finding and answer `fix`.
+`axi run --yes` and yolo mode never send a report-only failure to the fixer. When nothing else at the gate is left to act on, they also do not approve it: the gate waits for your response, at a fix review too. You can choose the finding and answer `fix`, or approve.
 
-A repair nobody chose checks GitHub again before it starts. A listed check that is no longer required is left out, stays reported, and is not recorded as repaired. A repair that leaves out everything it selected spends no `auto_fix.ci` attempt. A listed check whose job was replaced, or whose pull request head moved, waits for a new observation.
+Before a repair that nobody chose is recorded, the pipeline checks GitHub again. A listed check that is no longer required is left out and stays reported. So is a listed check whose job was replaced, or whose pull request head moved. A repair that leaves out everything does not count as an `auto_fix.ci` attempt or as the one `--yes` or yolo fix. The step then observes the checks once more, and waits for a person if it still has nothing to send.
+
+[`ci.rerun_transient`](#cirerun_transient) does not rerun a listed setup failure that is not required. It parks as it stands.
 
 It is not accepted in the global config, since check names belong to one repository.
 

@@ -150,3 +150,102 @@ func TestDriveRun_YesKeepsAnEarlierReportOnlyChoice(t *testing.T) {
 		t.Fatalf("accepted response = %+v, want an unattended fix of ci-2 that omits ci-1", last)
 	}
 }
+
+// Intent (issue #1794): --yes waits for a person when only report-only checks are
+// left, and a fix the daemon withheld whole does not use up its one fix.
+func TestDriveRun_YesAroundReportOnlyChecks(t *testing.T) {
+	const reportOnly = `{"findings":[{"id":"ci-1","severity":"warning","description":"preview","action":"ask-user","category":"ci-report-only","check":"preview"}]}`
+	const failing = `{"findings":[{"id":"ci-2","severity":"error","description":"build","action":"auto-fix","category":"ci-check","check":"build"}]}`
+	gate := func(status types.StepStatus, rounds int, findings string) *ipc.RunInfo {
+		return &ipc.RunInfo{ID: "run-1", Status: types.RunRunning, Steps: []ipc.StepResultInfo{{StepName: types.StepCI, Status: status, RoundCount: rounds, FindingsJSON: &findings}}}
+	}
+	finished := &ipc.RunInfo{ID: "run-1", Status: types.RunCompleted}
+	for _, tc := range []struct {
+		name     string
+		runs     []*ipc.RunInfo
+		withheld bool // the daemon dispatches nothing from the first fix
+		want     []types.ApprovalAction
+		last     *ipc.RunInfo
+	}{
+		{name: "report-only alone waits", runs: []*ipc.RunInfo{gate(types.StepStatusAwaitingApproval, 1, reportOnly)}},
+		{name: "report-only alone waits after a fix", runs: []*ipc.RunInfo{gate(types.StepStatusFixReview, 2, reportOnly)}},
+		{
+			name: "a dispatched fix is not repeated",
+			runs: []*ipc.RunInfo{gate(types.StepStatusAwaitingApproval, 1, failing), gate(types.StepStatusAwaitingApproval, 2, failing), finished},
+			want: []types.ApprovalAction{types.ActionFix, types.ActionApprove},
+			last: finished,
+		},
+		{
+			name:     "a withheld fix is still available",
+			withheld: true,
+			runs:     []*ipc.RunInfo{gate(types.StepStatusAwaitingApproval, 1, failing), gate(types.StepStatusAwaitingApproval, 2, failing), finished},
+			want:     []types.ApprovalAction{types.ActionFix, types.ActionFix},
+			last:     finished,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			socketPath := filepath.Join(makeSocketSafeTempDir(t), "yes.sock")
+			srv := ipc.NewServer()
+			var mu sync.Mutex
+			var actions []types.ApprovalAction
+			srv.Handle(ipc.MethodRespond, func(_ context.Context, raw json.RawMessage) (interface{}, error) {
+				var params ipc.RespondParams
+				if err := json.Unmarshal(raw, &params); err != nil {
+					return nil, err
+				}
+				mu.Lock()
+				defer mu.Unlock()
+				actions = append(actions, params.Action)
+				return &ipc.RespondResult{OK: true, NothingDispatched: tc.withheld && len(actions) == 1}, nil
+			})
+			done := make(chan error, 1)
+			go func() { done <- srv.Serve(socketPath) }()
+			t.Cleanup(func() {
+				srv.Close()
+				select {
+				case <-done:
+				case <-time.After(5 * time.Second):
+					t.Error("IPC server did not stop")
+				}
+			})
+			var client *ipc.Client
+			deadline := time.Now().Add(5 * time.Second)
+			for client == nil {
+				dialed, err := ipc.Dial(socketPath)
+				if err == nil {
+					client = dialed
+				} else if time.Now().After(deadline) {
+					t.Fatalf("IPC server did not become ready: %v", err)
+				} else {
+					time.Sleep(10 * time.Millisecond)
+				}
+			}
+			defer client.Close()
+
+			events := make(chan ipc.Event)
+			close(events)
+			subscriptions := []scriptedSubscription{{events: events}}
+			for range tc.runs {
+				subscriptions = append(subscriptions, scriptedSubscription{events: events})
+			}
+			source := &scriptedRunStateSource{subscriptions: subscriptions, runs: slices.Clone(tc.runs)}
+			reconciler := newRunReconciler(source, "run-1")
+			defer reconciler.Close()
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			run, _, err := driveRunWithReconciler(ctx, io.Discard, client, reconciler, "run-1", true)
+			last := tc.last
+			if last == nil {
+				last = tc.runs[0]
+			}
+			if err != nil || run != last {
+				t.Fatalf("run = %+v err = %v, want %+v", run, err, last)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if !slices.Equal(actions, tc.want) {
+				t.Fatalf("responses = %v, want %v", actions, tc.want)
+			}
+		})
+	}
+}

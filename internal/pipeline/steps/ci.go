@@ -551,7 +551,6 @@ func (s *CIStep) Execute(sctx *pipeline.StepContext) (outcome *pipeline.StepOutc
 	mergeabilityBlockedReason := ""
 	var timeoutFailingChecks []scm.CheckTarget
 	var timeoutChecks []scm.Check
-	var timeoutMissingReruns []string
 	lastCheckHeadSHA := sctx.Run.HeadSHA
 	var timeoutExternalReviews []scm.Check
 	timeoutMergeConflict := false
@@ -566,10 +565,9 @@ func (s *CIStep) Execute(sctx *pipeline.StepContext) (outcome *pipeline.StepOutc
 		}
 		sctx.Log("CI timeout reached")
 		var outcome *pipeline.StepOutcome
-		if len(timeoutFailingChecks) > 0 || len(timeoutMissingReruns) > 0 || timeoutMergeConflict {
+		if len(timeoutFailingChecks) > 0 || timeoutMergeConflict {
 			logListedRequiredChecks(sctx, timeoutChecks)
 			outcome = ciFailureOutcome(timeoutFailingChecks, timeoutChecks, reportOnlyChecks(sctx), timeoutMergeConflict, "CI timed out with known failures still present")
-			outcome = withMissingReruns(outcome, timeoutMissingReruns)
 		} else if mergeabilityBlockedReason != "" {
 			outcome = ciMergeabilityOutcome("mergeability check timed out", mergeabilityBlockedReason)
 		} else {
@@ -577,7 +575,7 @@ func (s *CIStep) Execute(sctx *pipeline.StepContext) (outcome *pipeline.StepOutc
 		}
 		if len(timeoutExternalReviews) > 0 {
 			external := ciObservationFindings(ciIssues{requiredReviews: requiredReviews(sctx), checks: timeoutExternalReviews, failing: failingCheckNames(timeoutExternalReviews)})
-			if len(timeoutFailingChecks) > 0 || len(timeoutMissingReruns) > 0 || timeoutMergeConflict || mergeabilityBlockedReason != "" {
+			if len(timeoutFailingChecks) > 0 || timeoutMergeConflict || mergeabilityBlockedReason != "" {
 				prior, _ := types.ParseFindingsJSON(outcome.Findings)
 				external.Items = append(prior.Items, external.Items...)
 				external.Summary = prior.Summary + "; " + external.Summary
@@ -722,7 +720,6 @@ func (s *CIStep) Execute(sctx *pipeline.StepContext) (outcome *pipeline.StepOutc
 		checks, observedHead, _, err := getCIChecks(ctx, host, pr)
 		if observedHead != "" && observedHead != lastCheckHeadSHA {
 			timeoutFailingChecks = nil
-			timeoutMissingReruns = nil
 			lastCheckHeadSHA = observedHead
 		}
 		if err == nil {
@@ -748,7 +745,6 @@ func (s *CIStep) Execute(sctx *pipeline.StepContext) (outcome *pipeline.StepOutc
 				// previous observation was for a different head.
 				consecutiveCheckErrs = 0
 				timeoutFailingChecks = nil
-				timeoutMissingReruns = nil
 				if err := logStatus(fmt.Sprintf("%s%v", cimonitor.ChecksHeadWaitingPrefix, err)); err != nil {
 					return nil, err
 				}
@@ -877,8 +873,8 @@ func (s *CIStep) Execute(sctx *pipeline.StepContext) (outcome *pipeline.StepOutc
 			reportedIssues := mergeCheckNames(failing, unresolvedCancelled)
 			timeoutFailingChecks = terminalCheckTargetsForNames(checks, mergeCheckNames(reportedIssues, awaitingRerun))
 			// A setup failure sits in the cancel bucket, so no name list holds
-			// it until its rerun is accounted for. A timeout before then must
-			// still report it, not hand it to the repair.
+			// it while other checks are pending. A timeout then must still
+			// report it.
 			for _, check := range checks {
 				target := scm.CheckTarget{Name: check.Name, ProviderID: check.ProviderID}
 				if check.PreRunFailure && reportOnlyCheck(reportOnlyChecks(sctx), check) && !slices.Contains(timeoutFailingChecks, target) {
@@ -886,7 +882,6 @@ func (s *CIStep) Execute(sctx *pipeline.StepContext) (outcome *pipeline.StepOutc
 				}
 			}
 			timeoutChecks = checks
-			timeoutMissingReruns = s.transientReruns.missingOptionalSetupReruns(mergeCheckNames(reportedIssues, awaitingRerun), checks, reportOnlyChecks(sctx))
 			// Synthetic review requirements are decisions, including at timeout;
 			// never hand their IDs to the generic job-repair outcome.
 			for _, check := range checks {
@@ -983,7 +978,6 @@ func (s *CIStep) Execute(sctx *pipeline.StepContext) (outcome *pipeline.StepOutc
 						unresolvedCancelled: unresolvedCancelled,
 						mergeConflict:       mergeConflict,
 						reruns:              s.transientReruns.used,
-						optionalSetupRerun:  s.transientReruns.rerunOfOptionalSetupFailure,
 						botComments:         reviewBotComments(sctx, host, pr, checks),
 						greenBots:           reviewBotCommentsAlways(sctx),
 					})

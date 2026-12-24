@@ -1407,7 +1407,13 @@ func driveRunScoped(ctx context.Context, progress io.Writer, client *ipc.Client,
 				fmt.Fprintf(progress, "%s: unvalidated work in the run worktree requires an explicit response; --yes leaves this gate awaiting a response\n", gate.Name)
 				return run, false, nil
 			}
-			gateKey := gate.Name + "\x00" + gate.Status
+			if parked, err := types.ParseFindingsJSON(gate.FindingsJSON); err == nil && types.OnlyReportOnlyRemains(parked) {
+				fmt.Fprintf(progress, "%s: only report-only checks are failing; --yes leaves this gate awaiting a response\n", gate.Name)
+				return run, false, nil
+			}
+			// The round count tells a re-park after a new observation from a
+			// duplicate event for the gate just answered.
+			gateKey := fmt.Sprintf("%s\x00%s\x00%d", gate.Name, gate.Status, gate.RoundCount)
 			if pendingGate == gateKey {
 				// Duplicate or delayed events can race persistence after a response.
 				// Keep waiting for an authoritative transition rather than answering
@@ -1415,18 +1421,18 @@ func driveRunScoped(ctx context.Context, progress io.Writer, client *ipc.Client,
 				continue
 			}
 			action, findingIDs, ignoreIDs := gateResolution(gate, fixedSteps[gate.Name])
-			if action == types.ActionFix {
-				fixedSteps[gate.Name] = true
-			}
 			result, err := sendRespond(client, runID, types.StepName(gate.Name), action, findingIDs, ignoreIDs, nil, nil, "", types.ResponseOriginAutoYes)
 			if err != nil && len(result.DeclinedEarlierFix) > 0 {
 				// A recovered gate keeps a fix chosen before the daemon
 				// stopped, so those findings are omitted, never declined.
 				ignoreIDs = slices.DeleteFunc(ignoreIDs, func(id string) bool { return slices.Contains(result.DeclinedEarlierFix, id) })
-				_, err = sendRespond(client, runID, types.StepName(gate.Name), action, findingIDs, ignoreIDs, nil, nil, "", types.ResponseOriginAutoYes)
+				result, err = sendRespond(client, runID, types.StepName(gate.Name), action, findingIDs, ignoreIDs, nil, nil, "", types.ResponseOriginAutoYes)
 			}
 			if err != nil {
 				return nil, false, fmt.Errorf("auto-resolve %s: %w", gate.Name, err)
+			}
+			if action == types.ActionFix && !result.NothingDispatched {
+				fixedSteps[gate.Name] = true
 			}
 			pendingGate = gateKey
 			continue

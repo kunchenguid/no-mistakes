@@ -103,7 +103,7 @@ func CIFalseNegativesFromRun(database *db.DB, runID string) ([]FindingGold, erro
 		if round.SelectionSource == nil || (*round.SelectionSource != db.RoundSelectionSourceAutoFix && *round.SelectionSource != db.RoundSelectionSourceUser) {
 			continue
 		}
-		selected := parseSelectedFindingIDs(*round.DispatchedFindingIDs())
+		selected := parseSelectedFindingIDs(*round.SelectedFindingIDs)
 		if len(selected) == 0 {
 			continue
 		}

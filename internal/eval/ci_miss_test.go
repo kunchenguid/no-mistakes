@@ -325,8 +325,7 @@ func TestCIFalseNegativesFromRun_ExcludesReportOnlySetupFailure(t *testing.T) {
 	}
 	mixed := `{"findings":[
 		{"id":"ci-1","severity":"warning","action":"ask-user","category":"ci-report-only","check":"preview","description":"preview failed its own step"},
-		{"id":"ci-2","severity":"warning","action":"ask-user","category":"ci-transient-report-only","check":"deploy","description":"deploy failed during setup"},
-		{"id":"ci-3","severity":"warning","action":"auto-fix","category":"ci-check","check":"lint","description":"lint dropped before the repair"}
+		{"id":"ci-2","severity":"warning","action":"ask-user","category":"ci-transient-report-only","check":"deploy","description":"deploy failed during setup"}
 	]}`
 	if _, err := sourceDB.InsertStepRound(steps[len(steps)-1].ID, 3, "auto_fix", &mixed, nil, 10); err != nil {
 		t.Fatal(err)
@@ -335,11 +334,8 @@ func TestCIFalseNegativesFromRun_ExcludesReportOnlySetupFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	selected := `["ci-1","ci-2","ci-3"]`
+	selected := `["ci-1","ci-2"]`
 	if err := sourceDB.SetStepRoundSelection(rounds[2].ID, &selected, db.RoundSelectionSourceUser); err != nil {
-		t.Fatal(err)
-	}
-	if err := sourceDB.SetStepRoundWithheldFindings(rounds[2].ID, []string{"ci-3"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := sourceDB.InsertStepRoundWithRepair(steps[len(steps)-1].ID, 4, "auto_fix", nil, nil, true, 10); err != nil {
@@ -354,7 +350,7 @@ func TestCIFalseNegativesFromRun_ExcludesReportOnlySetupFailure(t *testing.T) {
 	for _, g := range gold {
 		descriptions = append(descriptions, g.Description)
 	}
-	if !slices.Contains(descriptions, "preview failed its own step") || slices.Contains(descriptions, "deploy failed during setup") || slices.Contains(descriptions, "lint dropped before the repair") {
-		t.Fatalf("gold = %v, want the real miss, not the setup failure or the dropped check", descriptions)
+	if !slices.Contains(descriptions, "preview failed its own step") || slices.Contains(descriptions, "deploy failed during setup") {
+		t.Fatalf("gold = %v, want the real miss, not the setup failure", descriptions)
 	}
 }

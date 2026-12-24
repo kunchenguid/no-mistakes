@@ -151,6 +151,9 @@ func (m Model) maybeAutoApproveCmd() tea.Cmd {
 	if pipeline.HasUnreadableReviewQuestionHistory(m.stepFindings[step.StepName]) {
 		return nil
 	}
+	if types.OnlyReportOnlyRemains(types.Findings{Items: m.findingItems(step.StepName)}) {
+		return nil
+	}
 	if !m.approvalReady(step) {
 		return nil
 	}
@@ -243,7 +246,13 @@ func (m Model) respondAs(action types.ApprovalAction, unattended bool) tea.Cmd {
 			if result.Help != "" {
 				message = message + " - " + result.Help
 			}
+			if unattended {
+				return yoloRefusedMsg{step: step.StepName, err: errors.New(message)}
+			}
 			return errMsg{errors.New(message)}
+		}
+		if result.NothingDispatched {
+			return yoloUndispatchedMsg{step: step.StepName}
 		}
 		return nil
 	}

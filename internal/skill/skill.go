@@ -409,7 +409,8 @@ or ` + "`axi respond`" + `. For eligible gates, it treats actionable findings - 
 fix round, accepts the resulting fix review, and approves gates with only
 ` + "`no-op`" + ` findings. A ` + "`ci-report-only`" + ` or
 ` + "`ci-transient-report-only`" + ` finding (a listed check that is not required)
-is never selected. Only use it when the user has asked
+is never selected, and a gate with nothing else to act on waits for an explicit
+response, after a fix round too. Only use it when the user has asked
 you to drive the whole run without checking back.
 
 A ` + "`protected-path-refusal`" + ` gate still requires an explicit operator response

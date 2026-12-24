@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"slices"
 	"strings"
 	"unicode"
 
@@ -89,14 +88,7 @@ func (s *CIStep) repairFromFindings(sctx *pipeline.StepContext, host scm.Host, p
 		}
 	}
 	failingTargets := ciFixTargetsFromFindings(failingFindings)
-	hadFailing := len(failingTargets.Checks) > 0
-	// A selection nobody made stays subject to the report-only list: the
-	// provider may have stopped requiring a check since it was observed. Only
-	// GitHub answers that, so the list changes nothing elsewhere.
-	unchosen := func(finding Finding) bool {
-		return host.Provider() == scm.ProviderGitHub && !finding.PersonChose && isCheckFinding(finding) && slices.Contains(reportOnlyChecks(sctx), finding.Check)
-	}
-	if hadFailing || slices.ContainsFunc(targets.Findings.Items, unchosen) {
+	if len(failingTargets.Checks) > 0 {
 		expectedHeadSHA, err := stepGitHeadSHA(sctx)
 		if err != nil {
 			return nil, fmt.Errorf("resolve head before snapshotting selected CI checks: %w", err)
@@ -108,44 +100,9 @@ func (s *CIStep) repairFromFindings(sctx *pipeline.StepContext, host scm.Host, p
 		case moved && !pluginContractBroken(err):
 			sctx.Log("selected CI checks are stale; waiting for current checks before repair")
 			failingTargets.Checks = nil
-			// Nothing was re-read, so what each check is stays as observed.
-			if err := withholdFindings(sctx, &targets, unchosen, func(finding Finding) (Finding, bool) {
-				finding.Description += " (not re-read before this repair: the PR head moved)"
-				return finding, true
-			}); err != nil {
-				return nil, err
-			}
 		case err != nil:
 			return nil, fmt.Errorf("snapshot selected CI checks before repair: %w", err)
 		default:
-			optional := func(finding Finding) bool {
-				return unchosen(finding) && targetIsReportOnly(checks, scm.CheckTarget{Name: finding.Check, ProviderID: finding.CheckID}, reportOnlyChecks(sctx))
-			}
-			// A replaced job has a new identity, which the next observation
-			// classifies by itself. The failing checks have their own guard
-			// below.
-			replaced := func(finding Finding) bool {
-				return unchosen(finding) && !isFailingCheckFinding(finding) && !slices.ContainsFunc(checks, func(check scm.Check) bool {
-					return checkMatchesTarget(check, scm.CheckTarget{Name: finding.Check, ProviderID: finding.CheckID})
-				})
-			}
-			withheld := func(finding Finding) bool { return optional(finding) || replaced(finding) }
-			if slices.ContainsFunc(targets.Findings.Items, withheld) {
-				if err := withholdFindings(sctx, &targets, withheld, func(finding Finding) (Finding, bool) {
-					if !optional(finding) {
-						return finding, false
-					}
-					return reportOnlyFinding(finding), true
-				}); err != nil {
-					return nil, err
-				}
-				failingFindings.Items = slices.DeleteFunc(failingFindings.Items, optional)
-				failingTargets = ciFixTargetsFromFindings(failingFindings)
-				if targets.empty() {
-					sctx.Log("selected CI checks are now report-only or replaced; waiting for current CI observation")
-					return nil, nil
-				}
-			}
 			for _, target := range failingTargets.Checks {
 				// Only a fresh failure is repairable. A selected check that
 				// was re-run and then cancelled has no failure left for the
@@ -160,7 +117,7 @@ func (s *CIStep) repairFromFindings(sctx *pipeline.StepContext, host scm.Host, p
 				s.observedCompletedAt = terminalFailureCompletionTimes(checks)
 			}
 		}
-		if hadFailing && len(failingTargets.Checks) == 0 {
+		if len(failingTargets.Checks) == 0 {
 			remaining := types.FindingsMetadata(targets.Findings)
 			remaining.Summary = ""
 			for _, finding := range targets.Findings.Items {
@@ -262,76 +219,6 @@ func (s *CIStep) repairFromFindings(sctx *pipeline.StepContext, host scm.Host, p
 	}
 	sctx.Log("CI fix produced no changes, resuming monitoring...")
 	return nil, nil
-}
-
-func reportOnlyFinding(finding Finding) Finding {
-	switch finding.Category {
-	case types.FindingCategoryCICheck:
-		finding.Category = types.FindingCategoryCIReportOnly
-	case types.FindingCategoryCITransient:
-		finding.Category = types.FindingCategoryCITransientReportOnly
-	}
-	finding.Severity = types.FindingSeverityWarning
-	finding.Description += reportOnlyNote
-	finding.Action = types.ActionAskUser
-	return finding
-}
-
-// withholdFindings takes the matching findings out of a repair, and the round
-// that selected them records that they were never dispatched. pending returns
-// what each stays pending as, or false to leave it to the next observation.
-func withholdFindings(sctx *pipeline.StepContext, targets *ciFixTargets, match func(Finding) bool, pending func(Finding) (Finding, bool)) error {
-	var withheld []Finding
-	var ids []string
-	for _, finding := range targets.Findings.Items {
-		if !match(finding) {
-			continue
-		}
-		ids = append(ids, finding.ID)
-		if kept, ok := pending(finding); ok {
-			withheld = append(withheld, kept)
-		}
-	}
-	if len(ids) == 0 {
-		return nil
-	}
-	remaining := targets.Findings
-	remaining.Items = slices.DeleteFunc(slices.Clone(remaining.Items), match)
-	*targets = ciFixTargetsFromFindings(remaining)
-	var deferred Findings
-	if sctx.DeferredFindings != "" {
-		parsed, err := types.ParseFindingsJSON(sctx.DeferredFindings)
-		if err != nil {
-			return fmt.Errorf("read deferred CI findings: %w", err)
-		}
-		deferred = parsed
-	}
-	deferred.Items = append(deferred.Items, withheld...)
-	encoded, err := types.MarshalFindingsJSON(deferred)
-	if err != nil {
-		return fmt.Errorf("keep withheld CI findings pending: %w", err)
-	}
-	sctx.DeferredFindings = encoded
-	if sctx.DB == nil || sctx.StepResultID == "" {
-		return nil
-	}
-	rounds, err := sctx.DB.GetRoundsByStep(sctx.StepResultID)
-	if err != nil {
-		return fmt.Errorf("read the round that selected withheld CI findings: %w", err)
-	}
-	if len(rounds) == 0 {
-		return nil
-	}
-	return sctx.DB.SetStepRoundWithheldFindings(rounds[len(rounds)-1].ID, ids)
-}
-
-// isCheckFinding reports whether a finding names a check a repair can target.
-func isCheckFinding(finding Finding) bool {
-	switch finding.Category {
-	case types.FindingCategoryCICheck, types.FindingCategoryCIReportOnly, types.FindingCategoryCITransient, types.FindingCategoryCITransientReportOnly:
-		return finding.Check != ""
-	}
-	return false
 }
 
 func isFailingCheckFinding(finding Finding) bool {

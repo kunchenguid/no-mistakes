@@ -25,6 +25,9 @@ type RespondDispositions struct {
 	// the same step had already decided, so it kept that decision instead of
 	// declining them by omission.
 	Kept []string
+	// NothingDispatched reports an unattended fix request the step withheld
+	// whole. No fixer runs for it, so a client must not count it as its fix.
+	NothingDispatched bool
 }
 
 // RespondRefusal is a fix response the executor refused without touching the
@@ -236,9 +239,7 @@ func ChosenFindingKeys(round *db.StepRound) map[string]bool {
 	if !humanDecidedRound(round) {
 		return keys
 	}
-	dispatched := *round
-	dispatched.SelectedFindingIDs = round.DispatchedFindingIDs()
-	for _, item := range selectedFindingIdentities([]*db.StepRound{&dispatched}) {
+	for _, item := range selectedFindingIdentities([]*db.StepRound{round}) {
 		keys[FindingDecisionKey(item)] = true
 	}
 	return keys

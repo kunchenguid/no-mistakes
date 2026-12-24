@@ -223,6 +223,12 @@ func TestModel_Yolo_AutoApprovesAwaitingStep(t *testing.T) {
 // call, returning the connected client plus accessors for the captured params.
 func captureRespond(t *testing.T) (string, *ipc.Client, func() []ipc.RespondParams) {
 	t.Helper()
+	return captureRespondResult(t, ipc.RespondResult{OK: true})
+}
+
+// captureRespondResult is captureRespond with the daemon's answer chosen.
+func captureRespondResult(t *testing.T, result ipc.RespondResult) (string, *ipc.Client, func() []ipc.RespondParams) {
+	t.Helper()
 	sock := testSocketPath(t)
 	srv := startTestIPCServer(t, sock)
 
@@ -236,7 +242,7 @@ func captureRespond(t *testing.T) (string, *ipc.Client, func() []ipc.RespondPara
 		mu.Lock()
 		calls = append(calls, params)
 		mu.Unlock()
-		return &ipc.RespondResult{OK: true}, nil
+		return &result, nil
 	})
 
 	client, err := ipc.Dial(sock)

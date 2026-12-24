@@ -61,9 +61,6 @@ type ciIssues struct {
 	behindBase bool
 	// reruns reports how many transient reruns this run spent on a check.
 	reruns func(string) int
-	// optionalSetupRerun reports whether a check's last rerun replaced an
-	// optional setup failure; a missing replacement carries no evidence itself.
-	optionalSetupRerun func(string) bool
 	// botComments are the unresolved review-thread comments left by
 	// registered review bots, fetched only when such a bot's check is red,
 	// or, under ci.review_bot_comments: always, when it completed green or
@@ -179,7 +176,7 @@ func ciObservationFindings(issues ciIssues) Findings {
 			Description: ciBehindBaseDescription,
 		})
 	}
-	transient, transientSummary := unresolvedTransientFindings(issues.unresolvedCancelled, issues.checks, issues.reruns, issues.reportOnly, issues.optionalSetupRerun)
+	transient, transientSummary := unresolvedTransientFindings(issues.unresolvedCancelled, issues.checks, issues.reruns, issues.reportOnly)
 	items = append(items, transient...)
 
 	var parts []string

@@ -14,7 +14,7 @@ import (
 // ci.report_only_checks parks for a person with no fix round and no failed-log
 // lookup; a required check, an unset list and a list added by the pushed branch
 // all keep the automatic fix round; --yes never sends the listed check to the
-// fixer.
+// fixer, and waits for a person when nothing else is left.
 func TestCIReportOnlyChecksJourney(t *testing.T) {
 	const listed = "ci:\n  report_only_checks:\n    - preview-deploy\n"
 	for _, tc := range []struct {
@@ -29,7 +29,7 @@ func TestCIReportOnlyChecksJourney(t *testing.T) {
 		then string
 	}{
 		{name: "listed optional check parks", trusted: listed},
-		{name: "unattended run accepts it", trusted: listed, yes: true},
+		{name: "unattended run waits for a person", trusted: listed, yes: true},
 		{name: "unattended run repairs only the required failure", trusted: listed, yes: true, mixed: true, repair: true},
 		{name: "unset list repairs", repair: true},
 		{name: "listed required check repairs", trusted: listed, required: true, repair: true},
@@ -148,10 +148,11 @@ func TestCIReportOnlyChecksJourney(t *testing.T) {
 			if strings.Contains(out, "checks-passed") {
 				t.Fatalf("a failing report-only check must not read as passed:\n%s", out)
 			}
-			parked := strings.Contains(out, "status: awaiting_approval")
-			unattended := tc.yes || tc.then == "yes"
-			if parked == unattended || (!unattended && !strings.Contains(out, "report-only (ci.report_only_checks)")) {
-				t.Fatalf("parked = %v with --yes=%v:\n%s", parked, tc.yes, out)
+			if !strings.Contains(out, "status: awaiting_approval") || !strings.Contains(out, "report-only (ci.report_only_checks)") {
+				t.Fatalf("the report-only check must wait for a person and say why:\n%s", out)
+			}
+			if unattended := tc.yes || tc.then == "yes"; unattended && !strings.Contains(out, "--yes leaves this gate awaiting a response") {
+				t.Fatalf("the unattended run must say why it stops:\n%s", out)
 			}
 		})
 	}

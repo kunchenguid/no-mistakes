@@ -12,6 +12,13 @@ import (
 	"github.com/kunchenguid/no-mistakes/internal/types"
 )
 
+type yoloUndispatchedMsg struct{ step types.StepName }
+
+type yoloRefusedMsg struct {
+	step types.StepName
+	err  error
+}
+
 // Model is the root bubbletea model for the TUI.
 type Model struct {
 	// Connection.
@@ -403,6 +410,17 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		return m, m.startSpinnerIfNeeded()
+
+	case yoloUndispatchedMsg:
+		// No fixer ran, so the step still has yolo's one fix.
+		delete(m.yoloFixed, msg.step)
+		return m, m.maybeAutoApproveCmd()
+
+	case yoloRefusedMsg:
+		// A refused fix must not be followed by an automatic approval.
+		m.yoloApproved[msg.step] = true
+		m.err = msg.err
+		return m, nil
 
 	case errMsg:
 		m.err = msg.err
