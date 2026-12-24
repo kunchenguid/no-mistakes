@@ -14,27 +14,30 @@ type Withheld struct {
 	// Pending restates the withheld findings that stay open. One left out is
 	// left to the next observation.
 	Pending []types.Finding
-	// Decided says the resolver judged the selected checks against a current
-	// read, so the repair must not judge them a second time.
+	// Decided says the resolver judged every selected check, a person's included,
+	// against a current read, so the repair must not judge them a second time.
 	Decided bool
 }
 
 // DispatchResolver is a step that can refuse part of a repair no person chose.
 // The executor asks it once, before the repair is recorded or charged, so the
-// recorded selection is what was dispatched. A person's selection is never put
-// to it.
+// recorded selection is what was dispatched.
+//
+// chosenFindingsJSON is a selection a person recorded that the same repair
+// carries. The resolver refuses one of those only when it is no longer there to
+// repair, never by its own policy, and the record still shows the person chose it.
 type DispatchResolver interface {
-	ResolveDispatch(sctx *StepContext, selectedFindingsJSON string) (Withheld, error)
+	ResolveDispatch(sctx *StepContext, selectedFindingsJSON, chosenFindingsJSON string) (Withheld, error)
 }
 
 // dispatchResolver binds step's DispatchResolver to sctx, bounded like the
 // gate's other live reads, or returns nil when the step has none.
-func (e *Executor) dispatchResolver(step Step, sctx *StepContext) func(string) (Withheld, error) {
+func (e *Executor) dispatchResolver(step Step, sctx *StepContext) func(string, string) (Withheld, error) {
 	resolver, ok := step.(DispatchResolver)
 	if !ok {
 		return nil
 	}
-	return func(selected string) (Withheld, error) {
+	return func(selected, chosen string) (Withheld, error) {
 		timeout := e.gateReconcileTimeout
 		if timeout <= 0 {
 			timeout = defaultGateReconcileTimeout
@@ -43,7 +46,7 @@ func (e *Executor) dispatchResolver(step Step, sctx *StepContext) func(string) (
 		defer cancel()
 		copyCtx := *sctx
 		copyCtx.Ctx = resolveCtx
-		return resolver.ResolveDispatch(&copyCtx, selected)
+		return resolver.ResolveDispatch(&copyCtx, selected, chosen)
 	}
 }
 

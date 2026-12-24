@@ -25,15 +25,17 @@ type dispatchStep struct {
 	fixed        *[][]string   // what each fix round was handed
 	observations *atomic.Int32 // read while the executor still runs
 	recordedAt   *[]int        // selections already recorded when each resolve ran
+	chosen       *[][]string   // the recorded choice each resolve was shown
 	headJudged   bool          // the resolver answers for the selected checks
 	decided      *[]bool       // what each fix round was told about them
+	goneChosen   []string      // recorded choices the resolver finds are gone
 }
 
 func newDispatchStep(withhold ...string) dispatchStep {
 	return dispatchStep{
 		withhold: func(int) []string { return withhold },
 		resolved: new([][]string), fixed: new([][]string), observations: new(atomic.Int32),
-		recordedAt: new([]int), decided: new([]bool),
+		recordedAt: new([]int), decided: new([]bool), chosen: new([][]string),
 	}
 }
 
@@ -49,8 +51,9 @@ func (s dispatchStep) Execute(sctx *StepContext) (*StepOutcome, error) {
 	return &StepOutcome{NeedsApproval: true, AutoFixable: true, Findings: dispatchGate}, nil
 }
 
-func (s dispatchStep) ResolveDispatch(sctx *StepContext, selected string) (Withheld, error) {
+func (s dispatchStep) ResolveDispatch(sctx *StepContext, selected, chosen string) (Withheld, error) {
 	*s.resolved = append(*s.resolved, findingIDsInPayloadOrder(selected))
+	*s.chosen = append(*s.chosen, findingIDsInPayloadOrder(chosen))
 	if s.resolveErr != nil {
 		return Withheld{}, s.resolveErr
 	}
@@ -66,6 +69,7 @@ func (s dispatchStep) ResolveDispatch(sctx *StepContext, selected string) (Withh
 	}
 	*s.recordedAt = append(*s.recordedAt, recorded)
 	withheld := Withheld{Decided: s.headJudged}
+	withheld.IDs = append(withheld.IDs, s.goneChosen...)
 	refused := s.withhold(len(*s.resolved))
 	for _, id := range findingIDsInPayloadOrder(selected) {
 		if slices.Contains(refused, id) {
@@ -309,15 +313,18 @@ func TestExecutor_RecoveredGateDecidesOnlyTheNewSelection(t *testing.T) {
 		name         string
 		earlier      bool // a person chose ci-1 before the stop
 		respond      []string
+		gone         bool // the one read finds ci-1 no longer failing
 		resolved     [][]string
+		chosen       [][]string
 		fixed        [][]string
 		decided      []bool
 		observations int32
 	}{
-		// The repair re-reads a choice made before the stop itself.
-		{name: "an earlier choice stands when repeated", earlier: true, respond: []string{"ci-1", "ci-2"}, resolved: [][]string{{"ci-2"}}, fixed: [][]string{{"ci-1"}}, decided: []bool{false}},
-		{name: "an earlier choice stands when omitted", earlier: true, respond: []string{"ci-2"}, resolved: [][]string{{"ci-2"}}, fixed: [][]string{{"ci-1"}}, decided: []bool{false}},
-		{name: "an empty request observes again", respond: []string{"ci-1", "ci-2"}, resolved: [][]string{{"ci-1", "ci-2"}}, observations: 1},
+		{name: "an earlier choice stands when repeated", earlier: true, respond: []string{"ci-1", "ci-2"}, resolved: [][]string{{"ci-2"}}, chosen: [][]string{{"ci-1"}}, fixed: [][]string{{"ci-1"}}, decided: []bool{true}},
+		{name: "an earlier choice stands when omitted", earlier: true, respond: []string{"ci-2"}, resolved: [][]string{{"ci-2"}}, chosen: [][]string{{"ci-1"}}, fixed: [][]string{{"ci-1"}}, decided: []bool{true}},
+		// The repair is handed nothing and the record keeps the person's choice.
+		{name: "an earlier choice that is gone", earlier: true, respond: []string{"ci-1", "ci-2"}, gone: true, resolved: [][]string{{"ci-2"}}, chosen: [][]string{{"ci-1"}}, fixed: [][]string{{}}, decided: []bool{true}},
+		{name: "an empty request observes again", respond: []string{"ci-1", "ci-2"}, resolved: [][]string{{"ci-1", "ci-2"}}, chosen: [][]string{{}}, observations: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			database, p, run, repo := setupTest(t)
@@ -358,6 +365,9 @@ func TestExecutor_RecoveredGateDecidesOnlyTheNewSelection(t *testing.T) {
 
 			step := newDispatchStep("ci-1", "ci-2")
 			step.headJudged = true
+			if tc.gone {
+				step.goneChosen = []string{"ci-1"}
+			}
 			r := dispatchRun{t: t, exec: NewExecutor(database, p, &config.Config{}, nil, []Step{step}, nil), db: database, run: run, done: make(chan error, 1)}
 			workDir := t.TempDir()
 			go func() { r.done <- r.exec.Resume(context.Background(), run, repo, workDir) }()
@@ -367,6 +377,27 @@ func TestExecutor_RecoveredGateDecidesOnlyTheNewSelection(t *testing.T) {
 			r.finish()
 			if !equalIDLists(*step.resolved, tc.resolved) || !equalIDLists(*step.fixed, tc.fixed) || step.observations.Load() != tc.observations {
 				t.Fatalf("resolved %v, fixed %v, observations %d; want %v, %v, %d", *step.resolved, *step.fixed, step.observations.Load(), tc.resolved, tc.fixed, tc.observations)
+			}
+			if !equalIDLists(*step.chosen, tc.chosen) {
+				t.Fatalf("resolver shown recorded choice %v, want %v", *step.chosen, tc.chosen)
+			}
+			if tc.earlier {
+				rounds, err := database.GetRoundsByStep(stepResult.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if ids := findingIDsFromSelectionJSON(*rounds[0].SelectedFindingIDs); !slices.Equal(ids, []string{"ci-1"}) {
+					t.Fatalf("recorded selection = %v, want the person's ci-1", ids)
+				}
+				recorded, err := types.ParseFindingsJSON(*rounds[0].UserFindingsJSON)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, item := range recorded.Items {
+					if item.ID == "ci-1" && item.Withheld {
+						t.Fatalf("recorded payload = %+v, want the person's ci-1 not marked withheld", recorded.Items)
+					}
+				}
 			}
 			if !slices.Equal(*step.decided, tc.decided) {
 				t.Fatalf("repair told %v that its checks were judged, want %v", *step.decided, tc.decided)

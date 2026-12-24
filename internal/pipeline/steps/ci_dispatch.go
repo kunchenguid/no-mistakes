@@ -11,12 +11,12 @@ import (
 	"github.com/kunchenguid/no-mistakes/internal/types"
 )
 
-// ResolveDispatch decides, against one read, which selected checks a repair
-// nobody chose may include: none that stopped failing, was replaced, moved to
-// another head, or is a listed check the provider no longer requires. Only
-// GitHub says whether a check is required, so the list reads nothing and changes
-// nothing elsewhere.
-func (s *CIStep) ResolveDispatch(sctx *pipeline.StepContext, selectedFindingsJSON string) (pipeline.Withheld, error) {
+// ResolveDispatch decides, against one read, which selected checks a repair may
+// include. One nobody chose must still be failing on the run's head and must not
+// be a listed check the provider no longer requires. A person's recorded one
+// only has to be still failing. Only GitHub says whether a check is required, so
+// the list reads nothing and changes nothing elsewhere.
+func (s *CIStep) ResolveDispatch(sctx *pipeline.StepContext, selectedFindingsJSON, chosenFindingsJSON string) (pipeline.Withheld, error) {
 	reportOnly := reportOnlyChecks(sctx)
 	if len(reportOnly) == 0 || resolvedProvider(sctx) != scm.ProviderGitHub {
 		return pipeline.Withheld{}, nil
@@ -31,14 +31,25 @@ func (s *CIStep) ResolveDispatch(sctx *pipeline.StepContext, selectedFindingsJSO
 	if len(judged) == 0 {
 		return pipeline.Withheld{}, nil
 	}
+	var chosen []Finding
+	if chosenFindingsJSON != "" {
+		recorded, err := types.ParseFindingsJSON(chosenFindingsJSON)
+		if err != nil {
+			return pipeline.Withheld{}, fmt.Errorf("parse recorded CI findings: %w", err)
+		}
+		chosen = slices.DeleteFunc(recorded.Items, func(finding Finding) bool {
+			return !isCheckFinding(finding) || !isFailingCheckFinding(finding)
+		})
+	}
 	checks, moved, err := readRunHeadChecks(sctx.Ctx, sctx)
 	if err != nil {
 		return pipeline.Withheld{}, err
 	}
-	// One failure that is gone makes the others' evidence stale too.
-	stale := moved || slices.ContainsFunc(judged, func(finding Finding) bool {
+	gone := func(finding Finding) bool {
 		return isFailingCheckFinding(finding) && !checkTargetStillFailing(checks, findingTarget(finding))
-	})
+	}
+	// One failure that is gone makes the others' evidence stale too.
+	stale := moved || slices.ContainsFunc(judged, gone) || slices.ContainsFunc(chosen, gone)
 	withheld := pipeline.Withheld{Decided: true}
 	for _, finding := range judged {
 		target := findingTarget(finding)
@@ -59,6 +70,11 @@ func (s *CIStep) ResolveDispatch(sctx *pipeline.StepContext, selectedFindingsJSO
 		}
 		withheld.IDs = append(withheld.IDs, finding.ID)
 		withheld.Pending = append(withheld.Pending, finding)
+	}
+	if stale {
+		for _, finding := range chosen {
+			withheld.IDs = append(withheld.IDs, finding.ID)
+		}
 	}
 	s.observedCompletedAt = terminalFailureCompletionTimes(checks)
 	return withheld, nil

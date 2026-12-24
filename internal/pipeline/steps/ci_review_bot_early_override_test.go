@@ -22,6 +22,12 @@ func (s *envCIStep) Execute(sctx *pipeline.StepContext) (*pipeline.StepOutcome, 
 	return s.CIStep.Execute(sctx)
 }
 
+// A recovered gate builds its own step context, which never passed Execute.
+func (s *envCIStep) ResolveDispatch(sctx *pipeline.StepContext, selected, chosen string) (pipeline.Withheld, error) {
+	sctx.Env = s.env
+	return s.CIStep.ResolveDispatch(sctx, selected, chosen)
+}
+
 func (s *envCIStep) VerifyApprovalOverride(sctx *pipeline.StepContext) (string, error) {
 	sctx.Env = s.env
 	return s.CIStep.VerifyApprovalOverride(sctx)

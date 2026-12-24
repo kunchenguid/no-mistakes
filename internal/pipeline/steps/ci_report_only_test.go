@@ -249,6 +249,7 @@ func TestCIStep_ResolveDispatch(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		selected string
+		chosen   string // the check a person recorded for the same repair
 		checks   string
 		list     []string
 		moved    bool
@@ -266,6 +267,8 @@ func TestCIStep_ResolveDispatch(t *testing.T) {
 		{name: "a moved head", selected: finding(fix, first), checks: `[]`, list: listed, moved: true, withheld: []string{"ci-1"}, pending: fix},
 		// The moved head would withhold the check had anything been read.
 		{name: "a checkout that is not on GitHub", selected: finding(fix, first), checks: `[]`, list: listed, moved: true, upstream: "https://gitlab.com/test/repo"},
+		{name: "a person's check no longer required", selected: finding(fix, first), chosen: "preview-b", checks: `[{"id":1,"name":"preview","bucket":"fail","required":true},{"id":3,"name":"preview-b","bucket":"fail","required":false}]`, list: []string{"preview", "preview-b"}},
+		{name: "a person's check that passed", selected: finding(fix, first), chosen: "preview-b", checks: `[{"id":1,"name":"preview","bucket":"fail","required":true},{"id":3,"name":"preview-b","bucket":"pass","required":false}]`, list: []string{"preview", "preview-b"}, withheld: []string{"ci-1", "ci-2"}},
 		{name: "an unlisted failed check at a moved head", selected: finding(fix, first), checks: `[]`, list: []string{"other"}, moved: true, withheld: []string{"ci-1"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -285,7 +288,11 @@ func TestCIStep_ResolveDispatch(t *testing.T) {
 				liveHead = baseSHA
 			}
 			sctx.Env = append(sctx.Env, "FAKE_CLI_PR_HEAD_SHA="+liveHead)
-			withheld, err := (&CIStep{}).ResolveDispatch(sctx, tc.selected)
+			chosen := ""
+			if tc.chosen != "" {
+				chosen = fmt.Sprintf(`{"findings":[{"id":"ci-2","severity":"warning","description":"chosen","action":"ask-user","category":"ci-report-only","check":%q,"check_id":"github-check-run:3"}]}`, tc.chosen)
+			}
+			withheld, err := (&CIStep{}).ResolveDispatch(sctx, tc.selected, chosen)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -349,9 +356,25 @@ func TestCIStep_RepairsAPersonsReportOnlySelection(t *testing.T) {
 
 // Intent (issue #1794): one read decides what an unattended repair covers. The
 // repair acts on that decision even if the next read differs, and a finding it
-// withheld is in neither the record's selection nor the history's declines.
+// withheld is in neither the record's selection nor the history's declines. The
+// same read covers a choice a person recorded before the daemon stopped.
 func TestCIStep_UnattendedRepairUsesOneDecision(t *testing.T) {
 	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		recovered bool // a person chose build before the daemon stopped
+	}{
+		{name: "a live gate"},
+		{name: "a recovered gate with a recorded choice", recovered: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			testUnattendedRepairUsesOneDecision(t, tc.recovered)
+		})
+	}
+}
+
+func testUnattendedRepairUsesOneDecision(t *testing.T, recovered bool) {
 	check := func(name string, job int, bucket string, required bool) string {
 		state := map[string]string{"fail": "FAILURE", "pass": "SUCCESS"}[bucket]
 		return fmt.Sprintf(`{"name":%q,"state":%q,"bucket":%q,"required":%t,"link":"https://github.com/test/repo/actions/runs/%d/job/%d"}`, name, state, bucket, required, job, job+1)
@@ -361,7 +384,14 @@ func TestCIStep_UnattendedRepairUsesOneDecision(t *testing.T) {
 	later := "[" + check("preview", 900, "fail", false) + "," + check("build", 910, "pass", true) + "]"
 
 	dir, baseSHA, headSHA := setupGitRepo(t)
-	env, logFile := stepstest.FakeCIGHLoggedSequence(t, "OPEN", []string{observed, decided, later}, "", "")
+	reads := []string{observed, decided, later}
+	want := []string{"build"}
+	if recovered {
+		// The read that admits preview still finds it required; the next one
+		// would drop both.
+		reads, want = []string{observed, later}, []string{"preview", "build"}
+	}
+	env, logFile := stepstest.FakeCIGHLoggedSequence(t, "OPEN", reads, "", "")
 	env = append(env, "FAKE_CLI_PR_HEAD_SHA="+headSHA,
 		`FAKE_CLI_RUN_LIST=[{"databaseId":900,"name":"preview","workflowName":"preview"},{"databaseId":910,"name":"build","workflowName":"build"}]`)
 	ag := &mockAgent{name: "test", runFn: func(context.Context, agent.RunOpts) (*agent.Result, error) {
@@ -395,7 +425,15 @@ func TestCIStep_UnattendedRepairUsesOneDecision(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan error, 1)
-	go func() { done <- executor.Execute(ctx, run, repo, dir) }()
+	if recovered {
+		recordChoiceBeforeStop(t, sctx.DB, run.ID)
+		if run, err = sctx.DB.GetRun(run.ID); err != nil {
+			t.Fatal(err)
+		}
+		go func() { done <- executor.Resume(ctx, run, repo, dir) }()
+	} else {
+		go func() { done <- executor.Execute(ctx, run, repo, dir) }()
+	}
 
 	park := func(rounds int) (string, []*db.StepRound) {
 		t.Helper()
@@ -433,8 +471,12 @@ func TestCIStep_UnattendedRepairUsesOneDecision(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(dispositions.Fixed, []string{ids["build"]}) || len(dispositions.Ignored) != 0 {
-		t.Fatalf("dispositions = %+v, want only build fixed and nothing ignored", dispositions)
+	var wantIDs []string
+	for _, name := range want {
+		wantIDs = append(wantIDs, ids[name])
+	}
+	if !slices.Equal(dispositions.Fixed, wantIDs) || len(dispositions.Ignored) != 0 {
+		t.Fatalf("dispositions = %+v, want %v fixed and nothing ignored", dispositions, want)
 	}
 	stepID, rounds := park(2)
 	cancel()
@@ -447,19 +489,57 @@ func TestCIStep_UnattendedRepairUsesOneDecision(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(gh), "run view 910 --repo test/repo --log-failed") || strings.Contains(string(gh), "run view 900 --repo test/repo --log-failed") {
-		t.Fatalf("gh calls = %s\nwant build's log and not preview's", gh)
+	if !strings.Contains(string(gh), "run view 910 --repo test/repo --log-failed") || strings.Contains(string(gh), "run view 900 --repo test/repo --log-failed") != recovered {
+		t.Fatalf("gh calls = %s\nwant the logs of %v only", gh, want)
 	}
 	var selected []string
 	if err := json.Unmarshal([]byte(*rounds[0].SelectedFindingIDs), &selected); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(selected, []string{ids["build"]}) {
-		t.Fatalf("recorded selection = %v, want build only", selected)
+	if len(selected) != len(wantIDs) || slices.ContainsFunc(wantIDs, func(id string) bool { return !slices.Contains(selected, id) }) {
+		t.Fatalf("recorded selection = %v, want %v", selected, want)
 	}
 	history := roundHistoryPromptSection(&pipeline.StepContext{Ctx: context.Background(), DB: sctx.DB, StepResultID: stepID})
 	if !strings.Contains(history, "build") || strings.Contains(history, "user_chose_to_ignore:") {
 		t.Fatalf("history = %s\nwant the repair of build and no decline", history)
+	}
+}
+
+// recordChoiceBeforeStop leaves the run parked at a CI gate whose round already
+// records a person's choice of build, as a daemon stopped mid-response does.
+func recordChoiceBeforeStop(t *testing.T, database *db.DB, runID string) {
+	t.Helper()
+	const gate = `{"findings":[` +
+		`{"id":"ci-1","severity":"error","description":"preview","action":"auto-fix","category":"ci-check","check":"preview"},` +
+		`{"id":"ci-2","severity":"error","description":"build","action":"auto-fix","category":"ci-check","check":"build"}]}`
+	const chosen = `{"findings":[{"id":"ci-2","severity":"error","description":"build","action":"auto-fix","category":"ci-check","check":"build"}]}`
+	step, err := database.InsertStepResult(runID, types.StepCI)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := database.StartStep(step.ID); err != nil {
+		t.Fatal(err)
+	}
+	findings := gate
+	if err := database.SetStepFindings(step.ID, findings); err != nil {
+		t.Fatal(err)
+	}
+	round, err := database.InsertStepRound(step.ID, 1, "initial", &findings, nil, 25)
+	if err != nil {
+		t.Fatal(err)
+	}
+	selected, payload := `["ci-2"]`, chosen
+	if err := database.SetStepRoundUserDecision(round.ID, &selected, db.RoundSelectionSourceUser, &payload); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.UpdateStepStatusWithDuration(step.ID, types.StepStatusAwaitingApproval, 25); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.UpdateRunStatus(runID, types.RunRunning); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.SetRunAwaitingAgent(runID); err != nil {
+		t.Fatal(err)
 	}
 }
 

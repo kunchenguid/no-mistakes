@@ -120,13 +120,13 @@ type Executor struct {
 	crashRetryRecovered bool
 
 	mu                     sync.Mutex
-	approvalCh             chan approvalResponse          // buffered channel for approval responses
-	waiting                bool                           // true when blocked on approval
-	waitingStep            types.StepName                 // which step is currently awaiting approval
-	waitingApprovalRefusal string                         // non-empty: why Approve is rejected at the waiting gate
-	waitingApprovalVerify  func() (string, error)         // the parked step's ApprovalOverrideVerifier, nil when it has none
-	waitingDispatch        func(string) (Withheld, error) // the parked step's DispatchResolver, nil when it has none
-	waitingRedispatched    bool                           // the last repair was withheld whole and the step observed again
+	approvalCh             chan approvalResponse                  // buffered channel for approval responses
+	waiting                bool                                   // true when blocked on approval
+	waitingStep            types.StepName                         // which step is currently awaiting approval
+	waitingApprovalRefusal string                                 // non-empty: why Approve is rejected at the waiting gate
+	waitingApprovalVerify  func() (string, error)                 // the parked step's ApprovalOverrideVerifier, nil when it has none
+	waitingDispatch        func(string, string) (Withheld, error) // the parked step's DispatchResolver, nil when it has none
+	waitingRedispatched    bool                                   // the last repair was withheld whole and the step observed again
 	// waitingFindings and waitingStepResultID describe the parked gate: the
 	// findings payload it showed and the step result whose rounds record what
 	// earlier rounds of this step decided. A fix response is validated against
@@ -481,7 +481,7 @@ func (e *Executor) RespondWithOverrides(step types.StepName, action types.Approv
 		// even when this response repeats it.
 		undecided := excludeFindingIDs(response.findingIDs, findingIDsInPayloadOrder(previous))
 		if option.Unattended && e.waitingDispatch != nil && len(undecided) > 0 {
-			withheld, err := e.waitingDispatch(filterFindingsJSON(e.waitingFindings, undecided))
+			withheld, err := e.waitingDispatch(filterFindingsJSON(e.waitingFindings, undecided), previous)
 			if err != nil {
 				e.mu.Unlock()
 				return RespondDispositions{}, &RespondRefusal{
@@ -489,8 +489,6 @@ func (e *Executor) RespondWithOverrides(step types.StepName, action types.Approv
 					Help:    "The gate is still parked: choose the findings yourself, or approve, skip, or abort.",
 				}
 			}
-			// The earlier choice still needs the repair's own freshness check.
-			withheld.Decided = withheld.Decided && previous == ""
 			response.withheld = withheld
 			response.findingIDs = excludeFindingIDs(response.findingIDs, withheld.IDs)
 		}
@@ -1224,7 +1222,7 @@ func (e *Executor) Resume(ctx context.Context, run *db.Run, repo *db.Repo, workD
 			}
 			e.emitStepEventWithFindingsAndError(ipc.EventStepCompleted, run, repo, gate.step.Name(), string(types.StepStatusFixing), "", "", nil)
 			state.fixing = true
-			state.previousFindings = merged
+			state.previousFindings = excludeFindingsJSON(merged, response.withheld.IDs)
 			state.deferredFindings = response.withheld.deferred(excludeFindingsJSON(gate.findings, findingIDList(selected)))
 			state.repairDecided = response.withheld.Decided
 			state.outstandingFindings = outstandingFindings
@@ -2019,7 +2017,7 @@ rounds:
 			var withheld Withheld
 			if resolve := e.dispatchResolver(step, sctx); resolve != nil && fixableFindings != "" {
 				var err error
-				withheld, err = resolve(fixableFindings)
+				withheld, err = resolve(fixableFindings, "")
 				if err != nil {
 					writeLog(fmt.Sprintf("not auto-fixing: cannot tell what may be repaired: %v", err))
 					outcome.NeedsApproval = true
@@ -2241,7 +2239,7 @@ rounds:
 				sctx.FinalizingAnswers = false
 				sctx.SkipFixExecution = false
 				selectedFindings, mergedFindings, normalizedOutstanding, selectedForPersistence := normalizeFixSelection(effectiveFindings, response, carryFindings)
-				sctx.PreviousFindings = mergedFindings
+				sctx.PreviousFindings = excludeFindingsJSON(mergedFindings, response.withheld.IDs)
 				sctx.DeferredFindings = response.withheld.deferred(excludeFindingsJSON(effectiveFindings, findingIDList(selectedFindings)))
 				sctx.RepairDecided = response.withheld.Decided
 				redispatched = false
@@ -2455,7 +2453,8 @@ func (e *Executor) persistResponseDecision(step types.StepName, response approva
 		// A fix response with nothing to select still has caller provenance.
 		return e.db.SetStepResponseOrigin(e.waitingStepResultID, response.origin)
 	}
-	persisted = markWithheld(persisted, e.waitingFindings, response.withheld.IDs)
+	// A withheld finding the record still selects is a person's earlier choice.
+	persisted = markWithheld(persisted, e.waitingFindings, excludeFindingIDs(response.withheld.IDs, response.findingIDs))
 	if err := e.db.SetStepRoundUserDecision(e.waitingRoundID, &idsJSON, db.RoundSelectionSourceUser, &persisted, response.origin); err != nil {
 		return fmt.Errorf("record the response's selection: %w", err)
 	}
