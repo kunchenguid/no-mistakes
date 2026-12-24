@@ -660,7 +660,9 @@ func (s *CIStep) otherChecksSettledGreen(sctx *pipeline.StepContext) (settled bo
 	if err != nil || moved {
 		return false, false
 	}
-	if hasExecutingPendingChecks(checks) {
+	// These are the forge's own checks: getCIChecks never adds the synthetic
+	// Copilot review, so there is no missing review to exclude here.
+	if hasExecutingPendingChecks(checks, false) {
 		return false, false
 	}
 	bots := scm.ReviewBotsFor(requiredReviews(sctx))

@@ -151,19 +151,26 @@ func (m Model) maybeAutoApproveCmd() tea.Cmd {
 	if pipeline.HasUnreadableReviewQuestionHistory(m.stepFindings[step.StepName]) {
 		return nil
 	}
+	if pipeline.HasCopilotRequestDecision(m.stepFindings[step.StepName]) {
+		return nil
+	}
 	if !m.approvalReady(step) {
 		return nil
 	}
 	if step.Status != types.StepStatusFixReview && !m.yoloFixed[step.StepName] && m.stepHasActionableFindings(step.StepName) {
 		m.yoloFixed[step.StepName] = true
 		m.resetFindingSelection(step.StepName)
-		return m.respondCmd(types.ActionFix)
+		return m.respondCmdAs(types.ResponseOriginAutoYes, types.ActionFix)
 	}
 	m.yoloApproved[step.StepName] = true
-	return m.respondCmd(types.ActionApprove)
+	return m.respondCmdAs(types.ResponseOriginAutoYes, types.ActionApprove)
 }
 
 func (m Model) respondCmd(action types.ApprovalAction) tea.Cmd {
+	return m.respondCmdAs(types.ResponseOriginInteractive, action)
+}
+
+func (m Model) respondCmdAs(origin types.ResponseOrigin, action types.ApprovalAction) tea.Cmd {
 	step := awaitingStep(m.steps)
 	if step == nil {
 		return nil
@@ -180,7 +187,7 @@ func (m Model) respondCmd(action types.ApprovalAction) tea.Cmd {
 	}
 	return func() tea.Msg {
 		params := &ipc.RespondParams{
-			Origin: types.ResponseOriginInteractive,
+			Origin: origin,
 			RunID:  m.runID,
 			Step:   step.StepName,
 			Action: action,

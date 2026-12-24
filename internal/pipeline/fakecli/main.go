@@ -945,6 +945,17 @@ func fakeCIGHHandler(args []string) {
 		fmt.Fprintln(os.Stderr, "unexpected external review read")
 		os.Exit(1)
 	}
+	if strings.Contains(joined, "api") && strings.Contains(joined, "/copilot-code-review") {
+		if result := os.Getenv("FAKE_CLI_COPILOT_REQUEST"); result == "ok" {
+			fmt.Println(`{"node_id":"RRR_test","state":"PENDING"}`)
+			os.Exit(0)
+		} else if result != "" {
+			fmt.Fprintln(os.Stderr, result)
+		} else {
+			fmt.Fprintln(os.Stderr, "unexpected Copilot review request")
+		}
+		os.Exit(1)
+	}
 
 	if strings.Contains(joined, "api") && strings.Contains(joined, "graphql") {
 		if strings.Contains(joined, "reviewThreads") {
