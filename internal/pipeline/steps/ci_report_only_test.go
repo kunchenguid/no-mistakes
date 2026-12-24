@@ -269,6 +269,7 @@ func TestCIStep_ResolveDispatch(t *testing.T) {
 		{name: "a checkout that is not on GitHub", selected: finding(fix, first), checks: `[]`, list: listed, moved: true, upstream: "https://gitlab.com/test/repo"},
 		{name: "a person's check no longer required", selected: finding(fix, first), chosen: "preview-b", checks: `[{"id":1,"name":"preview","bucket":"fail","required":true},{"id":3,"name":"preview-b","bucket":"fail","required":false}]`, list: []string{"preview", "preview-b"}},
 		{name: "a person's check that passed", selected: finding(fix, first), chosen: "preview-b", checks: `[{"id":1,"name":"preview","bucket":"fail","required":true},{"id":3,"name":"preview-b","bucket":"pass","required":false}]`, list: []string{"preview", "preview-b"}, withheld: []string{"ci-1", "ci-2"}},
+		{name: "a person's check that passed, with nothing else selected", selected: `{"findings":[]}`, chosen: "preview-b", checks: `[{"id":3,"name":"preview-b","bucket":"pass","required":false}]`, list: []string{"preview-b"}, withheld: []string{"ci-2"}},
 		{name: "an unlisted failed check at a moved head", selected: finding(fix, first), checks: `[]`, list: []string{"other"}, moved: true, withheld: []string{"ci-1"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

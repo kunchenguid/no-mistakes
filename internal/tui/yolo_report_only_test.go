@@ -157,3 +157,70 @@ func TestModel_Yolo_WaitsForTheReplyAndANewerGate(t *testing.T) {
 		}
 	}
 }
+
+// Rule (issue #1794): a gate only the reconciled snapshot carries is answered
+// like one an event carries: once, after the reply, and never for report-only
+// checks alone.
+func TestModel_Yolo_AnswersAGateOnlyTheSnapshotCarries(t *testing.T) {
+	const gate = `{"findings":[{"id":"ci-1","severity":"error","description":"test","action":"auto-fix","category":"ci-check"}]}`
+	const required = `{"findings":[{"id":"ci-7","severity":"error","description":"lint","action":"auto-fix","category":"ci-check"}]}`
+	const reportOnly = `{"findings":[{"id":"ci-8","severity":"warning","description":"preview","action":"ask-user","category":"ci-report-only"}]}`
+	for _, tc := range []struct {
+		name       string
+		next       string
+		replyFirst bool
+		answered   bool
+	}{
+		{name: "required, after the reply", next: required, replyFirst: true, answered: true},
+		{name: "required, before the reply", next: required, answered: true},
+		{name: "report-only", next: reportOnly, replyFirst: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sock, client, snapshot := captureRespondResult(t, ipc.RespondResult{OK: true, NothingDispatched: true})
+			run := testRun()
+			findings, next := gate, tc.next
+			run.Steps = []ipc.StepResultInfo{{StepName: types.StepCI, Status: types.StepStatusAwaitingApproval, FindingsJSON: &findings}}
+			m := NewModel(sock, client, run)
+			m.yoloMode = true
+			first := m.maybeAutoApproveCmd()
+			if first == nil {
+				t.Fatal("yolo sent nothing")
+			}
+			reply := first()
+			var sent []tea.Cmd
+			update := func(msg tea.Msg) {
+				updated, cmd := m.Update(msg)
+				m = updated.(Model)
+				if cmd != nil {
+					sent = append(sent, cmd)
+				}
+			}
+			if tc.replyFirst {
+				update(reply)
+			}
+			reconciled := *run
+			reconciled.Steps = []ipc.StepResultInfo{{StepName: types.StepCI, Status: types.StepStatusAwaitingApproval, FindingsJSON: &next}}
+			update(runReconciledMsg{run: &reconciled, subscriptionID: m.subscriptionID})
+			if !tc.replyFirst {
+				if len(sent) != 0 {
+					t.Fatal("yolo answered before the daemon replied")
+				}
+				update(reply)
+			}
+			if !tc.answered {
+				if len(sent) != 0 {
+					t.Fatal("yolo answered a gate that only has report-only checks")
+				}
+				return
+			}
+			if len(sent) != 1 {
+				t.Fatalf("yolo sent %d responses at the reconciled gate, want one", len(sent))
+			}
+			sent[0]()
+			calls := snapshot()
+			if len(calls) != 2 || calls[1].Action != types.ActionFix || !slices.Equal(calls[1].FindingIDs, []string{"ci-7"}) {
+				t.Fatalf("calls = %+v, want one fix of ci-7", calls)
+			}
+		})
+	}
+}

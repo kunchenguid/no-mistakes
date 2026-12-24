@@ -13,7 +13,7 @@ import (
 
 // ResolveDispatch decides, against one read, which selected checks a repair may
 // include. One nobody chose must still be failing on the run's head and must not
-// be a listed check the provider no longer requires. A person's recorded one
+// be a listed check the provider no longer requires. A person's, new or recorded,
 // only has to be still failing. Only GitHub says whether a check is required, so
 // the list reads nothing and changes nothing elsewhere.
 func (s *CIStep) ResolveDispatch(sctx *pipeline.StepContext, selectedFindingsJSON, chosenFindingsJSON string) (pipeline.Withheld, error) {
@@ -28,9 +28,6 @@ func (s *CIStep) ResolveDispatch(sctx *pipeline.StepContext, selectedFindingsJSO
 	judged := slices.DeleteFunc(selected.Items, func(finding Finding) bool {
 		return !isCheckFinding(finding) || !isFailingCheckFinding(finding) && !slices.Contains(reportOnly, finding.Check)
 	})
-	if len(judged) == 0 {
-		return pipeline.Withheld{}, nil
-	}
 	var chosen []Finding
 	if chosenFindingsJSON != "" {
 		recorded, err := types.ParseFindingsJSON(chosenFindingsJSON)
@@ -40,6 +37,9 @@ func (s *CIStep) ResolveDispatch(sctx *pipeline.StepContext, selectedFindingsJSO
 		chosen = slices.DeleteFunc(recorded.Items, func(finding Finding) bool {
 			return !isCheckFinding(finding) || !isFailingCheckFinding(finding)
 		})
+	}
+	if len(judged) == 0 && len(chosen) == 0 {
+		return pipeline.Withheld{}, nil
 	}
 	checks, moved, err := readRunHeadChecks(sctx.Ctx, sctx)
 	if err != nil {

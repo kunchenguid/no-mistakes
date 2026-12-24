@@ -305,6 +305,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.resubscribeTries = 0
 		}
 		cmds := m.drainDiffFetches()
+		// A gate only the snapshot carries gets no event to answer it.
+		if msg.err == nil && !m.done && !m.reconcileAgain {
+			cmds = append(cmds, m.maybeAutoApproveCmd())
+		}
 		if m.reconcileAgain {
 			m.reconcileAgain = false
 			cmds = append(cmds, m.reconcileCmd())

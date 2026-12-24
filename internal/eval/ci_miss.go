@@ -111,8 +111,13 @@ func CIFalseNegativesFromRun(database *db.DB, runID string) ([]FindingGold, erro
 		if err != nil {
 			continue
 		}
+		// A selected finding dispatch kept back was not what the repair fixed.
+		var withheld map[string]bool
+		if round.UserFindingsJSON != nil {
+			withheld = withheldIDs(*round.UserFindingsJSON)
+		}
 		for _, finding := range findings.Items {
-			if !isCIFalseNegativeCategory(finding.Category) {
+			if !isCIFalseNegativeCategory(finding.Category) || withheld[strings.TrimSpace(finding.ID)] {
 				continue
 			}
 			id := strings.TrimSpace(finding.ID)
@@ -128,6 +133,16 @@ func CIFalseNegativesFromRun(database *db.DB, runID string) ([]FindingGold, erro
 		}
 	}
 	return gold, nil
+}
+
+func withheldIDs(recorded string) map[string]bool {
+	ids := map[string]bool{}
+	for _, finding := range parseFindingItems(recorded) {
+		if finding.Withheld {
+			ids[strings.TrimSpace(finding.ID)] = true
+		}
+	}
+	return ids
 }
 
 func repairLandedAfter(rounds []*db.StepRound, selectedIndex int) bool {

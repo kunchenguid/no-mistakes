@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -75,6 +76,8 @@ type approvalResponse struct {
 	// nothingDispatched marks a request it kept out whole.
 	withheld          Withheld
 	nothingDispatched bool
+	// keptOpen is the report-only checks an unattended request left open.
+	keptOpen []string
 	// approvalOverride is the unresolved condition an accepted approval
 	// records, verified while the gate was still parked.
 	approvalOverride string
@@ -463,7 +466,7 @@ func (e *Executor) RespondWithOverrides(step types.StepName, action types.Approv
 		// the round would record the real finding as declined.
 		response.findingIDs = split.Fixed
 		response.ignoreFindingIDs = split.Ignored
-		previous := ""
+		previous, recordedUnattended := "", false
 		for _, round := range rounds {
 			if round.ID != e.waitingRoundID || !humanDecidedRound(round) || round.SelectedFindingIDs == nil {
 				continue
@@ -476,12 +479,32 @@ func (e *Executor) RespondWithOverrides(step types.StepName, action types.Approv
 				raw = *round.UserFindingsJSON
 			}
 			previous = filterFindingsJSON(raw, findingIDsFromSelectionJSON(*round.SelectedFindingIDs))
+			recordedUnattended = round.ResponseOrigin == types.ResponseOriginAutoYes
 		}
-		// A choice an earlier response recorded was settled when it was made,
-		// even when this response repeats it.
-		undecided := excludeFindingIDs(response.findingIDs, findingIDsInPayloadOrder(previous))
-		if option.Unattended && e.waitingDispatch != nil && len(undecided) > 0 {
-			withheld, err := e.waitingDispatch(filterFindingsJSON(e.waitingFindings, undecided), previous)
+		// Recovery has to tell a recorded unattended request from a person's
+		// choice, and the saved origin is where the round keeps that.
+		if option.Unattended && e.waitingDispatch != nil && e.config != nil && len(e.config.CI.ReportOnlyChecks) > 0 {
+			response.origin = types.ResponseOriginAutoYes
+		}
+		// A person chose what they name now and what they recorded earlier. The
+		// step decides the rest, a recorded unattended request included.
+		var chosen []string
+		if !recordedUnattended {
+			chosen = findingIDsInPayloadOrder(previous)
+		}
+		if !option.Unattended {
+			chosen = combineFindingIDLists(chosen, response.findingIDs)
+		}
+		undecided := excludeFindingIDs(combineFindingIDLists(findingIDsInPayloadOrder(previous), response.findingIDs), chosen)
+		// An unattended request has the choice read as well: a repair of checks
+		// that no longer fail would spend the client's one fix.
+		if e.waitingDispatch != nil && (len(undecided) > 0 || option.Unattended && len(chosen) > 0) {
+			// An empty list would name no findings yet still be a payload.
+			chosenJSON := ""
+			if len(chosen) > 0 {
+				chosenJSON = filterFindingsJSON(e.waitingFindings, chosen)
+			}
+			withheld, err := e.waitingDispatch(filterFindingsJSON(e.waitingFindings, undecided), chosenJSON)
 			if err != nil {
 				e.mu.Unlock()
 				return RespondDispositions{}, &RespondRefusal{
@@ -490,7 +513,17 @@ func (e *Executor) RespondWithOverrides(step types.StepName, action types.Approv
 				}
 			}
 			response.withheld = withheld
-			response.findingIDs = excludeFindingIDs(response.findingIDs, withheld.IDs)
+			refused := excludeFindingIDs(withheld.IDs, chosen)
+			response.findingIDs = excludeFindingIDs(response.findingIDs, refused)
+			previous = excludeFindingsJSON(previous, refused)
+		}
+		// An unattended client has to account for a report-only check it may not
+		// send. Leaving it open is nobody's decline.
+		if option.Unattended {
+			response.keptOpen = reportOnlyIDs(e.waitingFindings, response.ignoreFindingIDs)
+			response.ignoreFindingIDs = excludeFindingIDs(response.ignoreFindingIDs, response.keptOpen)
+			dispositions.Ignored = excludeFindingIDs(dispositions.Ignored, response.keptOpen)
+			dispositions.Kept = combineFindingIDLists(dispositions.Kept, response.keptOpen)
 		}
 		response.addedFindings = resolveAddedFindingIDs(response.addedFindings, e.waitingFindings, previous)
 		// A nonempty previous means recovery parked a round that already
@@ -503,7 +536,9 @@ func (e *Executor) RespondWithOverrides(step types.StepName, action types.Approv
 		// under fixed and not also under kept.
 		var restoredGateIDs []string
 		response, restoredGateIDs = restorePendingDecision(response, previous, e.waitingFindings)
-		response.nothingDispatched = len(response.withheld.IDs) > 0 && len(response.findingIDs) == 0 && len(response.addedFindings) == 0
+		// A recorded choice the step refused stays in the record, not in the work.
+		dispatched := excludeFindingIDs(response.findingIDs, response.withheld.IDs)
+		response.nothingDispatched = option.Unattended && len(response.withheld.IDs) > 0 && len(dispatched) == 0 && len(response.addedFindings) == 0
 		if response.nothingDispatched {
 			// A monitoring step that restarts has a new idle clock, so a
 			// second empty request in a row would repeat for as long as the
@@ -521,11 +556,12 @@ func (e *Executor) RespondWithOverrides(step types.StepName, action types.Approv
 				e.mu.Unlock()
 				return RespondDispositions{}, err
 			}
+			response.findingIDs = dispatched
 			_, _, _, normalized := normalizeFixSelection(e.waitingFindings, response, step == types.StepReview)
 			// Fixed keeps gate order: a restored finding takes its place in the
 			// gate's own order rather than ahead of the ones the response named.
 			dispositions.Fixed = combineSelectedFindingIDs(idsInPayloadOrder(response.findingIDs, findingIDsInPayloadOrder(e.waitingFindings)), normalized)
-			dispositions.Kept = excludeFindingIDs(split.Kept, restoredGateIDs)
+			dispositions.Kept = excludeFindingIDs(dispositions.Kept, excludeFindingIDs(restoredGateIDs, response.withheld.IDs))
 		}
 	}
 	if action != types.ActionFix && e.db != nil && e.waitingStepResultID != "" {
@@ -1222,7 +1258,7 @@ func (e *Executor) Resume(ctx context.Context, run *db.Run, repo *db.Repo, workD
 			}
 			e.emitStepEventWithFindingsAndError(ipc.EventStepCompleted, run, repo, gate.step.Name(), string(types.StepStatusFixing), "", "", nil)
 			state.fixing = true
-			state.previousFindings = excludeFindingsJSON(merged, response.withheld.IDs)
+			state.previousFindings = merged
 			state.deferredFindings = response.withheld.deferred(excludeFindingsJSON(gate.findings, findingIDList(selected)))
 			state.repairDecided = response.withheld.Decided
 			state.outstandingFindings = outstandingFindings
@@ -2453,17 +2489,16 @@ func (e *Executor) persistResponseDecision(step types.StepName, response approva
 		// A fix response with nothing to select still has caller provenance.
 		return e.db.SetStepResponseOrigin(e.waitingStepResultID, response.origin)
 	}
-	// A withheld finding the record still selects is a person's earlier choice.
-	persisted = markWithheld(persisted, e.waitingFindings, excludeFindingIDs(response.withheld.IDs, response.findingIDs))
+	persisted = markWithheld(persisted, e.waitingFindings, combineFindingIDLists(response.withheld.IDs, response.keptOpen))
 	if err := e.db.SetStepRoundUserDecision(e.waitingRoundID, &idsJSON, db.RoundSelectionSourceUser, &persisted, response.origin); err != nil {
 		return fmt.Errorf("record the response's selection: %w", err)
 	}
 	return nil
 }
 
-// markWithheld adds the gate findings dispatch kept back to a response's
-// recorded payload, so no reader takes their absence from the selection for a
-// decline.
+// markWithheld marks, in a response's recorded payload, the findings dispatch
+// kept back, adding the gate's copy of one the payload lacks. An unselected one
+// is then nobody's decline, and a selected one was never repaired.
 func markWithheld(persisted, gate string, withheld []string) string {
 	if len(withheld) == 0 {
 		return persisted
@@ -2477,14 +2512,33 @@ func markWithheld(persisted, gate string, withheld []string) string {
 		return persisted
 	}
 	for _, item := range kept.Items {
-		item.Withheld = true
-		findings.Items = append(findings.Items, item)
+		at := slices.IndexFunc(findings.Items, func(recorded types.Finding) bool { return recorded.ID == item.ID })
+		if at < 0 {
+			at = len(findings.Items)
+			findings.Items = append(findings.Items, item)
+		}
+		findings.Items[at].Withheld = true
 	}
 	encoded, err := types.MarshalFindingsJSON(findings)
 	if err != nil {
 		return persisted
 	}
 	return encoded
+}
+
+// reportOnlyIDs returns those of ids the gate shows as a report-only check.
+func reportOnlyIDs(gate string, ids []string) []string {
+	findings, err := types.ParseFindingsJSON(gate)
+	if err != nil {
+		return nil
+	}
+	var reportOnly []string
+	for _, item := range findings.Items {
+		if types.IsReportOnlyCategory(item.Category) && slices.Contains(ids, item.ID) {
+			reportOnly = append(reportOnly, item.ID)
+		}
+	}
+	return reportOnly
 }
 
 // restorePendingDecision folds the decision a re-parked round already recorded

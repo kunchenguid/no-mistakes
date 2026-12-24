@@ -23,8 +23,8 @@ type Withheld struct {
 // The executor asks it once, before the repair is recorded or charged, so the
 // recorded selection is what was dispatched.
 //
-// chosenFindingsJSON is a selection a person recorded that the same repair
-// carries. The resolver refuses one of those only when it is no longer there to
+// chosenFindingsJSON is a selection a person made, now or before a daemon stop,
+// that the same repair carries. The resolver refuses one of those only when it is no longer there to
 // repair, never by its own policy, and the record still shows the person chose it.
 type DispatchResolver interface {
 	ResolveDispatch(sctx *StepContext, selectedFindingsJSON, chosenFindingsJSON string) (Withheld, error)

@@ -237,7 +237,8 @@ type Finding struct {
 	Check   string `json:"check,omitempty"`
 	CheckID string `json:"check_id,omitempty"`
 	// Withheld marks, in a round's recorded response, a finding an unattended
-	// request named and dispatch kept back. It stays open: nobody declined it.
+	// response did not send to the repair. It stays open: nobody declined it,
+	// and one the round also records as selected was not repaired.
 	Withheld bool `json:"withheld,omitempty"`
 }
 

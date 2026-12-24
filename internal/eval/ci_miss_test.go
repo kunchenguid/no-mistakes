@@ -354,3 +354,32 @@ func TestCIFalseNegativesFromRun_ExcludesReportOnlySetupFailure(t *testing.T) {
 		t.Fatalf("gold = %v, want the real miss, not the setup failure", descriptions)
 	}
 }
+
+// Intent (issue #1794): a finding the record selects and dispatch kept back was
+// not what a later repair fixed, so it is not a defect Review missed.
+func TestCIFalseNegativesFromRun_ExcludesWithheldSelection(t *testing.T) {
+	ctx := context.Background()
+	_, sourceDB, run, _ := setupRunWithCIRepairEvidence(t, ctx, `["ci-1","ci-2"]`, "", true, "", true, false)
+	defer sourceDB.Close()
+	steps, err := sourceDB.GetStepsByRun(run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rounds, err := sourceDB.GetRoundsByStep(steps[len(steps)-1].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	selected := `["ci-1","ci-2"]`
+	recorded := `{"findings":[{"id":"ci-1","severity":"error","action":"auto-fix","category":"ci-check","description":"gone","withheld":true}]}`
+	if err := sourceDB.SetStepRoundUserDecision(rounds[0].ID, &selected, db.RoundSelectionSourceUser, &recorded); err != nil {
+		t.Fatal(err)
+	}
+
+	gold, err := CIFalseNegativesFromRun(sourceDB, run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(gold) != 1 || gold[0].Description != "greptile[bot]: possible nil dereference here" {
+		t.Fatalf("gold = %#v, want only the dispatched ci-2", gold)
+	}
+}

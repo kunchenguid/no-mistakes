@@ -11,6 +11,7 @@ import (
 
 	"github.com/kunchenguid/no-mistakes/internal/config"
 	"github.com/kunchenguid/no-mistakes/internal/db"
+	"github.com/kunchenguid/no-mistakes/internal/paths"
 	"github.com/kunchenguid/no-mistakes/internal/types"
 )
 
@@ -69,7 +70,9 @@ func (s dispatchStep) ResolveDispatch(sctx *StepContext, selected, chosen string
 	}
 	*s.recordedAt = append(*s.recordedAt, recorded)
 	withheld := Withheld{Decided: s.headJudged}
-	withheld.IDs = append(withheld.IDs, s.goneChosen...)
+	if len(*s.resolved) == 1 {
+		withheld.IDs = append(withheld.IDs, s.goneChosen...)
+	}
 	refused := s.withhold(len(*s.resolved))
 	for _, id := range findingIDsInPayloadOrder(selected) {
 		if slices.Contains(refused, id) {
@@ -305,104 +308,225 @@ func TestExecutor_UnreadableDispatchWaitsForAPerson(t *testing.T) {
 	}
 }
 
-// Intent (issue #1794): at a gate recovered after a daemon stop, a selection
-// recorded earlier stands, only the new unattended selection is decided, and an
-// empty request observes again.
+// parkedGate is a CI gate a stopped daemon left parked, with no decision yet.
+func parkedGate(t *testing.T, gate string) (*db.DB, *paths.Paths, *db.Run, *db.Repo, *db.StepResult, *db.StepRound) {
+	t.Helper()
+	database, p, run, repo := setupTest(t)
+	if err := database.UpdateRunStatus(run.ID, types.RunRunning); err != nil {
+		t.Fatal(err)
+	}
+	stepResult, err := database.InsertStepResult(run.ID, types.StepCI)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := database.StartStep(stepResult.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.SetStepFindings(stepResult.ID, gate); err != nil {
+		t.Fatal(err)
+	}
+	round, err := database.InsertStepRound(stepResult.ID, 1, "initial", &gate, nil, 25)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := database.UpdateStepStatusWithDuration(stepResult.ID, types.StepStatusAwaitingApproval, 25); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.SetRunAwaitingAgent(run.ID); err != nil {
+		t.Fatal(err)
+	}
+	run, err = database.GetRun(run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return database, p, run, repo, stepResult, round
+}
+
+func resumeDispatchRun(t *testing.T, step dispatchStep, database *db.DB, p *paths.Paths, run *db.Run, repo *db.Repo) dispatchRun {
+	t.Helper()
+	r := dispatchRun{t: t, exec: NewExecutor(database, p, &config.Config{}, nil, []Step{step}, nil), db: database, run: run, done: make(chan error, 1)}
+	workDir := t.TempDir()
+	go func() { r.done <- r.exec.Resume(context.Background(), run, repo, workDir) }()
+	return r
+}
+
+// decision returns the first round's recorded selection and which recorded
+// findings are marked withheld.
+func decision(t *testing.T, database *db.DB, stepResultID string) (selected, withheld []string) {
+	t.Helper()
+	rounds, err := database.GetRoundsByStep(stepResultID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rounds[0].SelectedFindingIDs != nil {
+		selected = findingIDsFromSelectionJSON(*rounds[0].SelectedFindingIDs)
+	}
+	if rounds[0].UserFindingsJSON != nil {
+		recorded, err := types.ParseFindingsJSON(*rounds[0].UserFindingsJSON)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, item := range recorded.Items {
+			if item.Withheld {
+				withheld = append(withheld, item.ID)
+			}
+		}
+	}
+	return selected, withheld
+}
+
+// Intent (issue #1794): at a gate recovered after a daemon stop, a person's
+// recorded choice is checked in the same read but not against the list, a
+// recorded unattended request is judged again like a new one, and the reply
+// names only what the repair is handed.
 func TestExecutor_RecoveredGateDecidesOnlyTheNewSelection(t *testing.T) {
+	both := []string{"ci-1", "ci-2"}
 	for _, tc := range []struct {
 		name         string
-		earlier      bool // a person chose ci-1 before the stop
+		earlier      types.ResponseOrigin // who selected ci-1 before the stop
 		respond      []string
-		gone         bool // the one read finds ci-1 no longer failing
+		refused      []string // what the list keeps from an unattended repair
+		gone         bool     // the one read finds ci-1 no longer failing
 		resolved     [][]string
 		chosen       [][]string
-		fixed        [][]string
+		reply        []string // nil means nothing was dispatched
+		selected     []string // the record of the recovered round
+		withheld     []string
 		decided      []bool
 		observations int32
 	}{
-		{name: "an earlier choice stands when repeated", earlier: true, respond: []string{"ci-1", "ci-2"}, resolved: [][]string{{"ci-2"}}, chosen: [][]string{{"ci-1"}}, fixed: [][]string{{"ci-1"}}, decided: []bool{true}},
-		{name: "an earlier choice stands when omitted", earlier: true, respond: []string{"ci-2"}, resolved: [][]string{{"ci-2"}}, chosen: [][]string{{"ci-1"}}, fixed: [][]string{{"ci-1"}}, decided: []bool{true}},
-		// The repair is handed nothing and the record keeps the person's choice.
-		{name: "an earlier choice that is gone", earlier: true, respond: []string{"ci-1", "ci-2"}, gone: true, resolved: [][]string{{"ci-2"}}, chosen: [][]string{{"ci-1"}}, fixed: [][]string{{}}, decided: []bool{true}},
-		{name: "an empty request observes again", respond: []string{"ci-1", "ci-2"}, resolved: [][]string{{"ci-1", "ci-2"}}, chosen: [][]string{{}}, observations: 1},
+		{name: "a person's choice stands when repeated", earlier: types.ResponseOriginInteractive, respond: both, refused: both, resolved: [][]string{{"ci-2"}}, chosen: [][]string{{"ci-1"}}, reply: []string{"ci-1"}, selected: []string{"ci-1"}, withheld: []string{"ci-2"}, decided: []bool{true}},
+		{name: "a person's choice stands when omitted", earlier: types.ResponseOriginInteractive, respond: []string{"ci-2"}, refused: both, resolved: [][]string{{"ci-2"}}, chosen: [][]string{{"ci-1"}}, reply: []string{"ci-1"}, selected: []string{"ci-1"}, withheld: []string{"ci-2"}, decided: []bool{true}},
+		{name: "a gone choice beside a required repair", earlier: types.ResponseOriginInteractive, respond: both, gone: true, resolved: [][]string{{"ci-2"}}, chosen: [][]string{{"ci-1"}}, reply: []string{"ci-2"}, selected: both, withheld: []string{"ci-1"}, decided: []bool{true}},
+		{name: "a gone choice and nothing else to repair", earlier: types.ResponseOriginInteractive, respond: both, refused: both, gone: true, resolved: [][]string{{"ci-2"}}, chosen: [][]string{{"ci-1"}}, selected: []string{"ci-1"}, observations: 1},
+		{name: "a repeat of only a gone choice", earlier: types.ResponseOriginInteractive, respond: []string{"ci-1"}, gone: true, resolved: [][]string{{}}, chosen: [][]string{{"ci-1"}}, selected: []string{"ci-1"}, observations: 1},
+		{name: "an unattended request is judged again", earlier: types.ResponseOriginAutoYes, respond: both, refused: []string{"ci-1"}, resolved: [][]string{both}, chosen: [][]string{{}}, reply: []string{"ci-2"}, selected: []string{"ci-2"}, withheld: []string{"ci-1"}, decided: []bool{true}},
+		{name: "an unattended request repeated alone is judged again", earlier: types.ResponseOriginAutoYes, respond: []string{"ci-1"}, refused: []string{"ci-1"}, resolved: [][]string{{"ci-1"}}, chosen: [][]string{{}}, selected: []string{"ci-1"}, observations: 1},
+		{name: "an empty request observes again", respond: both, refused: both, resolved: [][]string{both}, chosen: [][]string{{}}, observations: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			database, p, run, repo := setupTest(t)
-			if err := database.UpdateRunStatus(run.ID, types.RunRunning); err != nil {
-				t.Fatal(err)
-			}
-			stepResult, err := database.InsertStepResult(run.ID, types.StepCI)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := database.StartStep(stepResult.ID); err != nil {
-				t.Fatal(err)
-			}
-			if err := database.SetStepFindings(stepResult.ID, dispatchGate); err != nil {
-				t.Fatal(err)
-			}
-			parked := dispatchGate
-			round, err := database.InsertStepRound(stepResult.ID, 1, "initial", &parked, nil, 25)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if tc.earlier {
+			database, p, run, repo, stepResult, round := parkedGate(t, dispatchGate)
+			if tc.earlier != "" {
 				selected, chosen := `["ci-1"]`, filterFindingsJSON(dispatchGate, []string{"ci-1"})
-				if err := database.SetStepRoundUserDecision(round.ID, &selected, db.RoundSelectionSourceUser, &chosen); err != nil {
+				if err := database.SetStepRoundUserDecision(round.ID, &selected, db.RoundSelectionSourceUser, &chosen, tc.earlier); err != nil {
 					t.Fatal(err)
 				}
 			}
-			if err := database.UpdateStepStatusWithDuration(stepResult.ID, types.StepStatusAwaitingApproval, 25); err != nil {
-				t.Fatal(err)
+			step := newDispatchStep()
+			step.withhold = func(resolve int) []string {
+				if resolve == 1 {
+					return tc.refused
+				}
+				return nil
 			}
-			if err := database.SetRunAwaitingAgent(run.ID); err != nil {
-				t.Fatal(err)
-			}
-			run, err = database.GetRun(run.ID)
-			if err != nil {
-				t.Fatal(err)
-			}
-
-			step := newDispatchStep("ci-1", "ci-2")
 			step.headJudged = true
 			if tc.gone {
 				step.goneChosen = []string{"ci-1"}
 			}
-			r := dispatchRun{t: t, exec: NewExecutor(database, p, &config.Config{}, nil, []Step{step}, nil), db: database, run: run, done: make(chan error, 1)}
-			workDir := t.TempDir()
-			go func() { r.done <- r.exec.Resume(context.Background(), run, repo, workDir) }()
-			if _, err := r.respond(types.ActionFix, tc.respond, true); err != nil {
+			r := resumeDispatchRun(t, step, database, p, run, repo)
+			dispositions, err := r.respond(types.ActionFix, tc.respond, true)
+			if err != nil {
 				t.Fatal(err)
 			}
+			if !slices.Equal(dispositions.Fixed, tc.reply) || dispositions.NothingDispatched != (tc.reply == nil) {
+				t.Fatalf("reply = %+v, want fixed %v", dispositions, tc.reply)
+			}
+			// An empty dispatch leaves the client its one repair: the next gate
+			// takes it and the repair runs.
+			want := [][]string{tc.reply}
+			if tc.reply == nil {
+				next, err := r.respond(types.ActionFix, both, true)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !slices.Equal(next.Fixed, both) {
+					t.Fatalf("next reply = %+v, want both fixed", next)
+				}
+				want = [][]string{both}
+				tc.resolved, tc.chosen = append(tc.resolved, both), append(tc.chosen, []string{})
+			}
 			r.finish()
-			if !equalIDLists(*step.resolved, tc.resolved) || !equalIDLists(*step.fixed, tc.fixed) || step.observations.Load() != tc.observations {
-				t.Fatalf("resolved %v, fixed %v, observations %d; want %v, %v, %d", *step.resolved, *step.fixed, step.observations.Load(), tc.resolved, tc.fixed, tc.observations)
+			if !equalIDLists(*step.resolved, tc.resolved) || !equalIDLists(*step.chosen, tc.chosen) {
+				t.Fatalf("resolver judged %v shown %v, want %v shown %v", *step.resolved, *step.chosen, tc.resolved, tc.chosen)
 			}
-			if !equalIDLists(*step.chosen, tc.chosen) {
-				t.Fatalf("resolver shown recorded choice %v, want %v", *step.chosen, tc.chosen)
+			if !equalIDLists(*step.fixed, want) || step.observations.Load() != tc.observations {
+				t.Fatalf("fixed %v, observations %d; want %v, %d", *step.fixed, step.observations.Load(), want, tc.observations)
 			}
-			if tc.earlier {
-				rounds, err := database.GetRoundsByStep(stepResult.ID)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if ids := findingIDsFromSelectionJSON(*rounds[0].SelectedFindingIDs); !slices.Equal(ids, []string{"ci-1"}) {
-					t.Fatalf("recorded selection = %v, want the person's ci-1", ids)
-				}
-				recorded, err := types.ParseFindingsJSON(*rounds[0].UserFindingsJSON)
-				if err != nil {
-					t.Fatal(err)
-				}
-				for _, item := range recorded.Items {
-					if item.ID == "ci-1" && item.Withheld {
-						t.Fatalf("recorded payload = %+v, want the person's ci-1 not marked withheld", recorded.Items)
-					}
-				}
+			selected, withheld := decision(t, database, stepResult.ID)
+			if !slices.Equal(selected, tc.selected) || !slices.Equal(withheld, tc.withheld) {
+				t.Fatalf("recorded selection %v, withheld %v; want %v, %v", selected, withheld, tc.selected, tc.withheld)
 			}
-			if !slices.Equal(*step.decided, tc.decided) {
+			if tc.decided != nil && !slices.Equal(*step.decided, tc.decided) {
 				t.Fatalf("repair told %v that its checks were judged, want %v", *step.decided, tc.decided)
 			}
 		})
+	}
+}
+
+// Intent (issue #1794): an unattended request the daemon accepted and then did
+// not dispatch is still unattended after the stop, whether --yes or the TUI's
+// auto-approve sent it.
+func TestExecutor_AcceptedUnattendedRequestIsNobodysChoiceAfterAStop(t *testing.T) {
+	for _, origin := range []types.ResponseOrigin{types.ResponseOriginAutoYes, types.ResponseOriginInteractive} {
+		t.Run(string(origin), func(t *testing.T) {
+			database, p, run, repo, stepResult, round := parkedGate(t, dispatchGate)
+			// The first daemon accepts the response and stops before reading it.
+			stopping := NewExecutor(database, p, &config.Config{CI: config.CI{ReportOnlyChecks: []string{"preview"}}}, nil, nil, nil)
+			stopping.waiting, stopping.waitingStep, stopping.waitingFindings = true, types.StepCI, dispatchGate
+			stopping.waitingStepResultID, stopping.waitingRoundID = stepResult.ID, round.ID
+			stopping.waitingDispatch = stopping.dispatchResolver(newDispatchStep(), &StepContext{Ctx: context.Background(), DB: database, StepResultID: stepResult.ID})
+			if _, err := stopping.RespondWithOverrides(types.StepCI, types.ActionFix, []string{"ci-1"}, []string{"ci-2"}, nil, nil, "", ResponseOptions{Origin: origin, Unattended: true}); err != nil {
+				t.Fatal(err)
+			}
+
+			step := newDispatchStep("ci-1")
+			r := resumeDispatchRun(t, step, database, p, run, repo)
+			dispositions, err := r.respond(types.ActionFix, []string{"ci-1", "ci-2"}, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.finish()
+			want := [][]string{{"ci-2"}}
+			if !slices.Equal(dispositions.Fixed, want[0]) || !equalIDLists(*step.fixed, want) || !equalIDLists(*step.resolved, [][]string{{"ci-1", "ci-2"}}) {
+				t.Fatalf("reply %+v, fixed %v, judged %v; want both judged and only ci-2 repaired", dispositions, *step.fixed, *step.resolved)
+			}
+		})
+	}
+}
+
+// Intent (issue #1794): an unattended request leaves a check already reported
+// as optional open. It is not recorded or replied as a person's decline.
+func TestExecutor_UnattendedRequestDeclinesNoReportOnlyCheck(t *testing.T) {
+	gate := `{"findings":[{"id":"ci-1","severity":"warning","description":"preview","action":"ask-user","category":"ci-report-only","check":"preview"},{"id":"ci-2","severity":"error","description":"build","action":"auto-fix","category":"ci-check","check":"build"}]}`
+	for _, unattended := range []bool{true, false} {
+		database, p, run, repo, stepResult, round := parkedGate(t, gate)
+		step := newDispatchStep()
+		r := resumeDispatchRun(t, step, database, p, run, repo)
+		for !r.exec.AwaitingApproval() {
+			time.Sleep(5 * time.Millisecond)
+		}
+		dispositions, err := r.exec.RespondWithOverrides(types.StepCI, types.ActionFix, []string{"ci-2"}, []string{"ci-1"}, nil, nil, "", ResponseOptions{Unattended: unattended})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.finish()
+		rounds, err := database.GetRoundsByStep(stepResult.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rounds[0].ID != round.ID {
+			t.Fatalf("first round = %s, want the parked one", rounds[0].ID)
+		}
+		_, withheld := decision(t, database, stepResult.ID)
+		// The next gate lets a response omit only what a person decided.
+		decided := earlierUserDecisionIDs(rounds[:1], gate)["ci-1"]
+		if unattended {
+			if len(dispositions.Ignored) != 0 || !slices.Equal(dispositions.Kept, []string{"ci-1"}) || !slices.Equal(withheld, []string{"ci-1"}) || decided {
+				t.Fatalf("reply %+v, withheld %v, decided %v; want ci-1 kept open", dispositions, withheld, decided)
+			}
+		} else if !slices.Equal(dispositions.Ignored, []string{"ci-1"}) || len(withheld) != 0 || !decided {
+			t.Fatalf("reply %+v, withheld %v, decided %v; want a person's decline", dispositions, withheld, decided)
+		}
 	}
 }
 
