@@ -497,7 +497,8 @@ type RerunResult struct {
 // The disposition fields are the daemon's echo of what it actually recorded, so
 // a driver sees a partial or inverted decision in the same call that made it
 // instead of two rounds later. Kept names the findings the response omitted
-// that an earlier round of the same step had already decided.
+// that an earlier round of the same step had already decided, and the
+// report-only checks an unattended response named, which stay open.
 //
 // A refusal is a result rather than a transport error because it is not a
 // transport failure: the gate is intact, the caller's response was wrong, and

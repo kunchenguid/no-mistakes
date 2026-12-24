@@ -72,8 +72,9 @@ type approvalResponse struct {
 	addedFindings      []types.Finding
 	approvalReason     string
 	coverageRound      *db.StepRound
-	// withheld is what the step kept out of an unattended fix request, and
-	// nothingDispatched marks a request it kept out whole.
+	// withheld is what the step kept out of a fix request: part of an unattended
+	// selection, or a person's recorded choice that no longer applies.
+	// nothingDispatched marks an unattended request it kept out whole.
 	withheld          Withheld
 	nothingDispatched bool
 	// keptOpen is the report-only checks an unattended request left open.

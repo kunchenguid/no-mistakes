@@ -19,9 +19,9 @@ type Withheld struct {
 	Decided bool
 }
 
-// DispatchResolver is a step that can refuse part of a repair no person chose.
-// The executor asks it once, before the repair is recorded or charged, so the
-// recorded selection is what was dispatched.
+// DispatchResolver is a step that can keep findings out of a repair. The
+// executor asks it once, before the repair is recorded or charged, so only what
+// is dispatched is charged and reported as fixed.
 //
 // chosenFindingsJSON is a selection a person made, now or before a daemon stop,
 // that the same repair carries. The resolver refuses one of those only when it is no longer there to

@@ -1310,7 +1310,7 @@ func emitLaunchReceipt(cmd *cobra.Command, receipt ipc.LaunchReceipt) {
 // at the first gate so the caller can surface it for a human/agent decision.
 //
 // Auto-resolution means "agree to fix every finding": a gate with actionable
-// findings is fixed (every finding selected), and the resulting fix_review is
+// findings is fixed (every finding but a report-only CI check selected), and the resulting fix_review is
 // accepted; gates with only non-actionable findings are approved. Each step is
 // fixed at most once so a finding the fix cannot clear converges to an approval
 // instead of looping forever. Protected-path and Test unvalidated-work refusals
@@ -1461,12 +1461,13 @@ func ciReadyToMerge(rv runView) bool {
 
 // gateResolution decides how --yes answers an approval gate. A gate with
 // actionable findings (anything other than purely informational "no-op") is
-// fixed with every finding selected, unless this step was already fixed once -
+// fixed with every eligible finding selected, unless this step was already fixed once -
 // in which case the gate is approved so the run converges instead of looping on
 // a finding the fix cannot clear. Gates with only non-actionable findings, no
 // findings, or actionable findings that carry no IDs (which a fix would resolve
 // to zero selections) are approved. Report-only CI checks are left out of both
-// the decision and the selection (types.ForUnattendedFix); a fix declines them.
+// the decision and the selection (types.ForUnattendedFix); a fix lists them as
+// ignored, which the daemon keeps open.
 func gateResolution(gate stepView, alreadyFixed bool) (types.ApprovalAction, []string, []string) {
 	if alreadyFixed || gate.Status == string(types.StepStatusFixReview) {
 		return types.ActionApprove, nil, nil
@@ -1478,7 +1479,7 @@ func gateResolution(gate stepView, alreadyFixed bool) (types.ApprovalAction, []s
 	}
 	ids := make([]string, 0, len(parsed.Items))
 	// A fix response must account for every finding the gate shows, so the
-	// report-only ones go along as declines.
+	// report-only ones go along as ignored. The daemon records no decline for them.
 	var declined []string
 	for _, f := range all.Items {
 		switch {

@@ -23,7 +23,8 @@ type RespondDispositions struct {
 	Ignored []string
 	// Kept names the findings the response omitted that an earlier round of
 	// the same step had already decided, so it kept that decision instead of
-	// declining them by omission.
+	// declining them by omission. It also names the report-only checks an
+	// unattended response named, which stay open.
 	Kept []string
 	// NothingDispatched reports an unattended fix request the step withheld
 	// whole. No fixer runs for it, so a client must not count it as its fix.
@@ -246,7 +247,8 @@ func ChosenFindingKeys(round *db.StepRound) map[string]bool {
 }
 
 // WithheldFindingKeys identifies the findings of a round that its response
-// named and dispatch kept back. The round decided nothing about them.
+// named and dispatch kept back. None was declined or repaired; a choice a
+// person made among them stays in the round's selection.
 func WithheldFindingKeys(round *db.StepRound) map[string]bool {
 	keys := make(map[string]bool)
 	if round == nil || round.UserFindingsJSON == nil {

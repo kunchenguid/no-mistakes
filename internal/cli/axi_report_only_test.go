@@ -17,13 +17,13 @@ import (
 
 // Rule (issue #1794): --yes never sends a report-only check to the fixer. It
 // fixes the other findings only when at least one of them is actionable, and
-// then accounts for each report-only one as declined.
+// then lists each report-only one as ignored, which the daemon keeps open.
 //
 // Every gate of up to four findings drawn from the five shapes a CI gate holds.
 func TestGateResolution_NeverSelectsReportOnlyChecks(t *testing.T) {
 	t.Parallel()
 	// What --yes owes each shape, written down beside it: sent to the fixer or
-	// declined, and whether it alone is a reason to fix the gate.
+	// listed as ignored, and whether it alone is a reason to fix the gate.
 	shapes := []struct {
 		finding            types.Finding
 		selected, warrants bool

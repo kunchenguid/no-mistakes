@@ -360,7 +360,12 @@ func TestCIStep_RepairsAPersonsReportOnlySelection(t *testing.T) {
 // withheld is in neither the record's selection nor the history's declines. The
 // same read covers a choice a person recorded before the daemon stopped.
 func TestCIStep_UnattendedRepairUsesOneDecision(t *testing.T) {
-	t.Parallel()
+	// A recovered gate builds its own step context. Should the step miss the
+	// case's fake there, this gh fails it before an installed one is found.
+	blocked := fakeCLIBinDir(t)
+	linkTestBinary(t, blocked, "gh")
+	t.Setenv("PATH", blocked+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("GH_CONFIG_DIR", t.TempDir())
 	for _, tc := range []struct {
 		name      string
 		recovered bool // a person chose build before the daemon stopped
@@ -369,7 +374,6 @@ func TestCIStep_UnattendedRepairUsesOneDecision(t *testing.T) {
 		{name: "a recovered gate with a recorded choice", recovered: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
 			testUnattendedRepairUsesOneDecision(t, tc.recovered)
 		})
 	}

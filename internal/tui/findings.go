@@ -151,8 +151,8 @@ func (m *Model) selectedUserAddedFindings(step types.StepName) []finding {
 }
 
 // unselectedFindingIDs returns the agent-produced finding IDs that are NOT
-// selected: the findings this fix response explicitly declines. The daemon
-// requires every finding the gate shows to be either fixed or declined, so the
+// selected: the findings this fix response lists as ignored. The daemon
+// requires every finding the gate shows to be either fixed or ignored, so the
 // checkbox selection maps onto the protocol as both lists; user-added findings
 // are not gate findings and never belong here.
 func (m *Model) unselectedFindingIDs(step types.StepName) []string {

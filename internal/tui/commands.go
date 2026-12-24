@@ -112,7 +112,8 @@ func (m Model) rerunCmd(requestID uint64) tea.Cmd {
 
 // maybeAutoApproveCmd auto-resolves the current awaiting step when yolo mode is
 // on, returning nil otherwise. Yolo means "agree to fix every finding": a gate
-// whose findings are actionable gets a fix request (all findings selected),
+// whose findings are actionable gets a fix request (all findings but report-only
+// CI checks selected),
 // while a gate with only non-actionable (no-op) findings - or none at all - is
 // approved as-is. A step is fixed at most once; the fix re-runs the step and
 // re-enters the gate as a fix_review, which yolo then approves so the pipeline
@@ -220,7 +221,8 @@ func (m Model) respondAs(action types.ApprovalAction, unattended bool) tea.Cmd {
 			}
 			// Unchecked findings are explicit declines: an omission is never
 			// a decline, so every gate finding the operator did not select has
-			// to travel as one, or the daemon refuses the response.
+			// to travel as one, or the daemon refuses the response. The daemon keeps an
+			// unattended response's report-only ones open instead of declining them.
 			params.IgnoreFindingIDs = m.unselectedFindingIDs(step.StepName)
 			if added := m.selectedUserAddedFindings(step.StepName); len(added) > 0 {
 				params.AddedFindings = append([]types.Finding(nil), added...)
