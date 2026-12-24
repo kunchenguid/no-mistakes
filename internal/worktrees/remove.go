@@ -1,3 +1,5 @@
+//go:build !windows
+
 package worktrees
 
 import (
@@ -35,9 +37,9 @@ func RemoveAll(dir string) error {
 // still replace paths in it. So its contents change through a handle on that
 // directory, never through a path that is resolved again.
 func removeInspected(dir string, inspected fs.FileInfo) error {
-	// The trailing separator makes the open fail on a named pipe that replaced
+	// The trailing slash makes the open fail on a named pipe that replaced
 	// dir. Without it the open waits for a writer.
-	root, err := os.OpenRoot(dir + string(filepath.Separator))
+	root, err := os.OpenRoot(dir + "/")
 	if err != nil {
 		return err
 	}
@@ -72,12 +74,12 @@ func allowUnlink(root *os.Root, name string) {
 	// On Linux before Go 1.25.9 and 1.26.2, root.Chmod can follow a link that
 	// replaces name during the call and change a directory outside root
 	// (CVE-2026-32282). An open handle cannot be redirected.
-	dir, err := root.OpenFile(name, os.O_RDONLY|directoryOnly, 0)
+	dir, err := root.OpenFile(name, os.O_RDONLY|syscall.O_DIRECTORY, 0)
 	if err != nil {
 		return
 	}
 	info, err := dir.Stat()
-	if err == nil && info.IsDir() && info.Mode()&ownerUnlink != ownerUnlink {
+	if err == nil && info.Mode()&ownerUnlink != ownerUnlink {
 		_ = dir.Chmod(info.Mode() | ownerUnlink)
 	}
 	entries, _ := dir.ReadDir(-1)
@@ -104,8 +106,6 @@ func unlink(dir string, root *os.Root) error {
 	if !os.SameFile(emptied, current) {
 		return &fs.PathError{Op: "remove", Path: dir, Err: errReplaced}
 	}
-	// Windows does not remove a directory that is still open.
-	root.Close()
 	if err := syscall.Rmdir(dir); err != nil {
 		return &fs.PathError{Op: "rmdir", Path: dir, Err: err}
 	}
