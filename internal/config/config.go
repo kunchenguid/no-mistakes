@@ -2092,7 +2092,7 @@ intent:
 # is ignored. Hosting and access control of the served copy are yours.
 # publish: false keeps test evidence on this machine whatever a repository's
 # .no-mistakes.yaml opts in to: no evidence branch, no media uploads, and no
-# evidence links, local paths, or captured output in the PR body. It can only
+# evidence files cited or captured output quoted in the PR body. It can only
 # reduce publication; true is the same as unset. Global-only like local_root.
 # evidence_dir: ~/Dropbox/no-mistakes-evidence
 # commit_message templates the evidence-branch commit subject with

@@ -1035,9 +1035,6 @@ func (s *PRStep) buildPipelineSectionFor(sctx *pipeline.StepContext, provider sc
 	}
 	links := publishRunEvidence(sctx)
 	attachments := s.attachRunEvidenceMedia(sctx, provider, steps, rounds)
-	if links.isWithheld() {
-		redactStepEvidence(steps, rounds, testEvidenceDir(sctx))
-	}
 
 	policy := pipelineAttestationPolicy{}
 	if sctx.Config != nil {

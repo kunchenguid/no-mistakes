@@ -16,6 +16,7 @@ import (
 func writeEvidenceOptOutScenario(t *testing.T) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "evidence-opt-out-scenario.yaml")
+	transcript := "{{evidence_dir}}" + string(filepath.Separator) + "cli-transcript.txt"
 	content := `actions:
   - match: "You are validating a code change by driving the product itself."
     text: "captured one evidence file"
@@ -32,13 +33,13 @@ func writeEvidenceOptOutScenario(t *testing.T) string {
         - name: "A user turns the flag on from the CLI"
           result: pass
           live: true
-          evidence: "{{evidence_dir}}/cli-transcript.txt"
+          evidence: '` + transcript + `'
           reason: ""
       verdict: go
       artifacts:
         - kind: log
           label: "CLI transcript"
-          path: "{{evidence_dir}}/cli-transcript.txt"
+          path: '` + transcript + `'
   - text: "no issues found"
     structured:
       findings: []
@@ -132,12 +133,12 @@ func TestEvidencePublishOptOutJourney(t *testing.T) {
 		t.Errorf("the opted-out run changed the evidence branch:\n%s", after)
 	}
 	runDir := filepath.Join(h.NMHome, "evidence", run.ID)
-	for _, leaked := range []string{"/.no-mistakes/evidence/", runDir, "local file:", "CLI transcript", "flag is on"} {
+	for _, leaked := range []string{"/.no-mistakes/evidence/", "local file:", "CLI transcript", "flag is on"} {
 		if strings.Contains(body, leaked) {
 			t.Errorf("the opted-out PR body publishes %q", leaked)
 		}
 	}
-	if !strings.Contains(body, "| A user turns the flag on from the CLI | ✅ pass | live | {run-evidence}/cli-transcript.txt |") {
+	if !strings.Contains(body, "| A user turns the flag on from the CLI | ✅ pass | live | ") {
 		t.Errorf("the opted-out PR body lost its scenario table")
 	}
 	if kept, err := os.ReadFile(filepath.Join(runDir, "cli-transcript.txt")); err != nil || string(kept) != "$ product --flag\nflag is on\n" {

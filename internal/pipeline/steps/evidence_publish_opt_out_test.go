@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,6 +12,7 @@ import (
 	"github.com/kunchenguid/no-mistakes/internal/agent"
 	"github.com/kunchenguid/no-mistakes/internal/config"
 	"github.com/kunchenguid/no-mistakes/internal/pipeline"
+	"github.com/kunchenguid/no-mistakes/internal/safepath"
 	"github.com/kunchenguid/no-mistakes/internal/scm"
 	"github.com/kunchenguid/no-mistakes/internal/types"
 )
@@ -72,12 +72,9 @@ func TestPRStep_EvidencePublishOptOut_GitHubBody(t *testing.T) {
 	t.Parallel()
 	const scenario = "Local no-mistakes binary + daemon follow-up axi run --base-branch epic/feature updates existing synthetic Bitbucket PR #42 with matching destination.branch.name"
 	const transcript = `Scenario 1: Follow-up axi run --base-branch epic/feature recognizes existing Bitbucket PR #42 (destination.branch.name="  epic/feature  ") without persisted PR identity and updates it in place.`
-	for _, tc := range []struct {
-		name, extraRepo string
-		commandCount    int
-	}{
-		{name: "compact", commandCount: 1},
-		{name: "expanded", extraRepo: "    compact: false\n", commandCount: 2},
+	for _, tc := range []struct{ name, extraRepo string }{
+		{name: "compact"},
+		{name: "expanded", extraRepo: "    compact: false\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -85,24 +82,17 @@ func TestPRStep_EvidencePublishOptOut_GitHubBody(t *testing.T) {
 			agentCommit(t, dir, "CHANGES.md", "in the pushed branch")
 			headSHA := gitCmd(t, dir, "rev-parse", "HEAD")
 			sctx := newPRTestContext(t, prDraftAgent(), dir, baseSHA, headSHA, config.Commands{})
-			sctx.EvidenceDir = filepath.Join(t.TempDir(), "测试 R&D", "01MAA4VMTC5SHX8ZPNPZ5A5501")
+			sctx.EvidenceDir = filepath.Join(t.TempDir(), "01MAA4VMTC5SHX8ZPNPZ5A5501")
 			refuseEvidencePublication(t, sctx, tc.extraRepo)
 			transcriptPath := writeEvidenceFile(t, sctx.EvidenceDir, "01-matching-base-unowned.txt", []byte(transcript))
 			screenshotPath := writeEvidenceFile(t, sctx.EvidenceDir, "axi-status.png", []byte("png-bytes"))
 			writeEvidenceFile(t, dir, "untracked.log", []byte("local only"))
 
-			// The path starts inside the cell's length cap and ends after it, so
-			// a cell capped before redaction would publish the start of it.
-			basis := strings.Repeat("ran the scenario; ", 9) + "transcript: " + transcriptPath
-			screenshotURI := url.URL{Scheme: "file", Path: filepath.ToSlash(screenshotPath)}
 			findings, err := json.Marshal(types.Findings{
 				TestingSummary: "Drove the scenario live and saved evidence in " + sctx.EvidenceDir + ".",
-				Tested: []string{
-					"cat " + strings.NewReplacer("&", `\&`, " ", `\ `).Replace(filepath.ToSlash(transcriptPath)),
-					"open '" + screenshotURI.String() + "'",
-				},
-				Verdict:   "go",
-				Scenarios: []types.TestScenario{{Name: scenario, Result: "pass", Live: true, Evidence: basis}},
+				Tested:         []string{"cat " + transcriptPath},
+				Verdict:        "go",
+				Scenarios:      []types.TestScenario{{Name: scenario, Result: "pass", Live: true, Evidence: transcriptPath}},
 				Artifacts: []types.TestArtifact{
 					{Kind: "log", Label: "Scenario 1 live transcript", Path: transcriptPath},
 					{Kind: "log", Label: "Transcript by relative path", Path: "01-matching-base-unowned.txt"},
@@ -116,20 +106,7 @@ func TestPRStep_EvidencePublishOptOut_GitHubBody(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			step := insertCompletedStep(t, sctx, types.StepTest, string(findings), "")
-			failedRound, err := json.Marshal(types.Findings{Items: []types.Finding{
-				{ID: "test-1", Severity: "error", Description: "The follow-up run opened a second pull request, see " + transcriptPath, Action: types.ActionAutoFix},
-			}})
-			if err != nil {
-				t.Fatal(err)
-			}
-			failed := string(failedRound)
-			if _, err := sctx.DB.InsertStepRound(step.ID, 1, "initial", &failed, nil, 100); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := sctx.DB.InsertStepRound(step.ID, 2, "auto_fix", nil, nil, 100); err != nil {
-				t.Fatal(err)
-			}
+			insertCompletedStep(t, sctx, types.StepTest, string(findings), "")
 			var logs []string
 			sctx.Log = func(line string) { logs = append(logs, line) }
 			uploader := &stubMediaUploader{t: t}
@@ -139,31 +116,22 @@ func TestPRStep_EvidencePublishOptOut_GitHubBody(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, leaked := range []string{
-				filepath.Dir(sctx.EvidenceDir), "local file:", mr1016LinkBase, "Scenario 1", "Transcript by relative path",
+				"local file:", mr1016LinkBase, "Scenario 1", "Transcript by relative path",
 				"Captured CLI output", "Status screen", "Untracked log", "untracked.log",
 			} {
 				if strings.Contains(content.Body, leaked) {
 					t.Errorf("body publishes %q", leaked)
 				}
 			}
-			// Testing and the Test entry of Pipeline each render the scenario.
-			if got := strings.Count(content.Body, "transcript: {run-evidence}"); got != 2 {
-				t.Errorf("scenario cells naming the redacted directory = %d, want 2", got)
-			}
 			for _, kept := range []string{
 				"| " + scenario + " | ✅ pass | live |",
-				"saved evidence in {run-evidence}.",
-				"opened a second pull request, see {run-evidence}",
+				// The setting is a switch, not a redactor: prose may name the directory.
+				"saved evidence in " + safepath.RedactText(sctx.EvidenceDir) + ".",
 				"[Changelog entry](https://github.com/test/repo/blob/" + headSHA + "/CHANGES.md)",
 				"[Public CI log](https://github.com/test/repo/actions/runs/1)",
 			} {
 				if !strings.Contains(content.Body, kept) {
 					t.Errorf("body lost %q", kept)
-				}
-			}
-			for _, command := range []string{"cat {run-evidence}/01-matching-base-unowned.txt", "{run-evidence}/axi-status.png'"} {
-				if got := strings.Count(content.Body, command); got != tc.commandCount {
-					t.Errorf("redacted command containing %q appeared %d times, want %d", command, got, tc.commandCount)
 				}
 			}
 			if t.Failed() {

@@ -1,18 +1,15 @@
 package steps
 
 import (
-	"encoding/json"
 	"fmt"
 	"net/url"
 	"path/filepath"
 	"strings"
 
-	"github.com/kunchenguid/no-mistakes/internal/db"
 	"github.com/kunchenguid/no-mistakes/internal/evidence"
 	"github.com/kunchenguid/no-mistakes/internal/paths"
 	"github.com/kunchenguid/no-mistakes/internal/pipeline"
 	"github.com/kunchenguid/no-mistakes/internal/reviewqa"
-	"github.com/kunchenguid/no-mistakes/internal/safepath"
 )
 
 // evidenceLinks describes a published evidence commit well enough to turn a
@@ -33,7 +30,10 @@ type evidenceLinks struct {
 	// withheld means the operator keeps evidence on this machine, so the PR
 	// body leaves it out. A nil *evidenceLinks instead means there is no
 	// published copy, and the body cites the local file.
-	withheld   bool
+	withheld bool
+	// fileInHead reports whether the run's head commit has a repository path.
+	// Such a file is public with the branch, so a withheld body may still link
+	// it; a file only in the worktree can be evidence and is left out.
 	fileInHead func(string) bool
 }
 
@@ -160,54 +160,6 @@ func (e *evidenceLinks) target(artifactPath string, raw bool) string {
 		base = e.rawBase
 	}
 	return base + joinURLPath(e.dir, slashed)
-}
-
-// redactStepEvidence rewrites the run's evidence directory in the stored step
-// text a PR body quotes: findings, tested commands, scenarios, artifacts, and
-// errors. It edits the caller's copies before rendering, because the Testing
-// and Pipeline sections both cap scenario cells, and a path cut inside the
-// directory would no longer match.
-func redactStepEvidence(steps []*db.StepResult, rounds map[string][]*db.StepRound, evidenceDir string) {
-	redact := safepath.EvidenceRedactor(evidenceDir)
-	redactFindings := func(text **string) {
-		if *text == nil || !json.Valid([]byte(**text)) {
-			return
-		}
-		dec := json.NewDecoder(strings.NewReader(**text))
-		dec.UseNumber()
-		var value any
-		if dec.Decode(&value) == nil {
-			encoded, _ := json.Marshal(redactEvidenceValue(value, redact))
-			redacted := string(encoded)
-			*text = &redacted
-		}
-	}
-	for _, sr := range steps {
-		redactFindings(&sr.FindingsJSON)
-		if sr.Error != nil {
-			redacted := redact(*sr.Error)
-			sr.Error = &redacted
-		}
-		for _, round := range rounds[sr.ID] {
-			redactFindings(&round.FindingsJSON)
-		}
-	}
-}
-
-func redactEvidenceValue(value any, redact func(string) string) any {
-	switch v := value.(type) {
-	case string:
-		return redact(v)
-	case []any:
-		for i, item := range v {
-			v[i] = redactEvidenceValue(item, redact)
-		}
-	case map[string]any:
-		for key, item := range v {
-			v[key] = redactEvidenceValue(item, redact)
-		}
-	}
-	return value
 }
 
 func joinURLPath(dir, rel string) string {

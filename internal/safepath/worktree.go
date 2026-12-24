@@ -1,9 +1,7 @@
 package safepath
 
 import (
-	"net/url"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strings"
 )
@@ -19,85 +17,19 @@ const (
 	WorktreesPlaceholder = "{worktrees}"
 )
 
-// EvidencePlaceholder stands for a run's evidence directory in text published
-// while the operator keeps that directory's files on their machine.
-const EvidencePlaceholder = "{run-evidence}"
-
-// EvidenceRedactor returns a function that rewrites a run's evidence directory
-// to EvidencePlaceholder, also where an agent already shortened the home prefix
-// to "~". Call it before RedactText and before any length cap: a path cut
-// inside the directory no longer matches.
-func EvidenceRedactor(evidenceDir string) func(string) string {
-	var spellings []string
-	for _, root := range pathSpellings(evidenceDir) {
-		for _, spelling := range []string{root, RedactText(root)} {
-			if slices.Contains(spellings, spelling) {
-				continue
-			}
-			spellings = append(spellings, spelling)
-			if !strings.Contains(spelling, `\`) {
-				if escaped := shellEscapedPath(spelling); escaped != spelling {
-					spellings = append(spellings, escaped)
-				}
-				segments := strings.Split(spelling, "/")
-				for i, segment := range segments {
-					segments[i] = url.PathEscape(segment)
-				}
-				if encoded := strings.Join(segments, "/"); encoded != spelling {
-					spellings = append(spellings, encoded)
-				}
-			}
-		}
-	}
-	return func(text string) string {
-		for _, spelling := range spellings {
-			text = replacePathPrefix(text, spelling, evidenceBoundaryBefore, evidenceBoundaryAfter, func(string) (int, string) { return 0, EvidencePlaceholder })
-		}
-		return text
-	}
-}
-
-func shellEscapedPath(path string) string {
-	var b strings.Builder
-	for i := 0; i < len(path); i++ {
-		c := path[i]
-		if c < 0x80 && !isASCIILetter(c) && !(c >= '0' && c <= '9') && strings.IndexByte("_@%+=:,./-~", c) < 0 {
-			b.WriteByte('\\')
-		}
-		b.WriteByte(c)
-	}
-	return b.String()
-}
-
-func evidenceBoundaryBefore(text string, i int, specific bool) bool {
-	return boundaryBefore(text, i, specific) ||
-		(strings.HasSuffix(text[:i], "file:///") && i+2 < len(text) && isASCIILetter(text[i]) && text[i+1:i+3] == ":/")
-}
-
-func evidenceBoundaryAfter(text string, i int) bool {
-	if boundaryAfter(text, i) {
-		return true
-	}
-	if text[i] != '.' {
-		return false
-	}
-	rest := strings.TrimLeft(text[i:], ".")
-	return rest == "" || strings.ContainsRune(" \t\r\n\"'`)]},;:!?", rune(rest[0]))
-}
-
 // RedactWorktrees rewrites the run's worktree root, and as a fallback any path
 // into worktreesRoot, to the worktree placeholders. Call it before RedactText:
 // once the home prefix is "~", these roots no longer match. Either argument
 // may be empty.
 func RedactWorktrees(text, runWorktree, worktreesRoot string) string {
 	for _, root := range pathSpellings(runWorktree) {
-		text = replacePathPrefix(text, root, boundaryBefore, boundaryAfter, func(string) (int, string) { return 0, WorktreePlaceholder })
+		text = replacePathPrefix(text, root, func(string) (int, string) { return 0, WorktreePlaceholder })
 	}
 	for _, root := range pathSpellings(worktreesRoot) {
 		// A single backslash separates only in text that spells the root
 		// with single backslashes; after "/" or "\\" it starts a JSON escape.
 		single := strings.Contains(root, `\`) && !strings.Contains(root, `\\`)
-		text = replacePathPrefix(text, root, boundaryBefore, boundaryAfter, func(rest string) (int, string) {
+		text = replacePathPrefix(text, root, func(rest string) (int, string) {
 			// <repo-id>/<run-id> names one run worktree; anything shorter
 			// still drops the repo id.
 			repoID := pathSegment(rest, single)

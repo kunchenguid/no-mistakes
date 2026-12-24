@@ -1741,8 +1741,8 @@ A repository can turn on `store_in_repo` and `attach_media`, and its values over
 With `publish: false`, on every run on this machine:
 
 - No evidence branch is pushed, and no media is uploaded to GitHub or GitLab.
-- The PR body leaves out evidence files and captured output: no evidence links (`link_base_url` included), no local paths, and no inline excerpts. An artifact stays only as a link to its own `url` or to a file in the pushed branch.
-- The testing summary, verdict, scenario table, and tested commands are still published. Where they name this run's evidence directory, it becomes `{run-evidence}`; the rest of that text is published as the agent wrote it, so it can still quote output.
+- The PR body cites no evidence files and quotes no captured output: no evidence links (`link_base_url` included), no local-file citations, and no inline excerpts. An artifact stays only as a link to its own `url` or to a file in the pushed branch.
+- The testing summary, verdict, scenario table, tested commands, and findings are still published as the agent wrote them, under the redaction every PR body already gets. They can still quote output or name this run's evidence directory.
 - The PR step log says what it skipped and names this setting, so a skip does not read as a failed publication.
 
 Evidence is still collected locally, and `evidence_dir`, `local_root`, `retention`, and `max_runs` work as before. Evidence that an earlier run already published stays published.
