@@ -1597,6 +1597,13 @@ func registerHandlers(srv *ipc.Server, mgr *RunManager, d *db.DB, shutdown func(
 			if errors.As(err, &refusal) {
 				return &ipc.RespondResult{OK: false, Refusal: refusal.Message, Missing: refusal.Missing, DeclinedEarlierFix: refusal.DeclinedEarlierFix, Help: refusal.Help}, nil
 			}
+			// A too-late review response is also the caller's input to read,
+			// not a transport failure: nothing can be corrected into a response
+			// the closed review can take, so the structured result is final.
+			var tooLate *pipeline.ReviewTooLateError
+			if errors.As(err, &tooLate) {
+				return &ipc.RespondResult{OK: false, Refusal: tooLate.Message, Help: tooLate.Help}, nil
+			}
 			return nil, err
 		}
 		return &ipc.RespondResult{OK: true, Fixed: dispositions.Fixed, Ignored: dispositions.Ignored, Kept: dispositions.Kept}, nil

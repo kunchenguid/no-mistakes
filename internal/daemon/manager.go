@@ -2839,6 +2839,11 @@ func (m *RunManager) HandleAnswerReviewQuestion(runID, questionID, answer, answe
 	if err := exec.Respond(types.StepReview, types.ActionAnswer, nil); err != nil {
 		// Not an error for the caller: the answer is recorded either way, and
 		// "no step awaiting approval" is the ordinary mid-turn case.
+		var tooLate *pipeline.ReviewTooLateError
+		if errors.As(err, &tooLate) {
+			result.Note = "recorded; the review gate had already closed, so it was not released"
+			return result, nil
+		}
 		result.Note = fmt.Sprintf("recorded; the review gate was not released (%v)", err)
 		return result, nil
 	}

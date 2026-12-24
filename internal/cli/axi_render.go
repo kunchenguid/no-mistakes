@@ -275,6 +275,32 @@ func (rv runView) awaitingStep() (stepView, bool) {
 	return stepView{}, false
 }
 
+// closedReviewStep returns the run's Review step result once it can no longer
+// receive a response (completed, skipped, or failed). A run whose review has
+// not started, is running, or is parked is not closed, so a response naming
+// review there keeps its generic early/late behavior instead of a too-late
+// refusal.
+func closedReviewStep(rv runView) (stepView, types.StepStatus, bool) {
+	for _, s := range rv.Steps {
+		if s.Name != string(types.StepReview) {
+			continue
+		}
+		switch types.StepStatus(s.Status) {
+		case types.StepStatusCompleted, types.StepStatusSkipped, types.StepStatusFailed:
+			return s, types.StepStatus(s.Status), true
+		}
+		return stepView{}, "", false
+	}
+	return stepView{}, "", false
+}
+
+// closedReviewStepStatus reports the terminal status of the run's Review step
+// result: completed, skipped, or failed.
+func closedReviewStepStatus(rv runView) (types.StepStatus, bool) {
+	_, status, closed := closedReviewStep(rv)
+	return status, closed
+}
+
 // formatParkedFor renders how long a run has been parked awaiting the agent,
 // given the unix-seconds time it parked. The phrasing reports the elapsed
 // duration so a supervisor can tell a fresh park ("parked 4s") from a stalled
