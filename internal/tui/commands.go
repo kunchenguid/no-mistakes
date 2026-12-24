@@ -173,8 +173,15 @@ func (m Model) maybeAutoApproveCmd() tea.Cmd {
 	return m.respondAs(types.ActionApprove, true)
 }
 
+// gateIdentity includes the step's execution time, which the event and the
+// snapshot both carry and which only a new round advances. Round counts reach
+// the model by snapshot alone.
 func (m Model) gateIdentity(step *ipc.StepResultInfo) string {
-	return fmt.Sprintf("%s\x00%s", step.Status, m.stepFindings[step.StepName])
+	var executedMS int64
+	if step.DurationMS != nil {
+		executedMS = *step.DurationMS
+	}
+	return fmt.Sprintf("%s\x00%d\x00%s", step.Status, executedMS, m.stepFindings[step.StepName])
 }
 
 func (m Model) respondCmd(action types.ApprovalAction) tea.Cmd {

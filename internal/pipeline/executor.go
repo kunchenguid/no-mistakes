@@ -497,13 +497,25 @@ func (e *Executor) RespondWithOverrides(step types.StepName, action types.Approv
 			chosen = combineFindingIDLists(chosen, response.findingIDs)
 		}
 		undecided := excludeFindingIDs(combineFindingIDLists(findingIDsInPayloadOrder(previous), response.findingIDs), chosen)
+		response.addedFindings = resolveAddedFindingIDs(response.addedFindings, e.waitingFindings, previous)
+		// A nonempty previous means recovery parked a round that already
+		// recorded a decision, and that round's dispatch is the one that never
+		// ran (see restorePendingDecision). The response that re-decides the
+		// gate carries the recorded selection, its instructions and its
+		// user-authored findings into the dispatch below, so accepted work is
+		// not left in the saved record with nothing reading it. Those restored
+		// gate findings are dispatched by this response, so they are reported
+		// under fixed and not also under kept.
+		var restoredGateIDs []string
+		response, restoredGateIDs = restorePendingDecision(response, previous, e.waitingFindings)
 		// An unattended request has the choice read as well: a repair of checks
 		// that no longer fail would spend the client's one fix.
 		if e.waitingDispatch != nil && (len(undecided) > 0 || option.Unattended && len(chosen) > 0) {
 			// An empty list would name no findings yet still be a payload.
 			chosenJSON := ""
-			if len(chosen) > 0 {
-				chosenJSON = filterFindingsJSON(e.waitingFindings, chosen)
+			if len(chosen) > 0 || len(response.addedFindings) > 0 {
+				// A person's addition can name a check, so the same read covers it.
+				chosenJSON = mergeUserOverridesJSON(filterFindingsJSON(e.waitingFindings, chosen), nil, nil, response.addedFindings)
 			}
 			withheld, err := e.waitingDispatch(filterFindingsJSON(e.waitingFindings, undecided), chosenJSON)
 			if err != nil {
@@ -526,20 +538,12 @@ func (e *Executor) RespondWithOverrides(step types.StepName, action types.Approv
 			dispositions.Ignored = excludeFindingIDs(dispositions.Ignored, response.keptOpen)
 			dispositions.Kept = combineFindingIDLists(dispositions.Kept, response.keptOpen)
 		}
-		response.addedFindings = resolveAddedFindingIDs(response.addedFindings, e.waitingFindings, previous)
-		// A nonempty previous means recovery parked a round that already
-		// recorded a decision, and that round's dispatch is the one that never
-		// ran (see restorePendingDecision). The response that re-decides the
-		// gate carries the recorded selection, its instructions and its
-		// user-authored findings into the dispatch below, so accepted work is
-		// not left in the saved record with nothing reading it. Those restored
-		// gate findings are dispatched by this response, so they are reported
-		// under fixed and not also under kept.
-		var restoredGateIDs []string
-		response, restoredGateIDs = restorePendingDecision(response, previous, e.waitingFindings)
 		// A recorded choice the step refused stays in the record, not in the work.
 		dispatched := excludeFindingIDs(response.findingIDs, response.withheld.IDs)
-		response.nothingDispatched = option.Unattended && len(response.withheld.IDs) > 0 && len(dispatched) == 0 && len(response.addedFindings) == 0
+		added := slices.DeleteFunc(slices.Clone(response.addedFindings), func(finding types.Finding) bool {
+			return slices.Contains(response.withheld.IDs, finding.ID)
+		})
+		response.nothingDispatched = option.Unattended && len(response.withheld.IDs) > 0 && len(dispatched) == 0 && len(added) == 0
 		if response.nothingDispatched {
 			// A monitoring step that restarts has a new idle clock, so a
 			// second empty request in a row would repeat for as long as the
@@ -557,7 +561,7 @@ func (e *Executor) RespondWithOverrides(step types.StepName, action types.Approv
 				e.mu.Unlock()
 				return RespondDispositions{}, err
 			}
-			response.findingIDs = dispatched
+			response.findingIDs, response.addedFindings = dispatched, added
 			_, _, _, normalized := normalizeFixSelection(e.waitingFindings, response, step == types.StepReview)
 			// Fixed keeps gate order: a restored finding takes its place in the
 			// gate's own order rather than ahead of the ones the response named.
@@ -2513,12 +2517,14 @@ func markWithheld(persisted, gate string, withheld []string) string {
 		return persisted
 	}
 	for _, item := range kept.Items {
-		at := slices.IndexFunc(findings.Items, func(recorded types.Finding) bool { return recorded.ID == item.ID })
-		if at < 0 {
-			at = len(findings.Items)
+		if !slices.ContainsFunc(findings.Items, func(recorded types.Finding) bool { return recorded.ID == item.ID }) {
 			findings.Items = append(findings.Items, item)
 		}
-		findings.Items[at].Withheld = true
+	}
+	for i := range findings.Items {
+		if slices.Contains(withheld, findings.Items[i].ID) {
+			findings.Items[i].Withheld = true
+		}
 	}
 	encoded, err := types.MarshalFindingsJSON(findings)
 	if err != nil {

@@ -228,3 +228,42 @@ func TestModel_Yolo_AnswersAGateOnlyTheSnapshotCarries(t *testing.T) {
 		})
 	}
 }
+
+// Rule (issue #1794): a new round with identical findings is a new gate even
+// when its running event is missed, and a duplicate of the answered round is
+// not. The daemon's execution time for a step grows with each round, and both
+// the event and the snapshot carry it.
+func TestModel_Yolo_AnswersANewRoundWithIdenticalFindings(t *testing.T) {
+	const gate = `{"findings":[{"id":"ci-1","severity":"error","description":"test","action":"auto-fix","category":"ci-check"}]}`
+	for _, tc := range []struct {
+		name       string
+		executedMS int64
+		rounds     int
+		answered   bool
+	}{
+		{name: "the next round", executedMS: 900, rounds: 2, answered: true},
+		{name: "the same round with its round count", executedMS: 400, rounds: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sock, client, _ := captureRespondResult(t, ipc.RespondResult{OK: true, NothingDispatched: true})
+			run := testRun()
+			run.Steps = []ipc.StepResultInfo{{StepName: types.StepCI, Status: types.StepStatusRunning}}
+			m := NewModel(sock, client, run)
+			m.yoloMode = true
+			step, status, findings, parkedMS := types.StepCI, string(types.StepStatusAwaitingApproval), gate, int64(400)
+			m.applyEvent(ipc.Event{Type: ipc.EventStepCompleted, RunID: run.ID, StepName: &step, Status: &status, Findings: &findings, DurationMS: &parkedMS})
+			first := m.maybeAutoApproveCmd()
+			if first == nil {
+				t.Fatal("yolo sent nothing")
+			}
+			updated, _ := m.Update(first())
+			m = updated.(Model)
+			reconciled := *run
+			reconciled.Steps = []ipc.StepResultInfo{{StepName: types.StepCI, Status: types.StepStatusAwaitingApproval, DurationMS: &tc.executedMS, RoundCount: tc.rounds, FindingsJSON: &findings}}
+			_, cmd := m.Update(runReconciledMsg{run: &reconciled, subscriptionID: m.subscriptionID})
+			if answered := cmd != nil; answered != tc.answered {
+				t.Fatalf("yolo answered = %t, want %t", answered, tc.answered)
+			}
+		})
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -569,6 +570,60 @@ func TestExecutor_WithheldFindingIsNobodysDecision(t *testing.T) {
 	decided := earlierUserDecisionIDs(rounds[:1], dispatchGate)
 	if decided["ci-1"] || !decided["ci-2"] {
 		t.Fatalf("decided by a person = %v, want only ci-2", decided)
+	}
+}
+
+// Intent (issue #1794): one read decides every check a repair names. A finding
+// a person added, now or before a daemon stop, can name a check too, and one the
+// read finds gone stays in the record and out of the repair.
+func TestExecutor_AddedCheckFindingIsReadBeforeTheRepair(t *testing.T) {
+	const added = `{"id":"user-1","severity":"error","description":"staging too","action":"auto-fix","category":"ci-check","check":"staging","source":"user"}`
+	for _, recorded := range []bool{true, false} {
+		for _, gone := range []bool{true, false} {
+			t.Run(fmt.Sprintf("recorded=%t gone=%t", recorded, gone), func(t *testing.T) {
+				database, p, run, repo, stepResult, round := parkedGate(t, dispatchGate)
+				findings, err := types.ParseFindingsJSON(`{"findings":[` + added + `]}`)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var additions []types.Finding
+				if recorded {
+					selected, payload := `["user-1"]`, `{"findings":[`+added+`]}`
+					if err := database.SetStepRoundUserDecision(round.ID, &selected, db.RoundSelectionSourceUser, &payload, types.ResponseOriginInteractive); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					additions = findings.Items
+				}
+				step := newDispatchStep()
+				step.headJudged = true
+				want := []string{"ci-2", "user-1"}
+				var wantWithheld []string
+				if gone {
+					step.goneChosen = []string{"user-1"}
+					want, wantWithheld = []string{"ci-2"}, []string{"user-1"}
+				}
+				r := resumeDispatchRun(t, step, database, p, run, repo)
+				for !r.exec.AwaitingApproval() {
+					time.Sleep(5 * time.Millisecond)
+				}
+				dispositions, err := r.exec.RespondWithOverrides(types.StepCI, types.ActionFix, []string{"ci-2"}, []string{"ci-1"}, nil, additions, "", ResponseOptions{Unattended: true})
+				if err != nil {
+					t.Fatal(err)
+				}
+				r.finish()
+				if !equalIDLists(*step.chosen, [][]string{{"user-1"}}) {
+					t.Fatalf("resolver was shown %v, want the addition", *step.chosen)
+				}
+				if !equalIDLists(*step.fixed, [][]string{want}) || !slices.Equal(dispositions.Fixed, want) {
+					t.Fatalf("fixed %v, reply %+v; want %v", *step.fixed, dispositions, want)
+				}
+				selected, withheld := decision(t, database, stepResult.ID)
+				if !slices.Contains(selected, "user-1") || !slices.Equal(withheld, wantWithheld) {
+					t.Fatalf("recorded selection %v, withheld %v; want user-1 recorded and withheld %v", selected, withheld, wantWithheld)
+				}
+			})
+		}
 	}
 }
 
