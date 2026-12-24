@@ -18,7 +18,13 @@ import (
 // binary itself, parked by NM_DAEMON_HELPER_PROCESS.
 func optOutFixture(t *testing.T, goos, configYAML string) (*paths.Paths, *[]string) {
 	t.Helper()
-	p := paths.WithRoot(filepath.Join(t.TempDir(), "nm-home"))
+	// t.TempDir embeds the test name, which overflows the macOS socket path limit.
+	root, err := os.MkdirTemp("", "dtest")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	p := paths.WithRoot(root)
 	if err := p.EnsureDirs(); err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +130,7 @@ func TestStartServiceManagerNeverRetiresAnInstalledService(t *testing.T) {
 			t.Cleanup(func() { serviceWarningOutput = oldWarnings })
 			serviceWarningOutput = &warnings
 			definition := tc.definition(p)
-			writeServiceDefinition(t, definition, "WorkingDirectory="+p.Root()+"\n")
+			writeServiceDefinition(t, definition, "WorkingDirectory="+systemdEscapeArg(p.Root())+"\n")
 			record := serviceCommandRunner
 			serviceCommandRunner = func(name string, args ...string) ([]byte, error) {
 				_, _ = record(name, args...)
@@ -239,7 +245,7 @@ func TestStartServiceManagerNeverDoesNotRefreshAServiceUnderARunningDaemon(t *te
 	daemonHealthCheck = func(*paths.Paths) (bool, error) { return true, nil }
 
 	for _, definition := range []string{unit, legacySystemdUserServicePath()} {
-		writeServiceDefinition(t, definition, "WorkingDirectory="+p.Root()+"\n")
+		writeServiceDefinition(t, definition, "WorkingDirectory="+systemdEscapeArg(p.Root())+"\n")
 		err := Start(p)
 		if err == nil {
 			t.Fatal("Start succeeded, want already running")
