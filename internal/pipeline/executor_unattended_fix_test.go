@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,15 +21,15 @@ const dispatchGate = `{"findings":[{"id":"ci-1","severity":"error","description"
 type dispatchStep struct {
 	withhold     func(resolve int) []string
 	resolveErr   error
-	resolved     *[][]string // the selection each resolve was asked about
-	fixed        *[][]string // what each fix round was handed
-	observations *int
+	resolved     *[][]string   // the selection each resolve was asked about
+	fixed        *[][]string   // what each fix round was handed
+	observations *atomic.Int32 // read while the executor still runs
 }
 
 func newDispatchStep(withhold ...string) dispatchStep {
 	return dispatchStep{
 		withhold: func(int) []string { return withhold },
-		resolved: new([][]string), fixed: new([][]string), observations: new(int),
+		resolved: new([][]string), fixed: new([][]string), observations: new(atomic.Int32),
 	}
 }
 
@@ -39,7 +40,7 @@ func (s dispatchStep) Execute(sctx *StepContext) (*StepOutcome, error) {
 		*s.fixed = append(*s.fixed, findingIDsInPayloadOrder(sctx.PreviousFindings))
 		return &StepOutcome{NeedsApproval: true, Findings: dispatchGate}, nil
 	}
-	*s.observations++
+	s.observations.Add(1)
 	return &StepOutcome{NeedsApproval: true, AutoFixable: true, Findings: dispatchGate}, nil
 }
 
@@ -193,12 +194,12 @@ func TestExecutor_DispatchIsDecidedOnce(t *testing.T) {
 					t.Fatalf("a person's selection was put to the step: %v", *step.resolved)
 				}
 				// An empty dispatch observes again, once.
-				observations := 1
+				observations := int32(1)
 				if want == nil {
 					observations = 2
 				}
-				if *step.observations != observations {
-					t.Fatalf("observations = %d, want %d", *step.observations, observations)
+				if step.observations.Load() != observations {
+					t.Fatalf("observations = %d, want %d", step.observations.Load(), observations)
 				}
 			})
 		}
@@ -233,7 +234,7 @@ func TestExecutor_SecondEmptyUnattendedFixIsRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	deadline := time.Now().Add(5 * time.Second)
-	for len(*step.resolved) < 1 || *step.observations < 2 {
+	for step.observations.Load() < 2 {
 		if time.Now().After(deadline) {
 			t.Fatal("the step never observed again")
 		}
@@ -245,8 +246,8 @@ func TestExecutor_SecondEmptyUnattendedFixIsRefused(t *testing.T) {
 		t.Fatalf("err = %v, want a refusal that leaves the gate parked", err)
 	}
 	r.finish()
-	if *step.observations != 2 || len(*step.fixed) != 0 {
-		t.Fatalf("observations = %d, fix rounds = %v, want 2 and none", *step.observations, *step.fixed)
+	if step.observations.Load() != 2 || len(*step.fixed) != 0 {
+		t.Fatalf("observations = %d, fix rounds = %v, want 2 and none", step.observations.Load(), *step.fixed)
 	}
 }
 
@@ -284,7 +285,7 @@ func TestExecutor_RecoveredGateDecidesOnlyTheNewSelection(t *testing.T) {
 		earlier      bool // a person chose ci-1 before the stop
 		resolved     [][]string
 		fixed        [][]string
-		observations int
+		observations int32
 	}{
 		{name: "an earlier choice stands", earlier: true, resolved: [][]string{{"ci-2"}}, fixed: [][]string{{"ci-1"}}},
 		{name: "an empty request observes again", resolved: [][]string{{"ci-1", "ci-2"}}, observations: 1},
@@ -336,8 +337,8 @@ func TestExecutor_RecoveredGateDecidesOnlyTheNewSelection(t *testing.T) {
 				t.Fatal(err)
 			}
 			r.finish()
-			if !equalIDLists(*step.resolved, tc.resolved) || !equalIDLists(*step.fixed, tc.fixed) || *step.observations != tc.observations {
-				t.Fatalf("resolved %v, fixed %v, observations %d; want %v, %v, %d", *step.resolved, *step.fixed, *step.observations, tc.resolved, tc.fixed, tc.observations)
+			if !equalIDLists(*step.resolved, tc.resolved) || !equalIDLists(*step.fixed, tc.fixed) || step.observations.Load() != tc.observations {
+				t.Fatalf("resolved %v, fixed %v, observations %d; want %v, %v, %d", *step.resolved, *step.fixed, step.observations.Load(), tc.resolved, tc.fixed, tc.observations)
 			}
 		})
 	}
