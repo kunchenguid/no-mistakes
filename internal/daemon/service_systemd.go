@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -34,19 +35,26 @@ func installSystemdUserService(p *paths.Paths, exe string) error {
 	if _, err := serviceCommandRunner("systemctl", "--user", "enable", systemdServiceName(p)); err != nil {
 		return fmt.Errorf("systemctl enable: %w", err)
 	}
-	cleanupLegacySystemdUnit(p)
+	_ = cleanupLegacySystemdUnit(p, false)
 	return nil
 }
 
-func cleanupLegacySystemdUnit(p *paths.Paths) {
+// cleanupLegacySystemdUnit removes a unit installed by a pre-scoping binary for
+// this root. With keepIfNotStopped, a failed stop or disable keeps the unit file
+// and is returned; otherwise removal is best-effort.
+func cleanupLegacySystemdUnit(p *paths.Paths, keepIfNotStopped bool) error {
 	path := legacySystemdUserServicePath()
 	data, err := os.ReadFile(path)
 	if err != nil || !serviceDefinitionMatchesRoot(data, p) {
-		return
+		return nil
 	}
-	_, _ = serviceCommandRunner("systemctl", "--user", "stop", legacySystemdServiceName)
-	_, _ = serviceCommandRunner("systemctl", "--user", "disable", legacySystemdServiceName)
+	_, stopErr := serviceCommandRunner("systemctl", "--user", "stop", legacySystemdServiceName)
+	_, disableErr := serviceCommandRunner("systemctl", "--user", "disable", legacySystemdServiceName)
+	if err := errors.Join(stopErr, disableErr); err != nil && keepIfNotStopped {
+		return fmt.Errorf("stop legacy systemd unit: %w", err)
+	}
 	_ = os.Remove(path)
+	return nil
 }
 
 func startSystemdUserService(p *paths.Paths) error {
@@ -71,6 +79,18 @@ func stopSystemdUserService(p *paths.Paths) error {
 		return fmt.Errorf("systemctl stop: %w", err)
 	}
 	return nil
+}
+
+// removeSystemdUserService disables the stopped unit and deletes its file. The
+// file is kept when disable fails, so a later attempt can still find the unit.
+func removeSystemdUserService(p *paths.Paths) error {
+	if _, err := serviceCommandRunner("systemctl", "--user", "disable", systemdServiceName(p)); err != nil {
+		return fmt.Errorf("systemctl disable: %w", err)
+	}
+	if err := os.Remove(systemdUserServicePath(p)); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("remove systemd unit: %w", err)
+	}
+	return reloadManagedServiceDefinition(p)
 }
 
 func systemdUserServicePath(p *paths.Paths) string {
