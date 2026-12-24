@@ -2,13 +2,13 @@ package steps
 
 import (
 	"fmt"
-	"regexp"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 
 	"github.com/kunchenguid/no-mistakes/internal/intent"
 	"github.com/kunchenguid/no-mistakes/internal/pipeline"
+	"github.com/kunchenguid/no-mistakes/internal/safeurl"
 	"github.com/kunchenguid/no-mistakes/internal/types"
 )
 
@@ -30,10 +30,6 @@ const failedBaselinePromptMaxBytes = 8 * 1024
 
 const failedBaselineOutputLabel = "FAILED COMMAND OUTPUT"
 
-// terminalEscape matches complete CSI sequences (colors, cursor visibility)
-// and OSC sequences (hyperlinks, titles), so removing them leaves no residue.
-var terminalEscape = regexp.MustCompile("\x1b\\[[0-?]*[ -/]*[@-~]|\x1b\\][^\x07\x1b]*(?:\x07|\x1b\\\\)")
-
 // failedBaselineOutputSection renders the end of a failed check's output for
 // the Test evidence prompt, cut from the front to maxBytes. The output comes
 // from a command running the pushed branch's code, so it is sanitized and
@@ -43,7 +39,7 @@ func failedBaselineOutputSection(output string, maxBytes int, runID string) stri
 	// final cut cannot split a credential before redaction recognizes it.
 	window := strings.TrimSpace(output)
 	start := utf8SafeTailStart(window, len(window)-configuredCommandFailureSummaryMaxBytes)
-	text := terminalEscape.ReplaceAllString(strings.ToValidUTF8(window[start:], "?"), "")
+	text := ansiSequencePattern.ReplaceAllString(strings.ToValidUTF8(window[start:], "?"), "")
 	text = strings.Map(func(r rune) rune {
 		// A NUL would also make the prompt unusable as a process argument.
 		if unicode.IsControl(r) && r != '\n' && r != '\r' && r != '\t' {
@@ -51,7 +47,7 @@ func failedBaselineOutputSection(output string, maxBytes int, runID string) stri
 		}
 		return r
 	}, text)
-	text = intent.RedactSecrets(intent.StripAdversarial(sanitizePromptMultilineText(text)))
+	text = intent.RedactSecrets(safeurl.RedactText(intent.StripAdversarial(sanitizePromptMultilineText(text))))
 	// The output must not be able to print its own END marker.
 	text = strings.ReplaceAll(text, failedBaselineOutputLabel, strings.ToLower(failedBaselineOutputLabel))
 	if text == "" {
@@ -170,10 +166,7 @@ func utf8SafeTailStart(output string, target int) int {
 	for start < len(output) && !utf8.RuneStart(output[start]) {
 		start++
 	}
-	searchEnd := start + configuredCommandFailureLineSearchBytes
-	if searchEnd > len(output) {
-		searchEnd = len(output)
-	}
+	searchEnd := start + min(configuredCommandFailureLineSearchBytes, (len(output)-start)/4)
 	if newline := strings.IndexByte(output[start:searchEnd], '\n'); newline >= 0 {
 		return start + newline + 1
 	}
