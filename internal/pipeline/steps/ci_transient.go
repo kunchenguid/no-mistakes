@@ -736,6 +736,7 @@ func unresolvedTransientFindings(names []string, checks []scm.Check, reruns func
 		}
 	}
 	items := make([]Finding, 0, len(unresolved))
+	neverAppeared := 0
 	for _, check := range unresolved {
 		item := Finding{
 			Severity:    "warning",
@@ -748,13 +749,38 @@ func unresolvedTransientFindings(names []string, checks []scm.Check, reruns func
 		missing := !slices.ContainsFunc(checks, func(observed scm.Check) bool {
 			return observed.Name == check.Name && observed.Bucket == scm.CheckBucketCancel
 		})
-		if reportOnlyCheck(reportOnly, check) || (missing && rerunOfOptionalSetupFailure != nil && rerunOfOptionalSetupFailure(check.Name) && slices.Contains(reportOnly, check.Name)) {
+		unpublished := missing && rerunOfOptionalSetupFailure != nil && rerunOfOptionalSetupFailure(check.Name) && slices.Contains(reportOnly, check.Name)
+		if unpublished {
+			neverAppeared++
+			item.Description = missingRerunDescription(check.Name)
+		}
+		if unpublished || reportOnlyCheck(reportOnly, check) {
 			item.Category = types.FindingCategoryCITransientReportOnly
 			item.Description += reportOnlyNote
 		}
 		items = append(items, item)
 	}
+	if neverAppeared == len(unresolved) {
+		return items, "CI check reruns never appeared"
+	}
 	return items, unresolvedTransientSummary(len(unresolved), preRunCount)
+}
+
+// missingOptionalSetupReruns returns the listed names whose replacement for a
+// non-required setup failure has not appeared in checks.
+func (b *checkRerunBudget) missingOptionalSetupReruns(names []string, checks []scm.Check, reportOnly []string) []string {
+	var missing []string
+	for _, name := range names {
+		if b.rerunOfOptionalSetupFailure(name) && slices.Contains(reportOnly, name) &&
+			!slices.ContainsFunc(checks, func(check scm.Check) bool { return check.Name == name }) {
+			missing = append(missing, name)
+		}
+	}
+	return missing
+}
+
+func missingRerunDescription(name string) string {
+	return fmt.Sprintf("CI check's rerun never appeared: %s - its setup failed before repository steps ran and no replacement has been published, so there is no new result to judge", name)
 }
 
 // unresolvedTransientChecks keeps the cause attached to each provider check.

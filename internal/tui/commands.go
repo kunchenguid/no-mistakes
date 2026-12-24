@@ -157,17 +157,17 @@ func (m Model) maybeAutoApproveCmd() tea.Cmd {
 	if step.Status != types.StepStatusFixReview && !m.yoloFixed[step.StepName] && m.stepHasUnattendedWork(step.StepName) {
 		m.yoloFixed[step.StepName] = true
 		m.selectUnattendedFindings(step.StepName)
-		return m.respondAs(types.ActionFix, types.ResponseOriginAutoYes)
+		return m.respondAs(types.ActionFix, true)
 	}
 	m.yoloApproved[step.StepName] = true
-	return m.respondAs(types.ActionApprove, types.ResponseOriginAutoYes)
+	return m.respondAs(types.ActionApprove, true)
 }
 
 func (m Model) respondCmd(action types.ApprovalAction) tea.Cmd {
-	return m.respondAs(action, types.ResponseOriginInteractive)
+	return m.respondAs(action, false)
 }
 
-func (m Model) respondAs(action types.ApprovalAction, origin types.ResponseOrigin) tea.Cmd {
+func (m Model) respondAs(action types.ApprovalAction, unattended bool) tea.Cmd {
 	step := awaitingStep(m.steps)
 	if step == nil {
 		return nil
@@ -184,10 +184,11 @@ func (m Model) respondAs(action types.ApprovalAction, origin types.ResponseOrigi
 	}
 	return func() tea.Msg {
 		params := &ipc.RespondParams{
-			Origin: origin,
-			RunID:  m.runID,
-			Step:   step.StepName,
-			Action: action,
+			Origin:     types.ResponseOriginInteractive,
+			Unattended: unattended,
+			RunID:      m.runID,
+			Step:       step.StepName,
+			Action:     action,
 		}
 		if action == types.ActionFix {
 			ids := m.selectedFindingIDs(step.StepName)

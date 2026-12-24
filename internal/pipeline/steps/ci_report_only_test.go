@@ -12,6 +12,7 @@ import (
 
 	"github.com/kunchenguid/no-mistakes/internal/agent"
 	"github.com/kunchenguid/no-mistakes/internal/config"
+	"github.com/kunchenguid/no-mistakes/internal/db"
 	"github.com/kunchenguid/no-mistakes/internal/pipeline"
 	"github.com/kunchenguid/no-mistakes/internal/scm"
 	"github.com/kunchenguid/no-mistakes/internal/types"
@@ -198,19 +199,23 @@ func TestCIObservationFindings_ReportOnlyCoversSetupFailures(t *testing.T) {
 	}
 }
 
-// The provider can stop requiring a check between the observation that selected
-// it and the repair. A round nobody chose must follow the new answer; a
+// Intent (issue #1794): the provider can stop requiring a check between the
+// observation that selected it and the repair. A selection nobody made follows
+// the new answer, whether the check failed in its own step or during setup; a
 // person's own selection stands.
 func TestCIStep_RepairFollowsFreshRequirement(t *testing.T) {
 	t.Parallel()
-	const selected = `{"findings":[{"id":"ci-1","severity":"error","description":"preview","action":"auto-fix","category":"ci-check","check":"preview"}]}`
+	const failed = `{"findings":[{"id":"ci-1","severity":"error","description":"preview","action":"auto-fix","category":"ci-check","check":"preview"}]}`
+	const setup = `{"findings":[{"id":"ci-1","severity":"warning","description":"preview","action":"ask-user","category":"ci-transient","check":"preview"}]}`
+	const chosen = `{"findings":[{"id":"ci-1","severity":"error","description":"preview","action":"auto-fix","category":"ci-check","check":"preview","person_chose":true}]}`
 	for _, tc := range []struct {
-		name  string
-		auto  bool
-		fixes int
+		name     string
+		selected string
+		fixes    int
 	}{
-		{name: "an unattended round drops it", auto: true},
-		{name: "a person's selection is repaired", fixes: 1},
+		{name: "an unattended round drops a failed check", selected: failed},
+		{name: "an unattended round drops a setup failure", selected: setup},
+		{name: "a person's selection is repaired", selected: chosen, fixes: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -220,7 +225,7 @@ func TestCIStep_RepairFollowsFreshRequirement(t *testing.T) {
 			}}
 			sctx := newTestContext(t, ag, dir, baseSHA, headSHA, config.Commands{})
 			sctx.Config.CI.ReportOnlyChecks = []string{"preview"}
-			sctx.UnattendedFix, sctx.PreviousFindings = tc.auto, selected
+			sctx.PreviousFindings = tc.selected
 			host := &completionSnapshotHost{checks: []scm.Check{{Name: "preview", Bucket: scm.CheckBucketFail, Optional: true}}}
 			if _, err := (&CIStep{}).repairFromFindings(sctx, host, &scm.PR{Number: "42"}); err != nil {
 				t.Fatalf("repair: %v", err)
@@ -229,6 +234,67 @@ func TestCIStep_RepairFollowsFreshRequirement(t *testing.T) {
 				t.Fatalf("fixer ran %d times, want %d", len(ag.calls), tc.fixes)
 			}
 		})
+	}
+}
+
+// Intent (issue #1794): a check dropped from a repair is still reported, and
+// neither the fixer's history nor the eval corpus is told it was repaired.
+func TestCIStep_DroppedCheckStaysPendingAndUnrepaired(t *testing.T) {
+	t.Parallel()
+	dir, baseSHA, headSHA := setupGitRepo(t)
+	ag := &mockAgent{name: "test", runFn: func(context.Context, agent.RunOpts) (*agent.Result, error) {
+		return &agent.Result{Output: json.RawMessage(`{"summary":"no code change","code_change_needed":false}`)}, nil
+	}}
+	sctx := newTestContextWithDBRecords(t, ag, dir, baseSHA, headSHA, config.Commands{})
+	sctx.Config.CI.ReportOnlyChecks = []string{"preview"}
+	stepResult, err := sctx.DB.InsertStepResult(sctx.Run.ID, types.StepCI)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sctx.StepResultID = stepResult.ID
+	const selected = `{"findings":[{"id":"ci-1","severity":"error","description":"preview","action":"auto-fix","category":"ci-check","check":"preview"},{"id":"ci-2","severity":"error","description":"build","action":"auto-fix","category":"ci-check","check":"build"}]}`
+	observed := selected
+	round, err := sctx.DB.InsertStepRound(stepResult.ID, 1, "initial", &observed, nil, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := `["ci-1","ci-2"]`
+	if err := sctx.DB.SetStepRoundSelection(round.ID, &ids, db.RoundSelectionSourceAutoFix); err != nil {
+		t.Fatal(err)
+	}
+	sctx.PreviousFindings = selected
+	host := &completionSnapshotHost{checks: []scm.Check{
+		{Name: "preview", Bucket: scm.CheckBucketFail, Optional: true},
+		{Name: "build", Bucket: scm.CheckBucketFail},
+	}}
+	outcome, err := (&CIStep{}).repairFromFindings(sctx, host, &scm.PR{Number: "42"})
+	if err != nil || outcome == nil {
+		t.Fatalf("outcome = %+v err = %v, want the unchanged repair to park", outcome, err)
+	}
+	parked, err := types.ParseFindingsJSON(outcome.Findings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	categories := make(map[string]string)
+	for _, finding := range parked.Items {
+		categories[finding.Check] = finding.Category
+	}
+	want := map[string]string{"build": types.FindingCategoryCICheck, "preview": types.FindingCategoryCIReportOnly}
+	if !maps.Equal(categories, want) {
+		t.Fatalf("parked checks = %v, want %v", categories, want)
+	}
+	rounds, err := sctx.DB.GetRoundsByStep(stepResult.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := *rounds[0].DispatchedFindingIDs(); got != `["ci-2"]` {
+		t.Fatalf("dispatched = %s, want only the required check", got)
+	}
+	history := stepRoundHistorySection(sctx)
+	_, after, _ := strings.Cut(history, "\nauto_selected_to_fix:")
+	chosenBlock, _, _ := strings.Cut(after, "\nauto_fix_left_unselected:")
+	if !strings.Contains(chosenBlock, `"ci-2"`) || strings.Contains(chosenBlock, `"ci-1"`) {
+		t.Fatalf("history names the dropped check as selected for repair:\n%s", history)
 	}
 }
 
@@ -247,15 +313,12 @@ func TestCIStep_RepairLooksUpOnlySelectedCheckLogs(t *testing.T) {
 		{Name: "build", ProviderID: "github-check-run:2", Bucket: scm.CheckBucketFail},
 	}
 	observed := ciObservationFindings(ciIssues{reportOnly: []string{"preview"}, checks: checks, failing: []string{"build", "preview"}})
-	var selected Findings
-	for _, finding := range types.ForUnattendedFix(observed).Items {
-		selected.Items = append(selected.Items, finding)
-	}
+	selected := types.ForUnattendedFix(observed)
 	encoded, err := json.Marshal(selected)
 	if err != nil {
 		t.Fatal(err)
 	}
-	sctx.UnattendedFix, sctx.PreviousFindings = true, string(encoded)
+	sctx.PreviousFindings = string(encoded)
 	logs := &targetedLogTestHost{}
 	host := &loggingSnapshotHost{completionSnapshotHost: completionSnapshotHost{checks: checks}, logs: logs}
 	if _, err := (&CIStep{}).repairFromFindings(sctx, host, &scm.PR{Number: "42"}); err != nil {

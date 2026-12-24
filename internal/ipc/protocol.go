@@ -348,7 +348,9 @@ type SubscribeParams struct {
 // already decided it, and the daemon refuses the response (leaving the gate
 // parked) when one is left out. An omission is never a decline.
 type RespondParams struct {
-	Origin           types.ResponseOrigin `json:"origin,omitempty"`
+	Origin types.ResponseOrigin `json:"origin,omitempty"`
+	// Unattended marks a response no person made, such as --yes or TUI yolo.
+	Unattended       bool                 `json:"unattended,omitempty"`
 	Coverage         *CoverageBinding     `json:"coverage,omitempty"`
 	RunID            string               `json:"run_id"`
 	Step             types.StepName       `json:"step"`

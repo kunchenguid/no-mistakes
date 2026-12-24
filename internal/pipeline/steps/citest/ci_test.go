@@ -2862,9 +2862,25 @@ func TestCIStep_HeldWorkflowDoesNotDeferAGenuineFailureBesideIt(t *testing.T) {
 }
 
 // Intent (issue #1794): a listed optional check whose setup failure was re-run
-// stays out of unattended repair when the provider never publishes the rerun.
+// is still named, and stays report-only, when the provider never publishes the
+// rerun - whether the rerun grace or the idle timeout ends the wait.
 func TestCIStep_MissingSetupRerunStaysReportOnly(t *testing.T) {
 	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		polls int // polls before the idle timeout expires; 0 leaves it unexpired
+	}{
+		{name: "the rerun grace runs out"},
+		{name: "the idle timeout expires first", polls: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			missingSetupRerun(t, tc.polls)
+		})
+	}
+}
+
+func missingSetupRerun(t *testing.T, timeoutAfter int) {
 	dir, upstream, baseSHA, headSHA := setupCIRerunRepo(t)
 
 	const build = `{"name":"build","state":"SUCCESS","bucket":"pass","required":true}`
@@ -2886,9 +2902,13 @@ func TestCIStep_MissingSetupRerunStaysReportOnly(t *testing.T) {
 	defer cancel()
 	sctx.Ctx = ctx
 
+	clock := time.Now()
 	polls := 0
-	step := (&steps.CIStep{}).SetWaitForNextPoll(func(ctx context.Context, interval time.Duration) error {
+	step := (&steps.CIStep{}).SetNow(func() time.Time { return clock }).SetWaitForNextPoll(func(ctx context.Context, interval time.Duration) error {
 		polls++
+		if polls == timeoutAfter {
+			clock = clock.Add(time.Hour)
+		}
 		if polls >= 8 {
 			cancel()
 			return ctx.Err()
@@ -2907,10 +2927,13 @@ func TestCIStep_MissingSetupRerunStaysReportOnly(t *testing.T) {
 	if len(findings.Items) != 1 || findings.Items[0].Category != types.FindingCategoryCITransientReportOnly {
 		t.Fatalf("findings = %+v, want one %s", findings.Items, types.FindingCategoryCITransientReportOnly)
 	}
+	if got := findings.Items[0]; got.Check != "preview" || !strings.Contains(got.Description, "rerun never appeared") {
+		t.Fatalf("finding = %+v, want preview's rerun reported as never appearing", got)
+	}
+	if strings.Contains(findings.Items[0].Description, "cancelled") {
+		t.Fatalf("description blames a cancellation nobody observed: %s", findings.Items[0].Description)
+	}
 	if got := strings.Count(ghLog(t, logFile), "run rerun"); got != 1 {
 		t.Fatalf("rerun requests = %d, want one", got)
-	}
-	if len(ag.Calls) != 0 {
-		t.Fatalf("fixer calls = %d, want none", len(ag.Calls))
 	}
 }

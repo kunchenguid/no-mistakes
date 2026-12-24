@@ -3,6 +3,7 @@ package db
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 
 	"github.com/kunchenguid/no-mistakes/internal/types"
 )
@@ -58,6 +59,9 @@ type StepRound struct {
 	// round, so that later rounds' prompts can tell which findings were
 	// deliberately left unselected.
 	SelectedFindingIDs *string
+	// WithheldFindingIDs is the JSON array of selected findings the step did
+	// not dispatch.
+	WithheldFindingIDs *string
 	ResponseOrigin     types.ResponseOrigin
 	SelectionSource    *string
 	// FixSummary, when non-nil, records a fix round's result.
@@ -67,10 +71,10 @@ type StepRound struct {
 	CreatedAt       int64
 }
 
-const roundReadColumns = "id, step_result_id, round, trigger_type, findings_json, reviewed_head_sha, starting_head_sha, trusted_config_sha, global_config_yaml, repo_config_yaml, user_findings_json, selected_finding_ids, selection_source, fix_summary, repair_published, duration_ms, created_at, response_origin"
+const roundReadColumns = "id, step_result_id, round, trigger_type, findings_json, reviewed_head_sha, starting_head_sha, trusted_config_sha, global_config_yaml, repo_config_yaml, user_findings_json, selected_finding_ids, selection_source, fix_summary, repair_published, duration_ms, created_at, response_origin, withheld_finding_ids"
 
 func roundScanTargets(r *StepRound) []any {
-	return []any{&r.ID, &r.StepResultID, &r.Round, &r.Trigger, &r.FindingsJSON, &r.ReviewedHeadSHA, &r.StartingHeadSHA, &r.TrustedConfigSHA, &r.GlobalConfigYAML, &r.RepoConfigYAML, &r.UserFindingsJSON, &r.SelectedFindingIDs, &r.SelectionSource, &r.FixSummary, &r.RepairPublished, &r.DurationMS, &r.CreatedAt, &r.ResponseOrigin}
+	return []any{&r.ID, &r.StepResultID, &r.Round, &r.Trigger, &r.FindingsJSON, &r.ReviewedHeadSHA, &r.StartingHeadSHA, &r.TrustedConfigSHA, &r.GlobalConfigYAML, &r.RepoConfigYAML, &r.UserFindingsJSON, &r.SelectedFindingIDs, &r.SelectionSource, &r.FixSummary, &r.RepairPublished, &r.DurationMS, &r.CreatedAt, &r.ResponseOrigin, &r.WithheldFindingIDs}
 }
 
 // StepRoundStats summarizes execution rounds for a step. It lets status
@@ -221,8 +225,8 @@ func (d *DB) insertStepRound(stepResultID string, round int, trigger string, fin
 		ResponseOrigin:   types.ResponseOriginUnknown,
 	}
 	_, err := d.sql.Exec(
-		`INSERT INTO step_rounds (id, step_result_id, round, trigger_type, findings_json, reviewed_head_sha, starting_head_sha, trusted_config_sha, global_config_yaml, repo_config_yaml, user_findings_json, selected_finding_ids, selection_source, fix_summary, repair_published, duration_ms, created_at, response_origin) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		r.ID, r.StepResultID, r.Round, r.Trigger, r.FindingsJSON, r.ReviewedHeadSHA, r.StartingHeadSHA, r.TrustedConfigSHA, r.GlobalConfigYAML, r.RepoConfigYAML, r.UserFindingsJSON, r.SelectedFindingIDs, r.SelectionSource, r.FixSummary, r.RepairPublished, r.DurationMS, r.CreatedAt, r.ResponseOrigin,
+		`INSERT INTO step_rounds (id, step_result_id, round, trigger_type, findings_json, reviewed_head_sha, starting_head_sha, trusted_config_sha, global_config_yaml, repo_config_yaml, user_findings_json, selected_finding_ids, selection_source, fix_summary, repair_published, duration_ms, created_at, response_origin, withheld_finding_ids) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		r.ID, r.StepResultID, r.Round, r.Trigger, r.FindingsJSON, r.ReviewedHeadSHA, r.StartingHeadSHA, r.TrustedConfigSHA, r.GlobalConfigYAML, r.RepoConfigYAML, r.UserFindingsJSON, r.SelectedFindingIDs, r.SelectionSource, r.FixSummary, r.RepairPublished, r.DurationMS, r.CreatedAt, r.ResponseOrigin, r.WithheldFindingIDs,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("insert step round: %w", err)
@@ -273,6 +277,39 @@ func (d *DB) SetStepRoundUserDecision(id string, selectedFindingIDs *string, sou
 		selectedFindingIDs, selectionSource, userFindingsJSON, origin, id,
 	); err != nil {
 		return fmt.Errorf("set step round user decision: %w", err)
+	}
+	return nil
+}
+
+// DispatchedFindingIDs is the selection minus the findings the step withheld:
+// what a repair was actually asked to do. SelectedFindingIDs stays the choice
+// recorded at the gate.
+func (r *StepRound) DispatchedFindingIDs() *string {
+	if r.SelectedFindingIDs == nil || r.WithheldFindingIDs == nil {
+		return r.SelectedFindingIDs
+	}
+	var selected, withheld []string
+	if json.Unmarshal([]byte(*r.SelectedFindingIDs), &selected) != nil || json.Unmarshal([]byte(*r.WithheldFindingIDs), &withheld) != nil {
+		return r.SelectedFindingIDs
+	}
+	dispatched := slices.DeleteFunc(selected, func(id string) bool { return slices.Contains(withheld, id) })
+	encoded, err := json.Marshal(dispatched)
+	if err != nil {
+		return r.SelectedFindingIDs
+	}
+	out := string(encoded)
+	return &out
+}
+
+// SetStepRoundWithheldFindings records selected findings the step did not send
+// to the fixer.
+func (d *DB) SetStepRoundWithheldFindings(id string, findingIDs []string) error {
+	encoded, err := json.Marshal(findingIDs)
+	if err != nil {
+		return fmt.Errorf("encode withheld findings: %w", err)
+	}
+	if _, err := d.sql.Exec(`UPDATE step_rounds SET withheld_finding_ids = ? WHERE id = ?`, string(encoded), id); err != nil {
+		return fmt.Errorf("set step round withheld findings: %w", err)
 	}
 	return nil
 }

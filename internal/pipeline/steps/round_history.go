@@ -413,7 +413,7 @@ func appendHumanDecisionLines(lines []string, stepName string, r *db.StepRound, 
 	if selectionSourceValue(r.SelectionSource) != db.RoundSelectionSourceUser {
 		return lines
 	}
-	selected, _ := partitionRoundFindings(r.FindingsJSON, withoutDriverInstructions(r.UserFindingsJSON), r.SelectedFindingIDs)
+	selected, _ := partitionRoundFindings(r.FindingsJSON, withoutDriverInstructions(r.UserFindingsJSON), r.DispatchedFindingIDs())
 	for _, line := range selected {
 		lines = append(lines, fmt.Sprintf("  - %s round %d user chose to fix: %s", sanitizePromptText(stepName), r.Round, line))
 	}
@@ -612,7 +612,7 @@ func renderRoundHistoryEntry(r *db.StepRound, earlierFixes map[string]bool, ownS
 	if !ownStep {
 		userFindings = withoutDriverInstructions(userFindings)
 	}
-	selected, _ := partitionRoundFindings(r.FindingsJSON, userFindings, r.SelectedFindingIDs)
+	selected, _ := partitionRoundFindings(r.FindingsJSON, userFindings, r.DispatchedFindingIDs())
 
 	if r.FindingsJSON != nil && strings.TrimSpace(*r.FindingsJSON) != "" {
 		if items := renderRoundFindingLines(*r.FindingsJSON); len(items) > 0 {

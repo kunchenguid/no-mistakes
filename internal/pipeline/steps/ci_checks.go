@@ -376,6 +376,33 @@ func ciFailureOutcome(failing []scm.CheckTarget, checks []scm.Check, reportOnly 
 	}
 }
 
+// withMissingReruns keeps a listed setup failure in a timeout outcome after its
+// failed job has left the rollup and before a replacement arrives.
+func withMissingReruns(outcome *pipeline.StepOutcome, names []string) *pipeline.StepOutcome {
+	if len(names) == 0 {
+		return outcome
+	}
+	findings, err := types.ParseFindingsJSON(outcome.Findings)
+	if err != nil {
+		return outcome
+	}
+	for _, name := range names {
+		findings.Items = append(findings.Items, Finding{
+			Severity:    "warning",
+			Description: missingRerunDescription(name) + reportOnlyNote,
+			Action:      types.ActionAskUser,
+			Category:    types.FindingCategoryCITransientReportOnly,
+			Check:       name,
+		})
+	}
+	encoded, err := types.MarshalFindingsJSON(findings)
+	if err != nil {
+		return outcome
+	}
+	outcome.Findings = encoded
+	return outcome
+}
+
 func targetIsReportOnly(checks []scm.Check, target scm.CheckTarget, reportOnly []string) bool {
 	return slices.ContainsFunc(checks, func(check scm.Check) bool {
 		return checkMatchesTarget(check, target) && reportOnlyCheck(reportOnly, check)

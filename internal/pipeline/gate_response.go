@@ -236,7 +236,9 @@ func ChosenFindingKeys(round *db.StepRound) map[string]bool {
 	if !humanDecidedRound(round) {
 		return keys
 	}
-	for _, item := range selectedFindingIdentities([]*db.StepRound{round}) {
+	dispatched := *round
+	dispatched.SelectedFindingIDs = round.DispatchedFindingIDs()
+	for _, item := range selectedFindingIdentities([]*db.StepRound{&dispatched}) {
 		keys[FindingDecisionKey(item)] = true
 	}
 	return keys

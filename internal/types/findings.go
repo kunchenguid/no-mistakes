@@ -236,6 +236,9 @@ type Finding struct {
 	// every non-CI finding.
 	Check   string `json:"check,omitempty"`
 	CheckID string `json:"check_id,omitempty"`
+	// PersonChose marks a check finding that a person, not the automatic loop
+	// or a --yes/yolo response, selected for the current repair.
+	PersonChose bool `json:"person_chose,omitempty"`
 }
 
 // TestScenario is one named end-to-end scenario the test step derived from the
@@ -307,6 +310,7 @@ type findingWire struct {
 	Category            string `json:"category,omitempty"`
 	Check               string `json:"check,omitempty"`
 	CheckID             string `json:"check_id,omitempty"`
+	PersonChose         bool   `json:"person_chose,omitempty"`
 	RequiresHumanReview *bool  `json:"requires_human_review,omitempty"`
 }
 
@@ -705,6 +709,7 @@ func (f *Finding) UnmarshalJSON(data []byte) error {
 	f.Category = wire.Category
 	f.Check = wire.Check
 	f.CheckID = wire.CheckID
+	f.PersonChose = wire.PersonChose
 	if f.Action == "" && wire.RequiresHumanReview != nil {
 		if *wire.RequiresHumanReview {
 			f.Action = ActionAskUser

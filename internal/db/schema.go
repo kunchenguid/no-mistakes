@@ -98,6 +98,7 @@ CREATE TABLE IF NOT EXISTS step_rounds (
     repo_config_yaml     BLOB,
     user_findings_json   TEXT,
     selected_finding_ids TEXT,
+    withheld_finding_ids TEXT,
     selection_source     TEXT,
     response_origin      TEXT NOT NULL DEFAULT 'unknown',
     fix_summary          TEXT,
@@ -441,6 +442,7 @@ var migrationStatements = []string{
 	`ALTER TABLE runs ADD COLUMN ci_test_restart_pending INTEGER NOT NULL DEFAULT 0`,
 	`ALTER TABLE step_results ADD COLUMN response_origin TEXT NOT NULL DEFAULT 'unknown'`,
 	`ALTER TABLE step_rounds ADD COLUMN response_origin TEXT NOT NULL DEFAULT 'unknown'`,
+	`ALTER TABLE step_rounds ADD COLUMN withheld_finding_ids TEXT`,
 	// Why a failed step failed, when the executor could tell. NULL means no
 	// recorded cause, which is every historical row and every failure that is
 	// not an agent invocation's own error; only a recorded cause makes a

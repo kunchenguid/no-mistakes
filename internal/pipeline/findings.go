@@ -70,6 +70,7 @@ func findingKey(item types.Finding) types.Finding {
 	item.Source = ""
 	item.UserInstructions = ""
 	item.DriverInstructions = ""
+	item.PersonChose = false
 	return item
 }
 

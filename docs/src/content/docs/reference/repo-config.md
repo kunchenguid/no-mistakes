@@ -1259,6 +1259,8 @@ The setting never covers a required check. A listed check keeps normal handling,
 
 `axi run --yes` and yolo mode never send a report-only failure to the fixer. A listed check that keeps normal handling is not report-only. When nothing else at the gate needs a fix, they accept the gate with the failure recorded. A person can still choose the finding and answer `fix`.
 
+A repair nobody chose checks GitHub again before it starts. A listed check that is no longer required is left out, stays reported, and is not recorded as repaired.
+
 It is not accepted in the global config, since check names belong to one repository.
 
 ### ci.remote_only_verification

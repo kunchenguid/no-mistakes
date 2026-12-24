@@ -13,11 +13,12 @@ import (
 // fixes the other findings only when at least one of them is actionable, and
 // then accounts for each report-only one as declined.
 //
-// Every gate of up to four findings drawn from the four shapes a CI gate holds.
+// Every gate of up to four findings drawn from the five shapes a CI gate holds.
 func TestGateResolution_NeverSelectsReportOnlyChecks(t *testing.T) {
 	t.Parallel()
 	shapes := []types.Finding{
 		{Action: types.ActionAskUser, Category: types.FindingCategoryCIReportOnly},
+		{Action: types.ActionAskUser, Category: types.FindingCategoryCITransientReportOnly},
 		{Action: types.ActionAutoFix, Category: types.FindingCategoryCICheck},
 		{Action: types.ActionAskUser, Category: types.FindingCategoryCIReviewBot},
 		{Action: types.ActionNoOp},
@@ -42,7 +43,7 @@ func TestGateResolution_NeverSelectsReportOnlyChecks(t *testing.T) {
 		var others, reportOnly []string
 		actionable := false
 		for _, item := range items {
-			if item.Category == types.FindingCategoryCIReportOnly {
+			if item.Category == types.FindingCategoryCIReportOnly || item.Category == types.FindingCategoryCITransientReportOnly {
 				reportOnly = append(reportOnly, item.ID)
 				continue
 			}

@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -71,6 +72,9 @@ type approvalResponse struct {
 	addedFindings      []types.Finding
 	approvalReason     string
 	coverageRound      *db.StepRound
+	// personChosen holds the selected finding IDs a person chose. It scopes
+	// the repair, unlike origin, which is audit metadata.
+	personChosen []string
 	// approvalOverride is the unresolved condition an accepted approval
 	// records, verified while the gate was still parked.
 	approvalOverride string
@@ -314,6 +318,8 @@ func (e *Executor) Respond(step types.StepName, action types.ApprovalAction, fin
 type ResponseOptions struct {
 	Origin   types.ResponseOrigin
 	Coverage *ipc.CoverageBinding
+	// Unattended marks a response no person made, such as --yes or TUI yolo.
+	Unattended bool
 }
 
 // RespondWithOverrides is like Respond but also carries explicit declines,
@@ -454,6 +460,9 @@ func (e *Executor) RespondWithOverrides(step types.StepName, action types.Approv
 		// then match no finding downstream: the fixer would receive nothing and
 		// the round would record the real finding as declined.
 		response.findingIDs = split.Fixed
+		if !option.Unattended {
+			response.personChosen = slices.Clone(response.findingIDs)
+		}
 		response.ignoreFindingIDs = split.Ignored
 		previous := ""
 		for _, round := range rounds {
@@ -804,8 +813,6 @@ func (e *Executor) initializeRunScopes(runID string) {
 
 type stepExecutionState struct {
 	fixing bool
-	// unattendedFix seeds StepContext.UnattendedFix for a recovered fix round.
-	unattendedFix bool
 	// skipFixExecution replays an already-completed fix round's review turn
 	// only, mirroring what the live loop sets alongside an answer. It exists so
 	// a recovered answer round can inherit its gate's fix-round context without
@@ -1177,7 +1184,6 @@ func (e *Executor) Resume(ctx context.Context, run *db.Run, repo *db.Repo, workD
 			}
 			e.emitStepEventWithFindingsAndError(ipc.EventStepCompleted, run, repo, gate.step.Name(), string(types.StepStatusFixing), "", "", nil)
 			state.fixing = true
-			state.unattendedFix = response.origin == types.ResponseOriginAutoYes
 			state.previousFindings = merged
 			state.deferredFindings = excludeFindingsJSON(gate.findings, findingIDList(selected))
 			state.outstandingFindings = outstandingFindings
@@ -1656,7 +1662,6 @@ func (e *Executor) executeStep(ctx context.Context, step Step, sr *db.StepResult
 		EvidenceDir:          e.runEvidenceDir(run.ID),
 		DeliveryRetry:        e.deliveryRetry,
 		Fixing:               state.fixing,
-		UnattendedFix:        state.unattendedFix,
 		SkipFixExecution:     state.skipFixExecution,
 		FinalizingAnswers:    state.answering,
 		CoverageContinuation: state.coverageRound,
@@ -1977,10 +1982,9 @@ rounds:
 				phaseStart = time.Now()
 				sctx.Fixing = true
 				sctx.AutoFixRound = true
-				sctx.UnattendedFix = true
 				sctx.FinalizingAnswers = false
 				sctx.SkipFixExecution = false
-				sctx.PreviousFindings = fixableFindings
+				sctx.PreviousFindings = markPersonChosen(fixableFindings, nil)
 				sctx.DeferredFindings = excludeFindingsJSON(effectiveFindings, findingIDList(fixableFindings))
 				if carryFindings {
 					pendingVerificationIDs = combineFindingIDLists(pendingVerificationIDs, findingIDList(fixableFindings))
@@ -2094,7 +2098,6 @@ rounds:
 				}
 				sctx.Fixing = false
 				sctx.AutoFixRound = false
-				sctx.UnattendedFix = false
 				sctx.FinalizingAnswers = false
 				sctx.SkipFixExecution = false
 				sctx.PreviousFindings = ""
@@ -2143,7 +2146,6 @@ rounds:
 				}
 				sctx.Fixing = true
 				sctx.AutoFixRound = false
-				sctx.UnattendedFix = response.origin == types.ResponseOriginAutoYes
 				// A genuine fix round always executes its fixer, even when the
 				// round before it was an answer replay that suppressed one.
 				sctx.FinalizingAnswers = false
@@ -2176,7 +2178,6 @@ rounds:
 				}
 				sctx.Fixing = false
 				sctx.AutoFixRound = false
-				sctx.UnattendedFix = false
 				sctx.FinalizingAnswers = false
 				sctx.SkipFixExecution = false
 				sctx.CoverageContinuation = response.coverageRound
@@ -2368,6 +2369,30 @@ func (e *Executor) persistResponseDecision(step types.StepName, response approva
 	return nil
 }
 
+// markPersonChosen sets each check finding's mark from this response's choices,
+// clearing a mark the gate payload carried over from an earlier repair.
+func markPersonChosen(raw string, personChosen []string) string {
+	findings, err := types.ParseFindingsJSON(raw)
+	if err != nil {
+		return raw
+	}
+	changed := false
+	for i := range findings.Items {
+		item := &findings.Items[i]
+		chose := item.Check != "" && slices.Contains(personChosen, item.ID)
+		changed = changed || item.PersonChose != chose
+		item.PersonChose = chose
+	}
+	if !changed {
+		return raw
+	}
+	encoded, err := types.MarshalFindingsJSON(findings)
+	if err != nil {
+		return raw
+	}
+	return encoded
+}
+
 // restorePendingDecision folds the decision a re-parked round already recorded
 // into the response that re-decides that round, and reports the gate findings
 // it restored so the echo can name them once.
@@ -2410,6 +2435,9 @@ func restorePendingDecision(response approvalResponse, previous, gate string) (a
 	for _, item := range recorded.Items {
 		if item.ID == "" {
 			continue
+		}
+		if item.PersonChose {
+			response.personChosen = append(response.personChosen, item.ID)
 		}
 		if inGate[item.ID] {
 			restoredGateIDs = append(restoredGateIDs, item.ID)
@@ -3258,6 +3286,7 @@ func normalizeFixSelection(gate string, response approvalResponse, review bool) 
 	// this response declined, or the record and the echo would claim a fix for
 	// a concern the operator did not choose and the decline would be dropped.
 	merged = mergeUserOverridesJSON(selected, response.instructions, response.driverInstructions, resolveAddedFindingIDs(response.addedFindings, gate))
+	merged = markPersonChosen(merged, response.personChosen)
 	outstanding, persisted = gate, merged
 	if review {
 		outstanding = mergeOutstandingFindingsJSON(gate, merged, nil)

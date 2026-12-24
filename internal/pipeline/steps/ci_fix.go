@@ -89,7 +89,13 @@ func (s *CIStep) repairFromFindings(sctx *pipeline.StepContext, host scm.Host, p
 		}
 	}
 	failingTargets := ciFixTargetsFromFindings(failingFindings)
-	if len(failingTargets.Checks) > 0 {
+	hadFailing := len(failingTargets.Checks) > 0
+	// A selection nobody made stays subject to the report-only list: the
+	// provider may have stopped requiring a check since it was observed.
+	unchosen := func(finding Finding) bool {
+		return !finding.PersonChose && isCheckFinding(finding) && slices.Contains(reportOnlyChecks(sctx), finding.Check)
+	}
+	if hadFailing || slices.ContainsFunc(targets.Findings.Items, unchosen) {
 		expectedHeadSHA, err := stepGitHeadSHA(sctx)
 		if err != nil {
 			return nil, fmt.Errorf("resolve head before snapshotting selected CI checks: %w", err)
@@ -101,18 +107,20 @@ func (s *CIStep) repairFromFindings(sctx *pipeline.StepContext, host scm.Host, p
 		case moved && !pluginContractBroken(err):
 			sctx.Log("selected CI checks are stale; waiting for current checks before repair")
 			failingTargets.Checks = nil
+			if err := withholdFindings(sctx, &targets, unchosen); err != nil {
+				return nil, err
+			}
 		case err != nil:
 			return nil, fmt.Errorf("snapshot selected CI checks before repair: %w", err)
 		default:
-			if sctx.UnattendedFix {
-				// The provider may have stopped requiring a check since it was
-				// selected. A person's own selection stands either way.
-				optional := func(finding Finding) bool {
-					return isFailingCheckFinding(finding) && targetIsReportOnly(checks, scm.CheckTarget{Name: finding.Check, ProviderID: finding.CheckID}, reportOnlyChecks(sctx))
+			optional := func(finding Finding) bool {
+				return unchosen(finding) && targetIsReportOnly(checks, scm.CheckTarget{Name: finding.Check, ProviderID: finding.CheckID}, reportOnlyChecks(sctx))
+			}
+			if slices.ContainsFunc(targets.Findings.Items, optional) {
+				if err := withholdFindings(sctx, &targets, optional); err != nil {
+					return nil, err
 				}
-				targets.Findings.Items = slices.DeleteFunc(targets.Findings.Items, optional)
 				failingFindings.Items = slices.DeleteFunc(failingFindings.Items, optional)
-				targets = ciFixTargetsFromFindings(targets.Findings)
 				failingTargets = ciFixTargetsFromFindings(failingFindings)
 				if targets.empty() {
 					sctx.Log("selected CI checks are now report-only; waiting for current CI observation")
@@ -133,7 +141,7 @@ func (s *CIStep) repairFromFindings(sctx *pipeline.StepContext, host scm.Host, p
 				s.observedCompletedAt = terminalFailureCompletionTimes(checks)
 			}
 		}
-		if len(failingTargets.Checks) == 0 {
+		if hadFailing && len(failingTargets.Checks) == 0 {
 			remaining := types.FindingsMetadata(targets.Findings)
 			remaining.Summary = ""
 			for _, finding := range targets.Findings.Items {
@@ -235,6 +243,68 @@ func (s *CIStep) repairFromFindings(sctx *pipeline.StepContext, host scm.Host, p
 	}
 	sctx.Log("CI fix produced no changes, resuming monitoring...")
 	return nil, nil
+}
+
+// withholdFindings takes the matching findings out of a repair. They stay
+// pending as deferred findings, and the round that selected them records that
+// they were never dispatched.
+func withholdFindings(sctx *pipeline.StepContext, targets *ciFixTargets, match func(Finding) bool) error {
+	var withheld []Finding
+	var ids []string
+	for _, finding := range targets.Findings.Items {
+		if !match(finding) {
+			continue
+		}
+		ids = append(ids, finding.ID)
+		switch finding.Category {
+		case types.FindingCategoryCICheck:
+			finding.Category = types.FindingCategoryCIReportOnly
+		case types.FindingCategoryCITransient:
+			finding.Category = types.FindingCategoryCITransientReportOnly
+		}
+		finding.Action = types.ActionAskUser
+		withheld = append(withheld, finding)
+	}
+	if len(withheld) == 0 {
+		return nil
+	}
+	remaining := targets.Findings
+	remaining.Items = slices.DeleteFunc(slices.Clone(remaining.Items), match)
+	*targets = ciFixTargetsFromFindings(remaining)
+	var deferred Findings
+	if sctx.DeferredFindings != "" {
+		parsed, err := types.ParseFindingsJSON(sctx.DeferredFindings)
+		if err != nil {
+			return fmt.Errorf("read deferred CI findings: %w", err)
+		}
+		deferred = parsed
+	}
+	deferred.Items = append(deferred.Items, withheld...)
+	encoded, err := types.MarshalFindingsJSON(deferred)
+	if err != nil {
+		return fmt.Errorf("keep withheld CI findings pending: %w", err)
+	}
+	sctx.DeferredFindings = encoded
+	if sctx.DB == nil || sctx.StepResultID == "" {
+		return nil
+	}
+	rounds, err := sctx.DB.GetRoundsByStep(sctx.StepResultID)
+	if err != nil {
+		return fmt.Errorf("read the round that selected withheld CI findings: %w", err)
+	}
+	if len(rounds) == 0 {
+		return nil
+	}
+	return sctx.DB.SetStepRoundWithheldFindings(rounds[len(rounds)-1].ID, ids)
+}
+
+// isCheckFinding reports whether a finding names a check a repair can target.
+func isCheckFinding(finding Finding) bool {
+	switch finding.Category {
+	case types.FindingCategoryCICheck, types.FindingCategoryCIReportOnly, types.FindingCategoryCITransient, types.FindingCategoryCITransientReportOnly:
+		return finding.Check != ""
+	}
+	return false
 }
 
 func isFailingCheckFinding(finding Finding) bool {
