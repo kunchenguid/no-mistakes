@@ -1,22 +1,19 @@
+//go:build !windows
+
 package worktrees
 
 import (
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strconv"
+	"syscall"
 	"testing"
+	"time"
 )
 
 const readOnlyDir fs.FileMode = 0o555
-
-func skipWithoutPermissionBits(t *testing.T) {
-	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("directory permission bits do not block removal the same way on windows")
-	}
-}
 
 func makeReadOnlyModule(t *testing.T, dir string) {
 	t.Helper()
@@ -63,8 +60,76 @@ func requireForeignTree(t *testing.T, dir string) {
 	}
 }
 
+// makeReplacement puts what a process can swap in for a directory at path, and
+// returns a check that it is still as it was made.
+func makeReplacement(t *testing.T, kind, path string) (requireUntouched func()) {
+	t.Helper()
+	var err error
+	untouched := func() { requireForeignTree(t, path) }
+	switch kind {
+	case "link":
+		outside := filepath.Join(t.TempDir(), "outside")
+		makeForeignTree(t, outside)
+		err = os.Symlink(outside, path)
+	case "directory":
+		makeForeignTree(t, path)
+	case "pipe":
+		err = syscall.Mkfifo(path, 0o600)
+		untouched = func() {
+			if info, err := os.Lstat(path); err != nil || info.Mode() != fs.ModeNamedPipe|0o600 {
+				t.Errorf("the pipe became %v, %v", info, err)
+			}
+		}
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return untouched
+}
+
+func requireNoWaitOnPipe(t *testing.T, pipe string, act func()) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		act()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		// A writer releases the blocked open, so no goroutine outlives the test.
+		if writer, err := os.OpenFile(pipe, os.O_WRONLY|syscall.O_NONBLOCK, 0); err == nil {
+			writer.Close()
+			<-done
+		}
+		t.Fatal("cleanup waited for a writer of a named pipe")
+	}
+}
+
+func moveAway(t *testing.T, path string) (moved string) {
+	t.Helper()
+	moved = filepath.Join(t.TempDir(), "moved")
+	if err := os.Rename(path, moved); err != nil {
+		t.Fatal(err)
+	}
+	return moved
+}
+
+func openWorktree(t *testing.T) (string, *os.Root) {
+	t.Helper()
+	worktree := filepath.Join(t.TempDir(), "run")
+	if err := os.MkdirAll(filepath.Join(worktree, "pkg", "mod", "godotenv@v1.5.1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(worktree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { root.Close() })
+	return worktree, root
+}
+
 func TestRemoveAllDeletesEveryReadablePermissionCombination(t *testing.T) {
-	skipWithoutPermissionBits(t)
 	outside := filepath.Join(t.TempDir(), "outside")
 	makeForeignTree(t, outside)
 
@@ -97,7 +162,6 @@ func TestRemoveAllDeletesEveryReadablePermissionCombination(t *testing.T) {
 }
 
 func TestRemoveAllKeepsSharingPermissionsOfASurvivingDirectory(t *testing.T) {
-	skipWithoutPermissionBits(t)
 	parent := t.TempDir()
 	worktree := filepath.Join(parent, "run")
 	makeReadOnlyModule(t, filepath.Join(worktree, "godotenv@v1.5.1"))
@@ -122,8 +186,7 @@ func TestRemoveAllKeepsSharingPermissionsOfASurvivingDirectory(t *testing.T) {
 }
 
 func TestRemoveInspectedRefusesAReplacedWorktree(t *testing.T) {
-	skipWithoutPermissionBits(t)
-	for _, replacement := range []string{"link", "directory"} {
+	for _, replacement := range []string{"link", "directory", "pipe"} {
 		t.Run(replacement, func(t *testing.T) {
 			worktree := filepath.Join(t.TempDir(), "run")
 			if err := os.Mkdir(worktree, 0o755); err != nil {
@@ -133,88 +196,63 @@ func TestRemoveInspectedRefusesAReplacedWorktree(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := os.Rename(worktree, filepath.Join(t.TempDir(), "moved")); err != nil {
-				t.Fatal(err)
-			}
-			if replacement == "link" {
-				outside := filepath.Join(t.TempDir(), "outside")
-				makeForeignTree(t, outside)
-				if err := os.Symlink(outside, worktree); err != nil {
-					t.Fatal(err)
-				}
-			} else {
-				makeForeignTree(t, worktree)
-			}
+			moveAway(t, worktree)
+			requireUntouched := makeReplacement(t, replacement, worktree)
 
-			if err := removeInspected(worktree, inspected); err == nil {
-				t.Error("removeInspected reported success for a directory it never inspected")
-			}
+			requireNoWaitOnPipe(t, worktree, func() { err = removeInspected(worktree, inspected) })
 
-			requireForeignTree(t, worktree)
+			if err == nil {
+				t.Error("removeInspected reported success for something it never inspected")
+			}
+			requireUntouched()
 		})
 	}
 }
 
-// listedThen runs replace right after the walk has listed parent, which is when
-// the walk still takes a replaced entry for the directory it was.
-type listedThen struct {
-	fs.FS
-	parent  string
-	replace func()
-}
+func TestAllowUnlinkLeavesAReplacedDirectoryAlone(t *testing.T) {
+	for _, name := range []string{"pkg", "pkg/mod", "pkg/mod/godotenv@v1.5.1"} {
+		for _, replacement := range []string{"link", "pipe"} {
+			t.Run(name+" "+replacement, func(t *testing.T) {
+				worktree, root := openWorktree(t)
+				replaced := filepath.Join(worktree, name)
+				moveAway(t, replaced)
+				requireUntouched := makeReplacement(t, replacement, replaced)
 
-func (l listedThen) ReadDir(name string) ([]fs.DirEntry, error) {
-	entries, err := fs.ReadDir(l.FS, name)
-	if name == l.parent {
-		l.replace()
+				requireNoWaitOnPipe(t, replaced, func() { allowUnlink(root, name) })
+
+				requireUntouched()
+			})
+		}
 	}
-	return entries, err
 }
 
-func TestEmptyLeavesTheTargetOfAReplacedDirectoryAlone(t *testing.T) {
-	skipWithoutPermissionBits(t)
-	const nested = "pkg/mod/godotenv@v1.5.1"
-	for _, tt := range []struct{ replaced, after string }{
-		{".", "."},
-		{"pkg", "."},
-		{"pkg/mod", "pkg"},
-		{nested, "pkg/mod"},
-	} {
-		t.Run(tt.replaced, func(t *testing.T) {
-			outside := filepath.Join(t.TempDir(), "outside")
-			makeForeignTree(t, outside)
-			worktree := filepath.Join(t.TempDir(), "run")
-			if err := os.MkdirAll(filepath.Join(worktree, nested), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			root, err := os.OpenRoot(worktree)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer root.Close()
-			swapped := false
-			tree := listedThen{FS: root.FS(), parent: tt.after, replace: func() {
-				replaced := filepath.Join(worktree, tt.replaced)
-				if err := os.Rename(replaced, filepath.Join(t.TempDir(), "moved")); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.Symlink(outside, replaced); err != nil {
-					t.Fatal(err)
-				}
-				swapped = true
-			}}
+func TestEmptyStaysInTheOpenedWorktree(t *testing.T) {
+	worktree, root := openWorktree(t)
+	moved := moveAway(t, worktree)
+	requireUntouched := makeReplacement(t, "directory", worktree)
 
-			if err := empty(root, tree); err != nil {
-				t.Errorf("empty: %v", err)
-			}
+	if err := empty(root); err != nil {
+		t.Errorf("empty: %v", err)
+	}
 
-			if !swapped {
-				t.Fatal("the walk never listed the directory after which the replacement happens")
-			}
-			requireForeignTree(t, outside)
-			if left, err := fs.ReadDir(root.FS(), "."); err != nil || len(left) != 0 {
-				t.Errorf("the inspected directory still holds %v, %v", left, err)
-			}
-		})
+	requireUntouched()
+	if left, err := os.ReadDir(moved); err != nil || len(left) != 0 {
+		t.Errorf("the opened worktree still holds %v, %v", left, err)
+	}
+}
+
+func TestUnlinkRefusesAnEmptyReplacement(t *testing.T) {
+	worktree, root := openWorktree(t)
+	moveAway(t, worktree)
+	if err := os.Mkdir(worktree, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := unlink(worktree, root); !errors.Is(err, errReplaced) {
+		t.Errorf("unlink = %v, want %v", err, errReplaced)
+	}
+
+	if _, err := os.Lstat(worktree); err != nil {
+		t.Errorf("the replacement is gone: %v", err)
 	}
 }
