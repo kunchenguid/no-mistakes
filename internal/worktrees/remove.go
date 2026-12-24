@@ -8,12 +8,13 @@ import (
 	"syscall"
 )
 
-const ownerAccess fs.FileMode = 0o700
+const ownerUnlink fs.FileMode = 0o300
 
 // RemoveAll deletes a run worktree directory, including one that holds
 // read-only directories. Go's module cache is written that way, so a toolchain
 // that keeps it inside the checkout leaves a tree os.RemoveAll cannot empty.
-// Nothing outside dir changes, and a directory that survives keeps every
+// A non-empty directory its owner cannot read stays, and RemoveAll returns the
+// error. Nothing outside dir changes, and a directory that survives keeps every
 // permission it had.
 func RemoveAll(dir string) error {
 	inspected, statErr := os.Lstat(dir)
@@ -62,9 +63,17 @@ func empty(root *os.Root, tree fs.FS) error {
 		if err != nil || !entry.IsDir() {
 			return nil
 		}
-		info, err := root.Lstat(path)
-		if err == nil && info.IsDir() && info.Mode()&ownerAccess != ownerAccess {
-			_ = root.Chmod(path, info.Mode()|ownerAccess)
+		// On Linux before Go 1.25.9 and 1.26.2, root.Chmod can follow a link that
+		// replaces path during the call and change a directory outside root
+		// (CVE-2026-32282). An open handle cannot be redirected.
+		dir, err := root.Open(path)
+		if err != nil {
+			return nil
+		}
+		defer dir.Close()
+		info, err := dir.Stat()
+		if err == nil && info.IsDir() && info.Mode()&ownerUnlink != ownerUnlink {
+			_ = dir.Chmod(info.Mode() | ownerUnlink)
 		}
 		return nil
 	})

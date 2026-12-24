@@ -63,13 +63,13 @@ func requireForeignTree(t *testing.T, dir string) {
 	}
 }
 
-func TestRemoveAllDeletesEveryOwnerPermissionCombination(t *testing.T) {
+func TestRemoveAllDeletesEveryReadablePermissionCombination(t *testing.T) {
 	skipWithoutPermissionBits(t)
 	outside := filepath.Join(t.TempDir(), "outside")
 	makeForeignTree(t, outside)
 
 	base := t.TempDir()
-	for combination := range 8 * 8 * 8 {
+	for combination := range 4 * 4 * 4 {
 		worktree := filepath.Join(base, strconv.Itoa(combination))
 		top := filepath.Join(worktree, "pkg")
 		middle := filepath.Join(top, "mod")
@@ -78,9 +78,9 @@ func TestRemoveAllDeletesEveryOwnerPermissionCombination(t *testing.T) {
 		if err := os.Symlink(outside, filepath.Join(middle, "link")); err != nil {
 			t.Fatal(err)
 		}
-		topMode := fs.FileMode(combination>>6&7) << 6
-		middleMode := fs.FileMode(combination>>3&7) << 6
-		bottomMode := fs.FileMode(combination&7) << 6
+		topMode := 0o400 | fs.FileMode(combination>>4&3)<<6
+		middleMode := 0o400 | fs.FileMode(combination>>2&3)<<6
+		bottomMode := 0o400 | fs.FileMode(combination&3)<<6
 		setMode(t, bottom, bottomMode)
 		setMode(t, middle, middleMode)
 		setMode(t, top, topMode)
