@@ -2239,7 +2239,7 @@ rounds:
 				sctx.FinalizingAnswers = false
 				sctx.SkipFixExecution = false
 				selectedFindings, mergedFindings, normalizedOutstanding, selectedForPersistence := normalizeFixSelection(effectiveFindings, response, carryFindings)
-				sctx.PreviousFindings = excludeFindingsJSON(mergedFindings, response.withheld.IDs)
+				sctx.PreviousFindings = mergedFindings
 				sctx.DeferredFindings = response.withheld.deferred(excludeFindingsJSON(effectiveFindings, findingIDList(selectedFindings)))
 				sctx.RepairDecided = response.withheld.Decided
 				redispatched = false
