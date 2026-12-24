@@ -1,0 +1,2 @@
+#!/bin/sh
+exec env -0
