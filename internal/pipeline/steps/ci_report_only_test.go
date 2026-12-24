@@ -609,22 +609,41 @@ func TestCIObservationFindings_ReportOnlyCoversReviewBotChecks(t *testing.T) {
 	}
 }
 
-// The omission marker of a gate made of listed bot findings is not unattended
-// work either.
+// A listed bot check cut off by the gate's bound still shows as report-only, so
+// no unattended resolver approves over it.
 func TestCIObservationFindings_ReportOnlyReviewBotOmissionMarker(t *testing.T) {
 	t.Parallel()
 	var comments []scm.ReviewComment
 	for line := 1; line <= maxReviewBotCommentFindings+5; line++ {
 		comments = append(comments, scm.ReviewComment{Author: "greptile-apps[bot]", Path: "a.go", Line: line, Body: "b"})
 	}
-	findings := ciObservationFindings(ciIssues{
-		provider:    scm.ProviderGitHub,
-		reportOnly:  []string{"Greptile Review"},
-		checks:      []scm.Check{{Name: "Greptile Review", Bucket: scm.CheckBucketFail, App: "greptile-apps", Optional: true}},
-		failing:     []string{"Greptile Review"},
-		botComments: comments,
-	})
-	if left := types.ForUnattendedFix(findings).Items; len(left) != 0 {
-		t.Fatalf("unattended findings = %+v, want none", left)
+	listed := scm.Check{Name: "Greptile Review", Bucket: scm.CheckBucketFail, App: "greptile-apps", Optional: true}
+	required := scm.Check{Name: "Greptile Summary", Bucket: scm.CheckBucketFail, App: "greptile-apps"}
+	for _, tc := range []struct {
+		name       string
+		checks     []scm.Check
+		unattended int
+	}{
+		{"listed alone", []scm.Check{listed}, 0},
+		{"behind a required check's comments", []scm.Check{listed, required}, maxReviewBotCommentFindings - 1},
+	} {
+		var failing []string
+		for _, check := range tc.checks {
+			failing = append(failing, check.Name)
+		}
+		findings := ciObservationFindings(ciIssues{
+			provider:    scm.ProviderGitHub,
+			reportOnly:  []string{"Greptile Review"},
+			checks:      tc.checks,
+			failing:     failing,
+			botComments: comments,
+		})
+		marker := findings.Items[len(findings.Items)-1]
+		if marker.Category != types.FindingCategoryCIReviewBotReportOnly || marker.Check != "Greptile Review" {
+			t.Errorf("%s: marker = %+v, want report-only on the listed check", tc.name, marker)
+		}
+		if left := types.ForUnattendedFix(findings).Items; len(left) != tc.unattended {
+			t.Errorf("%s: %d unattended findings, want %d", tc.name, len(left), tc.unattended)
+		}
 	}
 }

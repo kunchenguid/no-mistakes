@@ -413,8 +413,8 @@ func reviewBotFindings(provider scm.Provider, checks []reviewBotCheck, comments 
 	if omitted == 0 {
 		return items
 	}
-	// The marker is report-only when everything it stands for is, so it never
-	// hands an unattended resolver a listed check.
+	// An unattended resolver waits only for a report-only finding it can see, so
+	// the marker stands in for any it omits.
 	marker := func() Finding {
 		finding := Finding{
 			Severity:    types.FindingSeverityWarning,
@@ -425,8 +425,8 @@ func reviewBotFindings(provider scm.Provider, checks []reviewBotCheck, comments 
 			Description: fmt.Sprintf("%d more review-bot findings were omitted from this gate; read them on the pull request", omitted),
 		}
 		rest := candidates[len(items):]
-		if !slices.ContainsFunc(rest, func(item Finding) bool { return !types.IsReportOnlyCategory(item.Category) }) {
-			finding.Category, finding.Check, finding.CheckID = rest[0].Category, rest[0].Check, rest[0].CheckID
+		if i := slices.IndexFunc(rest, func(item Finding) bool { return types.IsReportOnlyCategory(item.Category) }); i >= 0 {
+			finding.Category, finding.Check, finding.CheckID = rest[i].Category, rest[i].Check, rest[i].CheckID
 		}
 		return finding
 	}
