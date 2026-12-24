@@ -18,10 +18,11 @@ func TestEvidencePublishOptOutIsGlobalOnlyAndTightenOnly(t *testing.T) {
 		name, global, repo string
 		wantDisabled       bool
 		wantStoreInRepo    bool
+		wantRepoPublishKey bool
 	}{
 		{name: "global false refuses a repository that publishes", global: "test:\n  evidence:\n    publish: false\n", repo: repoPublishes, wantDisabled: true, wantStoreInRepo: true},
-		{name: "a repository cannot lift it", global: "test:\n  evidence:\n    publish: false\n", repo: repoPublishes + "    publish: true\n", wantDisabled: true, wantStoreInRepo: true},
-		{name: "a repository cannot set it", global: "test: {}\n", repo: repoPublishes + "    publish: false\n", wantStoreInRepo: true},
+		{name: "a repository cannot lift it", global: "test:\n  evidence:\n    publish: false\n", repo: repoPublishes + "    publish: true\n", wantDisabled: true, wantStoreInRepo: true, wantRepoPublishKey: true},
+		{name: "a repository cannot set it", global: "test: {}\n", repo: repoPublishes + "    publish: false\n", wantStoreInRepo: true, wantRepoPublishKey: true},
 		{name: "global true publishes nothing by itself", global: "test:\n  evidence:\n    publish: true\n", repo: "test:\n  evidence:\n    store_in_repo: false\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -42,7 +43,7 @@ func TestEvidencePublishOptOutIsGlobalOnlyAndTightenOnly(t *testing.T) {
 			if err := yaml.Unmarshal(recorded, &fields); err != nil {
 				t.Fatal(err)
 			}
-			if _, present := fields["publish"]; present != (repo.Test.Evidence.Publish != nil) {
+			if _, present := fields["publish"]; present != tc.wantRepoPublishKey {
 				t.Errorf("unexpected publish key presence in recorded repository evidence: %s", recorded)
 			}
 			saved, err := yaml.Marshal(map[string]TestRaw{"test": global.Test})
