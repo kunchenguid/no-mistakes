@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -71,6 +72,23 @@ func stopSystemdUserService(p *paths.Paths) error {
 		return fmt.Errorf("systemctl stop: %w", err)
 	}
 	return nil
+}
+
+// removeSystemdUserService disables the unit and deletes its file. The file is
+// deleted even when systemctl fails, because a unit without a file cannot be
+// started again; the systemctl failure is still reported.
+func removeSystemdUserService(p *paths.Paths) error {
+	_, disableErr := serviceCommandRunner("systemctl", "--user", "disable", systemdServiceName(p))
+	if disableErr != nil {
+		disableErr = fmt.Errorf("systemctl disable: %w", disableErr)
+	}
+	if err := os.Remove(systemdUserServicePath(p)); err != nil && !os.IsNotExist(err) {
+		return errors.Join(disableErr, fmt.Errorf("remove systemd unit: %w", err))
+	}
+	if disableErr != nil {
+		return disableErr
+	}
+	return reloadManagedServiceDefinition(p)
 }
 
 func systemdUserServicePath(p *paths.Paths) string {

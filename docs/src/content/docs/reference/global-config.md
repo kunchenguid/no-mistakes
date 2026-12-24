@@ -48,6 +48,9 @@ test_agent_timeout: "30m"
 
 daemon_connect_timeout: "3s"
 
+daemon:
+  service_manager: auto # or: never
+
 branch_sync_remote_timeout: "60s"
 
 gate_reconcile_interval: "2m"
@@ -934,6 +937,32 @@ Maximum time a CLI client waits for an existing daemon socket to accept a connec
 | Default | `3s`                   |
 
 Accepts any positive Go `time.ParseDuration` string. Overridable per-invocation with the `NM_DAEMON_CONNECT_TIMEOUT` environment variable; see [Environment Variables](/no-mistakes/reference/environment/#nm_daemon_connect_timeout).
+
+### daemon.service_manager
+
+Whether no-mistakes may run the daemon as a per-user service (systemd on Linux, launchd on macOS, Task Scheduler on Windows).
+
+|         |                 |
+| ------- | --------------- |
+| Type    | `string`        |
+| Values  | `auto`, `never` |
+| Default | `auto`          |
+
+- `auto` installs and starts the service, and falls back to a detached daemon if that fails.
+- `never` always starts a detached daemon and never installs a service.
+
+Set `never` when the service manager you can reach is not the one you want the daemon to run under. Inside a distrobox or toolbox container, for example, `systemctl --user` talks to the host, so an installed unit would run the daemon on the host with the host's tools:
+
+```yaml
+daemon:
+  service_manager: never
+```
+
+If a service is already installed for this `NM_HOME`, run `no-mistakes daemon restart` once after setting `never`. The restart stops the service, removes its definition, and starts a detached daemon. Until then a daemon that is already running stays as it is. If the service manager cannot be reached, the removal is best effort and logged in `~/.no-mistakes/logs/cli.log`.
+
+A detached daemon is not started at login or restarted after a crash; the next command that needs the daemon starts it. To go back, set `auto` and run `no-mistakes daemon restart`.
+
+A host and a container that share `NM_HOME` also share this setting. Global-only: there is no matching field in a repository's `.no-mistakes.yaml`. Any other value is rejected when the config loads, and the daemon does not start until it is fixed.
 
 ### branch_sync_remote_timeout
 

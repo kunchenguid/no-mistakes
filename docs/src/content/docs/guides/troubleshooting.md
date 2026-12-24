@@ -38,6 +38,10 @@ no-mistakes daemon start
 
 This installs or refreshes the managed service (launchd, systemd user service, or Task Scheduler), then starts it. If service install or startup fails, it falls back to a detached daemon.
 
+### The daemon runs on the host instead of in my container
+
+In a distrobox or toolbox container, `systemctl --user` reaches the host's service manager, so the daemon runs on the host and may not find tools installed only in the container (for example `gh: No such file` at the push step). Set [`daemon.service_manager: never`](/no-mistakes/reference/global-config/#daemonservice_manager) in `~/.no-mistakes/config.yaml`, then run `no-mistakes daemon restart` inside the container.
+
 ### Check logs
 
 ```sh

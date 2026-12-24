@@ -4,13 +4,16 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/user"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/kunchenguid/no-mistakes/internal/config"
 	"github.com/kunchenguid/no-mistakes/internal/paths"
 )
 
@@ -277,9 +280,10 @@ func writeFileAtomic(path string, content []byte, mode os.FileMode) error {
 // defaultServiceManagerBypassed reports whether managed-service plumbing
 // (launchctl/systemctl/schtasks) should be skipped.
 //
-// It returns true when NM_TEST_START_DAEMON=1 is set (the production escape
-// hatch used by demo recordings and similar) or when the process is running
-// under `go test`. The test-binary guard is critical because the managed
+// It returns true when NM_TEST_START_DAEMON=1 is set (the escape hatch used by
+// tests and demo recordings; operators use daemon.service_manager, see
+// serviceManagerOptedOut) or when the process is running under `go test`.
+// The test-binary guard is critical because the managed
 // service label, plist path, systemd unit path, and schtasks task name are
 // all globally scoped under the current user - they do not honor the
 // *paths.Paths argument. Without this guard, any daemon test that calls
@@ -293,6 +297,67 @@ func defaultServiceManagerBypassed() bool {
 		return true
 	}
 	return testing.Testing()
+}
+
+// serviceManagerOptedOut reports whether the global config sets
+// daemon.service_manager: never.
+//
+// It is deliberately separate from serviceManagerBypassed, which hides an
+// installed service from every operation. The opt-out only governs starting:
+// stopManagedService must still see a service installed before the opt-out was
+// set, or its Restart=always would revive the daemon right after a stop.
+func serviceManagerOptedOut(p *paths.Paths) (bool, error) {
+	if serviceManagerBypassed() {
+		return false, nil
+	}
+	cfg, err := config.LoadGlobal(p.ConfigFile())
+	if err != nil {
+		return false, fmt.Errorf("load config: %w", err)
+	}
+	return cfg.Daemon.ServiceManager == config.DaemonServiceManagerNever, nil
+}
+
+// retireManagedService stops and removes the service an earlier start installed
+// for this root, so an opted-out daemon is not started again by the service
+// manager at the next login, and a later Stop shuts the detached daemon down
+// directly instead of going through a service that does not own it. It runs no
+// service-manager command that changes anything when no service is installed.
+//
+// Best-effort, like the legacy-artifact cleanup it also runs: a container can
+// see the unit file through a shared home directory without being able to reach
+// the manager that owns it, and that must not block the detached start. The
+// singleton lock still prevents two daemons from serving one root.
+func retireManagedService(p *paths.Paths) {
+	switch runtimeGOOS {
+	case "darwin":
+		cleanupLegacyLaunchAgent(p)
+	case "linux":
+		cleanupLegacySystemdUnit(p)
+	case "windows":
+		cleanupLegacyWindowsTask(p)
+	}
+	if !managedServiceInstalled(p) {
+		return
+	}
+	if _, err := stopManagedService(p); err != nil {
+		slog.Warn("stop managed service before opted-out daemon start", "error", err)
+	} else if err := waitForManagedServiceExit(p, 5*time.Second); err != nil {
+		slog.Warn("wait for managed service exit before opted-out daemon start", "error", err)
+	}
+	var err error
+	switch runtimeGOOS {
+	case "darwin":
+		err = removeLaunchAgent(p)
+	case "linux":
+		err = removeSystemdUserService(p)
+	case "windows":
+		err = removeWindowsTask(p)
+	}
+	if err != nil {
+		slog.Warn("remove managed service for daemon.service_manager: never", "error", err)
+		return
+	}
+	slog.Info("removed managed service for daemon.service_manager: never")
 }
 
 // serviceInstanceSuffix returns a short stable suffix derived from p.Root()

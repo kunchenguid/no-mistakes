@@ -226,7 +226,11 @@ type GlobalConfig struct {
 	// survives on this machine. Global-only for the same reason as Eval: it
 	// describes local disk retention, never a repository policy, so no
 	// pushed branch may set it.
-	Worktree          Worktree      `yaml:"-"`
+	Worktree Worktree `yaml:"-"`
+	// Daemon configures how this machine runs the background daemon.
+	// Global-only: it decides whether a per-user service is installed on the
+	// operator's machine, so no pushed branch may set it.
+	Daemon            DaemonConfig  `yaml:"-"`
 	CITimeout         time.Duration `yaml:"-"`
 	StepQuietWarning  time.Duration `yaml:"-"`
 	AgentTimeout      time.Duration `yaml:"-"`
@@ -316,6 +320,7 @@ type globalConfigRaw struct {
 	ReviewAgents              map[string]ReviewAgent     `yaml:"review_agents"`
 	WorktreeRoots             map[string]string          `yaml:"worktree_roots"`
 	Worktree                  WorktreeRaw                `yaml:"worktree"`
+	Daemon                    DaemonConfigRaw            `yaml:"daemon"`
 	CITimeout                 string                     `yaml:"ci_timeout"`
 	DaemonConnectTimeout      string                     `yaml:"daemon_connect_timeout"`
 	BranchSyncRemoteTimeout   string                     `yaml:"branch_sync_remote_timeout"`
@@ -1804,6 +1809,14 @@ test_agent_timeout: "30m"
 # connection before failing instead of hanging.
 daemon_connect_timeout: "3s"
 
+# Whether the daemon may run as a per-user service (systemd, launchd, or Task
+# Scheduler). "auto" (default) installs the service and falls back to a detached
+# process. "never" always starts a detached process and installs no service, for
+# example inside a distrobox/toolbox container whose systemctl --user reaches
+# the host. Global-only.
+# daemon:
+#   service_manager: never
+
 # Maximum time guarded branch synchronization waits for one remote Git operation
 # (ls-remote or fetch) before treating the target as offline. Global-only.
 branch_sync_remote_timeout: "60s"
@@ -2788,6 +2801,7 @@ func DefaultGlobalConfig() *GlobalConfig {
 		},
 		Eval:     evalDefaults(),
 		Worktree: worktreeDefaults(),
+		Daemon:   DaemonConfig{ServiceManager: DaemonServiceManagerAuto},
 	}
 }
 
@@ -2986,6 +3000,11 @@ func LoadGlobalFromBytes(data []byte) (*GlobalConfig, error) {
 	if err := validateWorktreeRaw(raw.Worktree); err != nil {
 		return nil, fmt.Errorf("parse global config: %w", err)
 	}
+	daemonCfg, err := resolveDaemonConfig(raw.Daemon)
+	if err != nil {
+		return nil, fmt.Errorf("parse global config: %w", err)
+	}
+	cfg.Daemon = daemonCfg
 	if err := validateRequiredReviews(raw.CI.RequiredReviews); err != nil {
 		return nil, fmt.Errorf("parse global config: %w", err)
 	}

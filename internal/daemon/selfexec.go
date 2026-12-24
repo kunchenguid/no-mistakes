@@ -78,6 +78,10 @@ func durationFromEnv(name string, fallback time.Duration) time.Duration {
 // stale (e.g., after a binary upgrade that changed the plist/unit). This is
 // what lets users pick up env-var changes (see #143 for the PATH fix) with
 // a plain `daemon start` instead of a manual stop + start.
+//
+// With daemon.service_manager: never in the global config, Start skips the
+// managed path entirely: it retires any service an earlier start installed for
+// this root and launches the detached daemon directly.
 func Start(p *paths.Paths) error {
 	return StartGuarded(p, nil)
 }
@@ -90,7 +94,21 @@ func StartGuarded(p *paths.Paths, beforeRestart func() error) error {
 	if err := p.EnsureDirs(); err != nil {
 		return err
 	}
+	// Resolved before anything is installed. A config that cannot be read could
+	// be hiding the opt-out, and the daemon refuses to run on it anyway.
+	optedOut, err := serviceManagerOptedOut(p)
+	if err != nil {
+		return err
+	}
 	if alive, _ := daemonHealthCheck(p); alive {
+		if optedOut {
+			// A definition left from before the opt-out means this daemon may
+			// still belong to the service; only a restart moves it off.
+			if managedServiceInstalled(p) {
+				return fmt.Errorf("daemon already running with a service still installed; run 'no-mistakes daemon restart' to apply daemon.service_manager: never")
+			}
+			return fmt.Errorf("daemon already running")
+		}
 		reloaded, err := reinstallManagedServiceIfChanged(p, beforeRestart)
 		if err != nil {
 			return err
@@ -107,6 +125,10 @@ func StartGuarded(p *paths.Paths, beforeRestart func() error) error {
 	// stale stray (including a crash-looping managed unit) before starting.
 	if err := reconcileCollidingDaemons(p); err != nil {
 		return err
+	}
+	if optedOut {
+		retireManagedService(p)
+		return startDetachedDaemon(p)
 	}
 	var managedErr error
 	if managed, err := installManagedService(p); err == nil {
