@@ -740,9 +740,9 @@ func TestOutstandingRerunMissingFromTheRollupStaysTracked(t *testing.T) {
 	check := scm.Check{Name: "build", Bucket: scm.CheckBucketCancel, CompletedAt: completed, Link: "https://github.com/test/repo/actions/runs/1/job/10"}
 	budget.spend(check, []scm.Check{check}, "head")
 
-	// The rollup no longer mentions the check at all.
+	missing := []scm.Check{{Name: "build", Bucket: scm.CheckBucketPending, Kind: scm.CheckKindUnregistered}}
 	for poll := 1; poll <= rerunRollupGracePolls; poll++ {
-		unresolved, awaiting := budget.cancelledAfterRerun(nil)
+		unresolved, awaiting := budget.cancelledAfterRerun(missing)
 		if len(unresolved) != 0 {
 			t.Fatalf("poll %d: unresolved = %v, want none while grace remains", poll, unresolved)
 		}
@@ -753,7 +753,7 @@ func TestOutstandingRerunMissingFromTheRollupStaysTracked(t *testing.T) {
 
 	// Grace is bounded: a replacement that never appears becomes unresolved
 	// rather than stalling the run forever.
-	unresolved, awaiting := budget.cancelledAfterRerun(nil)
+	unresolved, awaiting := budget.cancelledAfterRerun(missing)
 	if len(awaiting) != 0 {
 		t.Fatalf("awaiting = %v after grace ran out, want none", awaiting)
 	}
@@ -864,6 +864,16 @@ func TestRetireResolvedReruns(t *testing.T) {
 				{Name: "build", Bucket: scm.CheckBucketPending, State: "QUEUED", Link: "https://github.com/test/repo/actions/runs/3/job/30"},
 			},
 			wantRetired: false,
+		},
+		{
+			name:         "unregistered requirement does not block retirement",
+			recordedHead: "head-1",
+			currentHead:  "head-1",
+			checks: []scm.Check{
+				{Name: "build", Bucket: scm.CheckBucketPass, State: "SUCCESS", Link: replacementLink},
+				{Name: "build", Bucket: scm.CheckBucketPending, Kind: scm.CheckKindUnregistered},
+			},
+			wantRetired: true,
 		},
 	}
 

@@ -43,8 +43,10 @@ const (
 	// ChecksRunningMsg is logged when checks are (re-)running with no failures
 	// yet, which clears any previous passed-checks state.
 	ChecksRunningMsg = "CI checks running, waiting for results..."
-	// ChecksHeadWaitingPrefix precedes the reason checks could not be bound to the delivered commit.
-	ChecksHeadWaitingPrefix = "waiting for the delivered commit's own checks: "
+	// These prefixes distinguish head-binding waits from checks that have
+	// yet to register for the bound head.
+	ChecksHeadWaitingPrefix          = "waiting for the delivered commit's own checks: "
+	RequiredChecksUnregisteredPrefix = "Required CI checks have not registered: "
 	// ChecksAwaitingApprovalMsg is logged when the provider is holding a
 	// workflow until a maintainer approves it - GitHub does this to a
 	// first-time contributor's workflows - so nothing is running and nothing
@@ -89,6 +91,11 @@ func ParseActivity(logs []string) Activity {
 	var a Activity
 	for _, line := range logs {
 		switch {
+		case strings.HasPrefix(line, RequiredChecksUnregisteredPrefix):
+			a.AutoFixing = false
+			a.Ready = false
+			a.DeclaredNoCI = false
+			a.LastEvent = line
 		case strings.Contains(line, "running agent to fix CI"):
 			// Emitted once per fix attempt by autoFixCI in real runs (and by
 			// demo mode), so it is the reliable signal for counting fixes.

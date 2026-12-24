@@ -161,8 +161,9 @@ const (
 type CheckKind string
 
 const (
-	CheckKindRun    CheckKind = "run"
-	CheckKindStatus CheckKind = "status"
+	CheckKindRun          CheckKind = "run"
+	CheckKindStatus       CheckKind = "status"
+	CheckKindUnregistered CheckKind = "unregistered"
 )
 
 // Check is a single CI check result on a PR.

@@ -29,6 +29,14 @@ func TestCIWaitingMessage_NamesTheMaintainerApprovalHold(t *testing.T) {
 			want:   cimonitor.ChecksAwaitingApprovalMsg,
 		},
 		{
+			name: "held workflow alongside an unregistered required check",
+			checks: []scm.Check{
+				{Name: "build", Bucket: scm.CheckBucketPending, Kind: scm.CheckKindUnregistered},
+				{Name: "CI", Bucket: scm.CheckBucketPending, State: "ACTION_REQUIRED", AwaitingApproval: true},
+			},
+			want: cimonitor.ChecksAwaitingApprovalMsg,
+		},
+		{
 			name:   "ordinary running check",
 			checks: []scm.Check{{Name: "CI", Bucket: scm.CheckBucketPending, State: "IN_PROGRESS"}},
 			want:   cimonitor.ChecksRunningMsg,

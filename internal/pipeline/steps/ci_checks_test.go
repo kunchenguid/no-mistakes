@@ -68,6 +68,10 @@ func TestPendingCheckMatchesLastFixed_SpecialCheckNames(t *testing.T) {
 	if !pendingCheckMatchesLastFixed(checks, lastFixedChecks) {
 		t.Fatalf("expected pending check with special characters to match encoded last fixed checks %q", lastFixedChecks)
 	}
+	checks[0].Kind = scm.CheckKindUnregistered
+	if pendingCheckMatchesLastFixed(checks, lastFixedChecks) || pendingCheckMatchesLastFixed(checks, encodeLastFixedChecks(nil, true, "base-1")) {
+		t.Fatal("an unregistered check must not count as fresh CI after a repair")
+	}
 
 	checks = []scm.Check{
 		{Name: "lint", Bucket: "pending"},

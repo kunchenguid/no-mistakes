@@ -40,12 +40,16 @@ func (s *envCIStep) ReconcileApprovalGate(sctx *pipeline.StepContext, findings s
 
 func TestCIStep_EarlyApprovalOverrideSurvivesTheContinuedMonitor(t *testing.T) {
 	t.Parallel()
-	for _, recovered := range []bool{false, true} {
-		name := "live"
-		if recovered {
-			name = "recovered"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range []struct {
+		name              string
+		recovered, redBot bool
+	}{
+		{name: "live"},
+		{name: "recovered", recovered: true},
+		{name: "live red bot with missing requirement", redBot: true},
+		{name: "recovered red bot with missing requirement", recovered: true, redBot: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			pending := append(fakeCIGH(t, "OPEN", checksJSON(earlyBuildPassed, slowCheckPending, greptilePassed)), greenGreptileCommentJSON)
 			sctx, ag, _, _, head := newGreenReviewBotContext(t, config.CIReviewBotCommentsAlways, pending)
@@ -111,7 +115,7 @@ func TestCIStep_EarlyApprovalOverrideSurvivesTheContinuedMonitor(t *testing.T) {
 			step := newStep()
 			executor, cancel, done := start(step, false)
 			waitForGate()
-			if recovered {
+			if tc.recovered {
 				cancel(pipeline.ErrDaemonShutdown)
 				<-done
 				if run, err = sctx.DB.GetRun(run.ID); err != nil {
@@ -121,6 +125,11 @@ func TestCIStep_EarlyApprovalOverrideSurvivesTheContinuedMonitor(t *testing.T) {
 				executor, _, done = start(step, true)
 			}
 			step.env = append(fakeCIGHMergeable(t, "OPEN", checksJSON(earlyBuildPassed, greptilePassed), "UNKNOWN"), greenGreptileCommentJSON)
+			wantOverride := "passed but"
+			if tc.redBot {
+				step.env = append(fakeCIGHMergeable(t, "OPEN", checksJSON(earlyBuildPassed, greptileFailed), "MERGEABLE"), greenGreptileCommentJSON, "FAKE_CLI_REQUIRED_CONTEXT=slow")
+				wantOverride = "not all passed"
+			}
 
 			deadline := time.Now().Add(30 * time.Second)
 			for {
@@ -149,7 +158,7 @@ func TestCIStep_EarlyApprovalOverrideSurvivesTheContinuedMonitor(t *testing.T) {
 			if len(steps) != 1 || steps[0].Status != types.StepStatusCompleted {
 				t.Fatalf("steps = %+v, want one completed CI step", steps)
 			}
-			if reason := steps[0].OverrideReason; reason == nil || !strings.Contains(*reason, "passed but") {
+			if reason := steps[0].OverrideReason; reason == nil || !strings.Contains(*reason, wantOverride) {
 				t.Fatalf("override reason = %v, want the approval over the unresolved review-bot comment", reason)
 			}
 		})

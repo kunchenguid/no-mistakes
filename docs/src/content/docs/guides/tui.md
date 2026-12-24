@@ -133,10 +133,9 @@ While the CI step is active, the TUI shows a dedicated CI panel instead of the g
 It shows the PR label, the latest CI activity, and a log tail.
 When a real CI auto-fix attempt starts, the panel increments `CI auto-fixes: N`.
 The panel shows `✓ Checks passed` with `still monitoring until merged or closed`, and the terminal title switches to `Checks passed`, once the monitor reports readiness and known mergeability is clear.
-Under [`ci.release_after_checks_pass`](/no-mistakes/reference/repo-config/#cirelease_after_checks_pass) the green verdict ends the run instead, so the panel's final state is the release: the run finishes as `checks_passed` and the pipeline box reports `✓ Checks passed - PR ready to merge`, with nothing left watching the PR. Readiness includes the trusted [`no_ci: true` declaration](/no-mistakes/reference/repo-config/#no_ci) when no checks are registered; an empty forge response alone is not ready. To end that green monitor without cancelling the run, use [`no-mistakes axi handoff`](/no-mistakes/reference/cli/#no-mistakes-axi-handoff) from the repository's current branch.
+Under [`ci.release_after_checks_pass`](/no-mistakes/reference/repo-config/#cirelease_after_checks_pass) the green verdict ends the run instead, so the panel's final state is the release: the run finishes as `checks_passed` and the pipeline box reports `✓ Checks passed - PR ready to merge`, with nothing left watching the PR. To end a live green monitor without cancelling the run, use [`no-mistakes axi handoff`](/no-mistakes/reference/cli/#no-mistakes-axi-handoff) from the repository's current branch.
 That text means the CI monitor is still active; it can still pause later if the configured idle timeout elapses with no base-branch movement.
-That ready signal clears if checks start running again, new failures appear, provider state becomes uncertain, or the PR is merged or closed.
-The ready signal is persisted for fresh attaches, so a fresh attach shows `Checks passed` without depending on delivery of an earlier log line; see the [CI step reference](/no-mistakes/reference/pipeline-steps/#ci) for readiness write-failure behavior.
+Fresh attaches read the persisted ready signal, so they can show `Checks passed` without an earlier log line. The [CI step reference](/no-mistakes/reference/pipeline-steps/#ci) defines when readiness is recorded or cleared.
 
 ### Local branch
 

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -42,7 +43,7 @@ func hasFailingChecks(checks []scm.Check) bool {
 	return false
 }
 
-// hasPendingChecks returns true if any CI check is still running or queued.
+// hasPendingChecks includes unregistered requirements and human holds.
 func hasPendingChecks(checks []scm.Check) bool {
 	for _, c := range checks {
 		if c.Pending() {
@@ -52,19 +53,26 @@ func hasPendingChecks(checks []scm.Check) bool {
 	return false
 }
 
-// hasExecutingPendingChecks returns true if any CI check is still running or
-// queued on its own. A check the provider holds for a person - a maintainer
-// approval or a blocking manual job - is pending but will not finish without
-// that person, so it never defers escalation of a failure it is observed
-// alongside. Jobs GitLab left in `created` behind a blocked stage are ordinary
-// pending checks, so a failure there still waits for them, exactly as before.
+// hasExecutingPendingChecks gates escalation on queued or running checks.
+// GitLab jobs in `created` behind a blocked stage still count as ordinary
+// pending checks.
 func hasExecutingPendingChecks(checks []scm.Check) bool {
 	for _, c := range checks {
-		if c.Pending() && !c.HeldForHuman() {
+		if isRegisteredPendingCheck(c) && !c.HeldForHuman() {
 			return true
 		}
 	}
 	return false
+}
+
+func isRegisteredPendingCheck(check scm.Check) bool {
+	return check.Pending() && check.Kind != scm.CheckKindUnregistered
+}
+
+func hasUnregisteredChecks(checks []scm.Check) bool {
+	return slices.ContainsFunc(checks, func(check scm.Check) bool {
+		return check.Kind == scm.CheckKindUnregistered
+	})
 }
 
 func hasAwaitingApprovalChecks(checks []scm.Check) bool {
@@ -220,11 +228,11 @@ func pendingCheckMatchesLastFixed(checks []scm.Check, lastFixedChecks string) bo
 	}
 
 	if len(issues.Checks) == 0 {
-		return issues.MergeConflict && hasPendingChecks(checks)
+		return issues.MergeConflict && slices.ContainsFunc(checks, isRegisteredPendingCheck)
 	}
 
 	for _, c := range checks {
-		if !c.Pending() {
+		if !isRegisteredPendingCheck(c) {
 			continue
 		}
 		for _, target := range issues.Checks {

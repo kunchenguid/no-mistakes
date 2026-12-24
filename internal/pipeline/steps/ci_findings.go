@@ -596,17 +596,8 @@ func earlyFindingKey(item Finding) string {
 	return fmt.Sprintf("%s\x00%s\x00%d\x00%s", item.Check, item.File, item.Line, item.Description)
 }
 
-// ContinueAfterApproval keeps the CI step monitoring when an operator approves
-// or skips an early review-bot round: the answer dismisses those comments for
-// the early observation only, and any other check that is still running, has
-// failed, or cannot be read gets its own round from the settled observation.
-// The step completes as an ordinary approve or skip only for a gate that is
-// not made of review-bot findings alone, or when the live checks were read for
-// this head, every check other than a review bot's has completed green, and
-// mergeability does not still need a round. A conflict keeps the monitor
-// running so that round runs. A behind base that ci.rebase_behind repairs, or
-// an unresolved or failed mergeability read, does so only when no review bot's
-// check is red.
+// ContinueAfterApproval dismisses the answered comments for early observations
+// while the monitor still has another issue or check to handle.
 func (s *CIStep) ContinueAfterApproval(sctx *pipeline.StepContext, findingsJSON string) bool {
 	if !reviewBotCommentsEarly(sctx) {
 		return false
@@ -638,10 +629,9 @@ func (s *CIStep) monitoringAfterEarlyApproval() bool {
 	return len(s.earlyDismissed) > 0
 }
 
-// otherChecksSettledGreen reports whether every check other than a review
-// bot's has completed green. mergeabilityHeld is true only in that case, when
-// observeMergeability still requires a conflict round or, with no red review
-// bot check, a behind-base round or another read.
+// otherChecksSettledGreen keeps monitoring for unregistered checks or
+// unresolved mergeability only when no bot check is red. A red bot check
+// would immediately raise the same comments at the next settled observation.
 func (s *CIStep) otherChecksSettledGreen(sctx *pipeline.StepContext) (settled bool, mergeabilityHeld bool) {
 	if sctx.Run == nil || sctx.Run.PRURL == nil {
 		return false, false
@@ -676,7 +666,7 @@ func (s *CIStep) otherChecksSettledGreen(sctx *pipeline.StepContext) (settled bo
 	}
 	_, conflict, behind, known, mergeErr := observeMergeability(sctx.Ctx, host, pr)
 	held := conflict || !redBot && (mergeErr != nil || !known || behind && sctx.Config != nil && sctx.Config.CI.RebaseBehind)
-	return !held, held
+	return !held && (redBot || !hasUnregisteredChecks(checks)), held
 }
 
 // reviewBotCommentsReadFailureOutcome parks the step when, under

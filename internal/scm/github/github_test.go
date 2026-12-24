@@ -1993,14 +1993,19 @@ func githubCommitChecksCommand(host, repo, headSHA string) string {
 		args = append(args, "--hostname", host)
 	}
 	args = append(args, "graphql", "-f", "query="+commitChecksQuery,
-		"-F", "owner="+parts[0], "-F", "name="+parts[1], "-F", "oid="+headSHA)
+		"-F", "owner="+parts[0], "-F", "name="+parts[1], "-F", "oid="+headSHA, "-F", "number=123")
 	return strings.Join(args, " ")
 }
 
 func githubCommitChecksResponse(nodes string) string {
+	return githubChecksWithBase(nodes, `{"refUpdateRule":null,"branchProtectionRule":null,"rules":{"nodes":[],"pageInfo":{"hasNextPage":false}}}`)
+}
+
+func githubChecksWithBase(nodes, base string) string {
 	response := map[string]any{
 		"data": map[string]any{
 			"repository": map[string]any{
+				"pullRequest": map[string]any{"baseRef": json.RawMessage(base)},
 				"object": map[string]any{
 					"statusCheckRollup": map[string]any{
 						"contexts": map[string]any{

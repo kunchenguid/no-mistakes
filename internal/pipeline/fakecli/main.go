@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -969,6 +970,14 @@ func fakeCIGHHandler(args []string) {
 		printFakeCommitChecks(checksJSON, args)
 		os.Exit(0)
 	}
+	if len(args) > 0 && args[0] == "api" && slices.ContainsFunc(args, func(arg string) bool {
+		return strings.HasPrefix(arg, "repos/") && strings.Contains(arg, "/branches/")
+	}) {
+		if payload := os.Getenv("FAKE_CLI_BRANCH_PROTECTION"); payload != "" {
+			fmt.Println(payload)
+			os.Exit(0)
+		}
+	}
 	if strings.Contains(joined, "api") && strings.Contains(joined, "actions/runs") {
 		printFakeWorkflowRuns()
 		os.Exit(0)
@@ -1499,6 +1508,7 @@ func printFakeCommitChecks(raw string, args []string) {
 		fmt.Println(raw)
 		return
 	}
+	required := os.Getenv("FAKE_CLI_REQUIRED_CONTEXT")
 	nodes := make([]map[string]any, 0, len(checks))
 	for _, check := range checks {
 		status := check.Status
@@ -1531,6 +1541,7 @@ func printFakeCommitChecks(raw string, args []string) {
 		}
 		node := map[string]any{
 			"__typename": "CheckRun", "databaseId": check.ID, "name": check.Name, "status": status,
+			"isRequired": check.Name == required,
 			"conclusion": conclusion, "completedAt": check.CompletedAt, "detailsUrl": link,
 		}
 		if check.App != "" {
@@ -1538,9 +1549,18 @@ func printFakeCommitChecks(raw string, args []string) {
 		}
 		nodes = append(nodes, node)
 	}
+	var protection any
+	if required != "" {
+		protection = map[string]any{"requiredStatusCheckContexts": []string{required}}
+	}
 	response := map[string]any{
 		"data": map[string]any{
 			"repository": map[string]any{
+				"pullRequest": map[string]any{"baseRef": map[string]any{
+					"refUpdateRule":        protection,
+					"branchProtectionRule": nil,
+					"rules":                map[string]any{"nodes": []any{}, "pageInfo": map[string]any{"hasNextPage": false}},
+				}},
 				"object": map[string]any{
 					"statusCheckRollup": map[string]any{
 						"contexts": map[string]any{

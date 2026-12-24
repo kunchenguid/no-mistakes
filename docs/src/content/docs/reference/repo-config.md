@@ -240,11 +240,11 @@ Declare that this repository intentionally has no CI.
 | Type | `bool` |
 | Default | `false` |
 
-When `true` and the forge reports **zero** checks on the PR head, the CI monitor treats that empty result as all-checks-passed and `axi run` may return `outcome: checks-passed`. The monitor log names the declaration (`no_ci: true`) so the positive evidence stays inspectable rather than silently equating every empty forge response with green.
+When `true` and a successful CI poll finds **zero** checks on the PR head, the monitor treats that empty result as all-checks-passed and `axi run` may return `outcome: checks-passed`. The monitor log names the declaration (`no_ci: true`).
 
 Absence of this field means CI is expected. A zero-length check result then stays not-ready for as long as the forge reports no checks - elapsed time, grace periods, workflow-file presence or absence, prior check history, and branch names are not evidence.
 
-If checks still appear on a declared no-CI repository, their actual states are processed normally. The declaration never waives a registered pending or failing check.
+Pending or failing checks still count, including [GitHub requirements that have yet to register](/no-mistakes/reference/pipeline-steps/#ci).
 
 This field is honored **only from the trusted default-branch copy** of `.no-mistakes.yaml`, regardless of `allow_repo_commands`.
 A feature branch cannot self-declare `no_ci: true` to bypass checks, and cannot clear a trusted declaration either.
@@ -920,6 +920,7 @@ Check names are not unique on a pull request, so same-named checks share one bud
 A rerun request returns as soon as the provider accepts it, while the new attempt replaces the provider-attributed check in the status rollup a moment later.
 A poll that still reads the exact completion the rerun was requested for has observed nothing new, so the monitor waits for a bounded couple of polls rather than escalating a check it never actually re-ran.
 A provider that accepts a rerun and never publishes it cannot stall the run past that.
+A missing required GitHub check does not count as a published rerun.
 Once the provider publishes a conclusive replacement, no-mistakes durably stops treating that rerun as outstanding while preserving the spent budget; if the exact watched head is then green, the monitor reports `checks-passed` normally.
 
 A provider-attributed check that no rerun is going to replace pauses the step for user approval when it is the only remaining issue, so the pull request never looks green.
@@ -1113,13 +1114,13 @@ ci:
   review_bot_comments_early: true
 ```
 
-Without it, a slow check holds back comments a bot posted long before. With it, while other checks are still running, the step reads the comments of every supported review bot whose check has completed on the current head. It reads them through the same path as [`ci.review_bot_comments`](#cireview_bot_comments), so that setting still decides which completed bot checks are read: a red one always, a green one only under `always`. The comments become the same `ask-user` findings and park the step at once. It adds no second comment reader and no `auto_fix.ci` attempt.
+The step reads eligible comments while other checks are queued or running. It also reads them when a required GitHub check has yet to register and the poll has no CI failures, merge conflict, or unresolved cancellation. [`ci.review_bot_comments`](#cireview_bot_comments) determines which completed bot checks qualify. A red one qualifies by default, and a green one qualifies under `always`. The comments become the same `ask-user` findings.
 
 - Only a bot whose own check completed on the current head is read early. A bot whose check is still running, or that has not registered a check on the head yet, waits for the settled observation, because its unresolved threads can belong to an earlier head.
-- The early observation carries only the bot's findings. A check that is red or fails later is not skipped: it gets its own round from the settled observation once every check has completed.
-- Selecting the findings for a fix round runs inside the CI step's own `auto_fix.ci` budget and pushes a new head, which restarts the checks that were still running. Approving or skipping the early round while a check is still running dismisses only those comments for the early observation: the step keeps monitoring, and a check that turns red later gets its own round. An approval that keeps the step monitoring still records its override, so a later completion is not reported as a clean pass. The settled observation lists the comments again once every check has completed. Approving or skipping completes the step only when the live checks were read for the current head, no check is still running, no check other than a review bot's has failed, and mergeability does not still need a round. A merge conflict keeps the step monitoring so that round runs. A behind base that [`ci.rebase_behind`](#cirebase_behind) repairs, or a mergeability read that fails or is still unresolved, keeps the step monitoring only when no review bot's check is red; with a red one, the approval completes the step. A non-bot check that failed, a check that is still running, or a check read that fails, keeps the step monitoring. If the provider is unavailable when monitoring resumes, the step parks instead of skipping CI.
+- The early observation carries only the bot's findings. The settled observation handles existing and later check failures under the [CI step's issue rules](/no-mistakes/reference/pipeline-steps/#ci).
+- Selecting the findings for a fix round runs inside the CI step's `auto_fix.ci` budget and pushes a new head, which restarts its checks. Approving or skipping an early round keeps monitoring if another check is queued or running, a non-bot check failed, a live check read failed, or the PR has a merge conflict. With no red review-bot check, an unregistered required check, an unresolved or failed mergeability read, or a behind base that [`ci.rebase_behind`](#cirebase_behind) repairs also keeps monitoring. When monitoring continues, the response dismisses only the early comments, which can appear again at the settled observation. An approval still records its override. If the provider is unavailable when monitoring resumes, the step parks.
 - An unreadable comment list does not park the early observation. The step keeps waiting and reads the list again in the settled observation.
-- Each poll while checks are running and a bot check has completed costs one more provider read for the comments.
+- Each early comment poll costs one more provider read.
 
 This value is read only from the trusted default-branch copy of this file, like the rest of the `ci` block.
 A value set here wins over the operator's own [`ci.review_bot_comments_early`](/no-mistakes/reference/global-config/#cireview_bot_comments_early), in both directions.

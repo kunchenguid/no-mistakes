@@ -87,7 +87,7 @@ func runGhStatefulPRStub(args []string) int {
 		}
 		switch {
 		case strings.Contains(query, "statusCheckRollup"):
-			fmt.Println(`{"data":{"repository":{"object":{"statusCheckRollup":null}}}}`)
+			fmt.Println(`{"data":{"repository":{"pullRequest":{"baseRef":{"refUpdateRule":null,"branchProtectionRule":null,"rules":{"nodes":[],"pageInfo":{"hasNextPage":false}}}},"object":{"statusCheckRollup":null}}}}`)
 			return 0
 		case strings.Contains(query, "reviewThreads"):
 			fmt.Println(`{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":""}}}}}}`)
