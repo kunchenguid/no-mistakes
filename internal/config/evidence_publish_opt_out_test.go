@@ -1,8 +1,11 @@
 package config
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
+
+	"gopkg.in/yaml.v3"
 )
 
 // TestEvidencePublishOptOutIsGlobalOnlyAndTightenOnly pins issue #1177: the
@@ -31,9 +34,39 @@ func TestEvidencePublishOptOutIsGlobalOnlyAndTightenOnly(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			recorded, err := yaml.Marshal(repo.Test.Evidence)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var fields map[string]any
+			if err := yaml.Unmarshal(recorded, &fields); err != nil {
+				t.Fatal(err)
+			}
+			if _, present := fields["publish"]; present != (repo.Test.Evidence.Publish != nil) {
+				t.Errorf("unexpected publish key presence in recorded repository evidence: %s", recorded)
+			}
+			saved, err := yaml.Marshal(map[string]TestRaw{"test": global.Test})
+			if err != nil {
+				t.Fatal(err)
+			}
+			global, err = LoadGlobalFromBytes(saved)
+			if err != nil {
+				t.Fatal(err)
+			}
 			got := Merge(global, EffectiveRepoConfig(repo, repo, true)).Test.Evidence
 			if got.PublishDisabled != tc.wantDisabled || got.StoreInRepo != tc.wantStoreInRepo {
 				t.Fatalf("PublishDisabled = %v, StoreInRepo = %v, want %v and %v", got.PublishDisabled, got.StoreInRepo, tc.wantDisabled, tc.wantStoreInRepo)
+			}
+			resolved, err := json.Marshal(got)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var digestFields map[string]any
+			if err := json.Unmarshal(resolved, &digestFields); err != nil {
+				t.Fatal(err)
+			}
+			if disabled, present := digestFields["PublishDisabled"]; present != tc.wantDisabled || present && disabled != true {
+				t.Errorf("unexpected PublishDisabled in validation config: %s", resolved)
 			}
 		})
 	}

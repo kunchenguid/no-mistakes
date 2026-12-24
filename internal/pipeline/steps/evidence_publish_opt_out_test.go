@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -93,11 +94,15 @@ func TestPRStep_EvidencePublishOptOut_GitHubBody(t *testing.T) {
 			// The path starts inside the cell's length cap and ends after it, so
 			// a cell capped before redaction would publish the start of it.
 			basis := strings.Repeat("ran the scenario; ", 9) + "transcript: " + transcriptPath
+			screenshotURI := url.URL{Scheme: "file", Path: filepath.ToSlash(screenshotPath)}
 			findings, err := json.Marshal(types.Findings{
 				TestingSummary: "Drove the scenario live and saved evidence in " + sctx.EvidenceDir + ".",
-				Tested:         []string{"cat " + strings.NewReplacer("&", `\&`, " ", `\ `).Replace(filepath.ToSlash(transcriptPath))},
-				Verdict:        "go",
-				Scenarios:      []types.TestScenario{{Name: scenario, Result: "pass", Live: true, Evidence: basis}},
+				Tested: []string{
+					"cat " + strings.NewReplacer("&", `\&`, " ", `\ `).Replace(filepath.ToSlash(transcriptPath)),
+					"open '" + screenshotURI.String() + "'",
+				},
+				Verdict:   "go",
+				Scenarios: []types.TestScenario{{Name: scenario, Result: "pass", Live: true, Evidence: basis}},
 				Artifacts: []types.TestArtifact{
 					{Kind: "log", Label: "Scenario 1 live transcript", Path: transcriptPath},
 					{Kind: "log", Label: "Transcript by relative path", Path: "01-matching-base-unowned.txt"},
@@ -156,8 +161,10 @@ func TestPRStep_EvidencePublishOptOut_GitHubBody(t *testing.T) {
 					t.Errorf("body lost %q", kept)
 				}
 			}
-			if got := strings.Count(content.Body, "cat {run-evidence}/01-matching-base-unowned.txt"); got != tc.commandCount {
-				t.Errorf("redacted test commands = %d, want %d", got, tc.commandCount)
+			for _, command := range []string{"cat {run-evidence}/01-matching-base-unowned.txt", "{run-evidence}/axi-status.png'"} {
+				if got := strings.Count(content.Body, command); got != tc.commandCount {
+					t.Errorf("redacted command containing %q appeared %d times, want %d", command, got, tc.commandCount)
+				}
 			}
 			if t.Failed() {
 				t.Logf("body:\n%s", content.Body)

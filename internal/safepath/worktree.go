@@ -1,6 +1,7 @@
 package safepath
 
 import (
+	"net/url"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -38,12 +39,19 @@ func EvidenceRedactor(evidenceDir string) func(string) string {
 				if escaped := shellEscapedPath(spelling); escaped != spelling {
 					spellings = append(spellings, escaped)
 				}
+				segments := strings.Split(spelling, "/")
+				for i, segment := range segments {
+					segments[i] = url.PathEscape(segment)
+				}
+				if encoded := strings.Join(segments, "/"); encoded != spelling {
+					spellings = append(spellings, encoded)
+				}
 			}
 		}
 	}
 	return func(text string) string {
 		for _, spelling := range spellings {
-			text = replacePathPrefix(text, spelling, evidenceBoundaryAfter, func(string) (int, string) { return 0, EvidencePlaceholder })
+			text = replacePathPrefix(text, spelling, evidenceBoundaryBefore, evidenceBoundaryAfter, func(string) (int, string) { return 0, EvidencePlaceholder })
 		}
 		return text
 	}
@@ -59,6 +67,11 @@ func shellEscapedPath(path string) string {
 		b.WriteByte(c)
 	}
 	return b.String()
+}
+
+func evidenceBoundaryBefore(text string, i int, specific bool) bool {
+	return boundaryBefore(text, i, specific) ||
+		(strings.HasSuffix(text[:i], "file:///") && i+2 < len(text) && isASCIILetter(text[i]) && text[i+1:i+3] == ":/")
 }
 
 func evidenceBoundaryAfter(text string, i int) bool {
@@ -78,13 +91,13 @@ func evidenceBoundaryAfter(text string, i int) bool {
 // may be empty.
 func RedactWorktrees(text, runWorktree, worktreesRoot string) string {
 	for _, root := range pathSpellings(runWorktree) {
-		text = replacePathPrefix(text, root, boundaryAfter, func(string) (int, string) { return 0, WorktreePlaceholder })
+		text = replacePathPrefix(text, root, boundaryBefore, boundaryAfter, func(string) (int, string) { return 0, WorktreePlaceholder })
 	}
 	for _, root := range pathSpellings(worktreesRoot) {
 		// A single backslash separates only in text that spells the root
 		// with single backslashes; after "/" or "\\" it starts a JSON escape.
 		single := strings.Contains(root, `\`) && !strings.Contains(root, `\\`)
-		text = replacePathPrefix(text, root, boundaryAfter, func(rest string) (int, string) {
+		text = replacePathPrefix(text, root, boundaryBefore, boundaryAfter, func(rest string) (int, string) {
 			// <repo-id>/<run-id> names one run worktree; anything shorter
 			// still drops the repo id.
 			repoID := pathSegment(rest, single)

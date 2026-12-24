@@ -1424,7 +1424,7 @@ type EvidenceRaw struct {
 	// explicit false has an effect, whatever the repository opted in to. It is
 	// global-only and ignored from a repository for the same reasons as
 	// LinkBaseURL.
-	Publish *bool `yaml:"publish"`
+	Publish *bool `yaml:"publish,omitempty"`
 }
 
 // Test is the resolved test-step config. Prepare, BaseAttribution,
@@ -1487,7 +1487,7 @@ type Evidence struct {
 	// PublishDisabled records a global test.evidence.publish: false. It
 	// overrides StoreInRepo, both attach settings, and LinkBaseURL, which keep
 	// their configured values so the PR step can log what it skipped.
-	PublishDisabled bool
+	PublishDisabled bool `json:",omitempty"`
 }
 
 // EvalRaw is the YAML representation of local evaluation-corpus settings.

@@ -53,6 +53,15 @@ func TestRedactEvidence(t *testing.T) {
 			t.Errorf("redact(%q) = %q, want %q", text, got, want)
 		}
 	}
+	for _, tc := range []struct{ dir, uri, want string }{
+		{"/srv/QA Logs/01RUN", "file:///srv/QA%20Logs/01RUN/preview.html", "file://{run-evidence}/preview.html"},
+		{`D:\evidence\01RUN`, "file:///D:/evidence/01RUN/preview.html", "file:///{run-evidence}/preview.html"},
+		{`D:\测试 Logs\01RUN`, "file:///D:/%E6%B5%8B%E8%AF%95%20Logs/01RUN/preview.html", "file:///{run-evidence}/preview.html"},
+	} {
+		if got := EvidenceRedactor(tc.dir)(tc.uri); got != tc.want {
+			t.Errorf("redact(%q) = %q, want %q", tc.uri, got, tc.want)
+		}
+	}
 	if got := EvidenceRedactor("")("saved 01-base.txt"); got != "saved 01-base.txt" {
 		t.Errorf("an unknown evidence directory changed the text to %q", got)
 	}

@@ -199,13 +199,13 @@ func isASCIILetter(c byte) bool {
 // Boundary alignment is what keeps "/home/dev" from clipping "/home/developer"
 // and what keeps an unrelated "/srv/home/dev" intact.
 func replaceHomePrefix(text, home string) string {
-	return replacePathPrefix(text, home, boundaryAfter, func(string) (int, string) { return 0, Placeholder })
+	return replacePathPrefix(text, home, boundaryBefore, boundaryAfter, func(string) (int, string) { return 0, Placeholder })
 }
 
 // replacePathPrefix rewrites every path-boundary-aligned occurrence of prefix
 // with what replace returns for the text after it; replace also reports how
 // many of those following bytes the placeholder consumes.
-func replacePathPrefix(text, prefix string, after func(string, int) bool, replace func(rest string) (int, string)) string {
+func replacePathPrefix(text, prefix string, before func(string, int, bool) bool, after func(string, int) bool, replace func(rest string) (int, string)) string {
 	if prefix == "" || !strings.Contains(text, prefix) {
 		return text
 	}
@@ -219,7 +219,7 @@ func replacePathPrefix(text, prefix string, after func(string, int) bool, replac
 		}
 		start := i + offset
 		end := start + len(prefix)
-		if boundaryBefore(text, start, specific) && after(text, end) {
+		if before(text, start, specific) && after(text, end) {
 			consumed, placeholder := replace(text[end:])
 			b.WriteString(text[i:start])
 			b.WriteString(placeholder)
