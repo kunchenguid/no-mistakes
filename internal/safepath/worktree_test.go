@@ -37,9 +37,11 @@ func TestRedactEvidence(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
-	run := filepath.Join(home, ".no-mistakes", "evidence", "01MAA4VMTC5SHX8ZPNPZ5A5501")
+	run := filepath.Join(home, "Library", "Application Support", "R&D", "01MAA4VMTC5SHX8ZPNPZ5A5501")
+	redact := EvidenceRedactor(run)
 	sep := string(filepath.Separator)
 	for text, want := range map[string]string{
+		`cat ~/Library/Application\ Support/R\&D/01MAA4VMTC5SHX8ZPNPZ5A5501/01-base.txt`: "cat {run-evidence}/01-base.txt",
 		"saved in " + run + ".": "saved in {run-evidence}.",
 		"saved in " + run + ". See " + run + ".old and " + run + "-2":   "saved in {run-evidence}. See " + run + ".old and " + run + "-2",
 		"saved in ~" + strings.TrimPrefix(run, home) + ".":              "saved in {run-evidence}.",
@@ -47,11 +49,11 @@ func TestRedactEvidence(t *testing.T) {
 		"saved ~" + strings.TrimPrefix(run, home) + sep + "01-base.txt": "saved {run-evidence}" + sep + "01-base.txt",
 		"saved " + run + "-copy" + sep + "01-base.txt":                  "saved " + run + "-copy" + sep + "01-base.txt",
 	} {
-		if got := RedactEvidence(text, run); got != want {
-			t.Errorf("RedactEvidence(%q) = %q, want %q", text, got, want)
+		if got := redact(text); got != want {
+			t.Errorf("redact(%q) = %q, want %q", text, got, want)
 		}
 	}
-	if got := RedactEvidence("saved 01-base.txt", ""); got != "saved 01-base.txt" {
+	if got := EvidenceRedactor("")("saved 01-base.txt"); got != "saved 01-base.txt" {
 		t.Errorf("an unknown evidence directory changed the text to %q", got)
 	}
 }

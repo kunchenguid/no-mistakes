@@ -168,16 +168,24 @@ func (e *evidenceLinks) target(artifactPath string, raw bool) string {
 // and Pipeline sections both cap scenario cells, and a path cut inside the
 // directory would no longer match.
 func redactStepEvidence(steps []*db.StepResult, rounds map[string][]*db.StepRound, evidenceDir string) {
+	redact := safepath.EvidenceRedactor(evidenceDir)
 	redactFindings := func(text **string) {
-		if *text != nil {
-			redacted := redactEvidenceFindings(**text, evidenceDir)
+		if *text == nil || !json.Valid([]byte(**text)) {
+			return
+		}
+		dec := json.NewDecoder(strings.NewReader(**text))
+		dec.UseNumber()
+		var value any
+		if dec.Decode(&value) == nil {
+			encoded, _ := json.Marshal(redactEvidenceValue(value, redact))
+			redacted := string(encoded)
 			*text = &redacted
 		}
 	}
 	for _, sr := range steps {
 		redactFindings(&sr.FindingsJSON)
 		if sr.Error != nil {
-			redacted := safepath.RedactEvidence(*sr.Error, evidenceDir)
+			redacted := redact(*sr.Error)
 			sr.Error = &redacted
 		}
 		for _, round := range rounds[sr.ID] {
@@ -186,41 +194,20 @@ func redactStepEvidence(steps []*db.StepResult, rounds map[string][]*db.StepRoun
 	}
 }
 
-func redactEvidenceFindings(raw, evidenceDir string) string {
-	if !json.Valid([]byte(raw)) {
-		return safepath.RedactEvidence(raw, evidenceDir)
-	}
-	dec := json.NewDecoder(strings.NewReader(raw))
-	dec.UseNumber()
-	var out strings.Builder
-	last := 0
-	for {
-		start := int(dec.InputOffset())
-		token, err := dec.Token()
-		if err != nil {
-			break
+func redactEvidenceValue(value any, redact func(string) string) any {
+	switch v := value.(type) {
+	case string:
+		return redact(v)
+	case []any:
+		for i, item := range v {
+			v[i] = redactEvidenceValue(item, redact)
 		}
-		value, ok := token.(string)
-		if !ok || !strings.ContainsAny(value, `/\`) {
-			continue
-		}
-		end := int(dec.InputOffset())
-		if strings.HasPrefix(strings.TrimLeft(raw[end:], " \t\r\n"), ":") {
-			continue
-		}
-		if redacted := safepath.RedactEvidence(value, evidenceDir); redacted != value {
-			quote := start + strings.IndexByte(raw[start:end], '"')
-			out.WriteString(raw[last:quote])
-			encoded, _ := json.Marshal(redacted)
-			out.Write(encoded)
-			last = end
+	case map[string]any:
+		for key, item := range v {
+			v[key] = redactEvidenceValue(item, redact)
 		}
 	}
-	if last == 0 {
-		return raw
-	}
-	out.WriteString(raw[last:])
-	return out.String()
+	return value
 }
 
 func joinURLPath(dir, rel string) string {

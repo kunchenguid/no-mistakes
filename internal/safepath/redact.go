@@ -1,6 +1,6 @@
 // Package safepath keeps operator filesystem identity - home directory paths,
 // the account name in Nix per-user profile paths, run worktree paths
-// (RedactWorktrees), and withheld evidence paths (RedactEvidence) - out of the
+// (RedactWorktrees), and withheld evidence paths (EvidenceRedactor) - out of the
 // text a caller passes it.
 //
 // It guarantees nothing on its own about what no-mistakes publishes: coverage

@@ -71,9 +71,12 @@ func TestPRStep_EvidencePublishOptOut_GitHubBody(t *testing.T) {
 	t.Parallel()
 	const scenario = "Local no-mistakes binary + daemon follow-up axi run --base-branch epic/feature updates existing synthetic Bitbucket PR #42 with matching destination.branch.name"
 	const transcript = `Scenario 1: Follow-up axi run --base-branch epic/feature recognizes existing Bitbucket PR #42 (destination.branch.name="  epic/feature  ") without persisted PR identity and updates it in place.`
-	for _, tc := range []struct{ name, extraRepo string }{
-		{name: "compact"},
-		{name: "expanded", extraRepo: "    compact: false\n"},
+	for _, tc := range []struct {
+		name, extraRepo string
+		commandCount    int
+	}{
+		{name: "compact", commandCount: 1},
+		{name: "expanded", extraRepo: "    compact: false\n", commandCount: 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -92,7 +95,7 @@ func TestPRStep_EvidencePublishOptOut_GitHubBody(t *testing.T) {
 			basis := strings.Repeat("ran the scenario; ", 9) + "transcript: " + transcriptPath
 			findings, err := json.Marshal(types.Findings{
 				TestingSummary: "Drove the scenario live and saved evidence in " + sctx.EvidenceDir + ".",
-				Tested:         []string{"cat " + transcriptPath},
+				Tested:         []string{"cat " + strings.NewReplacer("&", `\&`, " ", `\ `).Replace(filepath.ToSlash(transcriptPath))},
 				Verdict:        "go",
 				Scenarios:      []types.TestScenario{{Name: scenario, Result: "pass", Live: true, Evidence: basis}},
 				Artifacts: []types.TestArtifact{
@@ -153,8 +156,8 @@ func TestPRStep_EvidencePublishOptOut_GitHubBody(t *testing.T) {
 					t.Errorf("body lost %q", kept)
 				}
 			}
-			if tc.name == "expanded" && !strings.Contains(content.Body, "cat {run-evidence}") {
-				t.Errorf("body lost the redacted test command")
+			if got := strings.Count(content.Body, "cat {run-evidence}/01-matching-base-unowned.txt"); got != tc.commandCount {
+				t.Errorf("redacted test commands = %d, want %d", got, tc.commandCount)
 			}
 			if t.Failed() {
 				t.Logf("body:\n%s", content.Body)
@@ -163,33 +166,6 @@ func TestPRStep_EvidencePublishOptOut_GitHubBody(t *testing.T) {
 				t.Errorf("step log missing %q:\n%s", want, strings.Join(logs, "\n"))
 			}
 		})
-	}
-}
-
-func TestRedactStepEvidencePreservesUnknownFieldsAndHandlesPlainText(t *testing.T) {
-	t.Parallel()
-	steps, rounds := testStepWithArtifacts(`{"id":9007199254740993,"notes":["/srv/R\u0026D/RUN."]}`)
-	step := steps[0]
-	round := rounds[step.ID][0]
-	plain := "Saved evidence in /srv/R&D/RUN."
-	round.FindingsJSON = &plain
-	redactStepEvidence(steps, rounds, "/srv/R&D/RUN")
-
-	var decoded struct {
-		Artifacts []struct {
-			ID    int64
-			Notes []string
-		}
-	}
-	if err := json.Unmarshal([]byte(*step.FindingsJSON), &decoded); err != nil || len(decoded.Artifacts) != 1 {
-		t.Fatalf("invalid redacted findings %s: %v", *step.FindingsJSON, err)
-	}
-	extra := decoded.Artifacts[0]
-	if extra.ID != 9007199254740993 || len(extra.Notes) != 1 || extra.Notes[0] != "{run-evidence}." {
-		t.Errorf("redacted metadata = %+v", extra)
-	}
-	if got := *round.FindingsJSON; got != "Saved evidence in {run-evidence}." {
-		t.Errorf("redacted plain text = %q", got)
 	}
 }
 

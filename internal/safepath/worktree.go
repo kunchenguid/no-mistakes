@@ -2,6 +2,7 @@ package safepath
 
 import (
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -21,17 +22,43 @@ const (
 // while the operator keeps that directory's files on their machine.
 const EvidencePlaceholder = "{run-evidence}"
 
-// RedactEvidence rewrites a run's evidence directory to EvidencePlaceholder,
+// EvidenceRedactor returns a function that rewrites a run's evidence directory to EvidencePlaceholder,
 // also where an agent already shortened the home prefix to "~". Call it before
 // RedactText and before any length cap: a path cut inside the directory no
 // longer matches.
-func RedactEvidence(text, evidenceDir string) string {
+func EvidenceRedactor(evidenceDir string) func(string) string {
+	var spellings []string
 	for _, root := range pathSpellings(evidenceDir) {
 		for _, spelling := range []string{root, RedactText(root)} {
-			text = replacePathPrefix(text, spelling, evidenceBoundaryAfter, func(string) (int, string) { return 0, EvidencePlaceholder })
+			if slices.Contains(spellings, spelling) {
+				continue
+			}
+			spellings = append(spellings, spelling)
+			if !strings.Contains(spelling, `\`) {
+				if escaped := shellEscapedPath(spelling); escaped != spelling {
+					spellings = append(spellings, escaped)
+				}
+			}
 		}
 	}
-	return text
+	return func(text string) string {
+		for _, spelling := range spellings {
+			text = replacePathPrefix(text, spelling, evidenceBoundaryAfter, func(string) (int, string) { return 0, EvidencePlaceholder })
+		}
+		return text
+	}
+}
+
+func shellEscapedPath(path string) string {
+	var b strings.Builder
+	for i := 0; i < len(path); i++ {
+		c := path[i]
+		if !isASCIILetter(c) && !(c >= '0' && c <= '9') && strings.IndexByte("_@%+=:,./-~", c) < 0 {
+			b.WriteByte('\\')
+		}
+		b.WriteByte(c)
+	}
+	return b.String()
 }
 
 func evidenceBoundaryAfter(text string, i int) bool {
