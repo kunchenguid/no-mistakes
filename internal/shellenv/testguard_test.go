@@ -45,7 +45,8 @@ func TestInstalledGHIsOutOfReachUnderGoTest(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			cmd := exec.Command(os.Args[0], "-test.run=^TestInstalledGHIsOutOfReachUnderGoTest$")
 			cmd.Env = append(os.Environ(), "NM_GH_GUARD_WANT="+tc.want,
-				"PATH="+dir+string(os.PathListSeparator)+tc.path, "SHELL="+profileShell)
+				"PATH="+dir+string(os.PathListSeparator)+tc.path, "SHELL="+profileShell,
+				"NO_MISTAKES_PATH_AUGMENT=0")
 			if out, err := cmd.CombinedOutput(); err != nil {
 				t.Fatalf("%v\n%s", err, out)
 			}
@@ -55,7 +56,7 @@ func TestInstalledGHIsOutOfReachUnderGoTest(t *testing.T) {
 
 func requireGHSays(t *testing.T, who, want string) {
 	t.Helper()
-	out, err := exec.Command("gh", "auth", "token").CombinedOutput()
+	out, err := exec.Command("gh", "--version").CombinedOutput()
 	if !strings.Contains(string(out), want) {
 		t.Errorf("%s ran gh: %v, %q; want %q", who, err, out, want)
 	}

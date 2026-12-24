@@ -12,6 +12,7 @@ import (
 // fake fails instead of running the installed gh with the developer's sign-in.
 // SHELL names a shell that reads no profile, so a daemon that a test starts
 // keeps the test's PATH. A test's own fake still wins by going in front.
+// The PATH augmentation opt-out is unset: with it the probe replaces PATH.
 //
 // Every package that runs gh links this one, so none has to opt in. A child
 // test binary keeps the PATH and SHELL that its parent test arranged.
@@ -30,4 +31,5 @@ func init() {
 	}
 	_ = os.Setenv("PATH", dir+string(os.PathListSeparator)+path)
 	_ = os.Setenv("SHELL", filepath.Join(dir, "loginshell"))
+	_ = os.Unsetenv("NO_MISTAKES_PATH_AUGMENT")
 }
