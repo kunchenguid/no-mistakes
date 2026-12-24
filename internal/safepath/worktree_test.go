@@ -37,11 +37,11 @@ func TestRedactEvidence(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
-	run := filepath.Join(home, "Library", "Application Support", "R&D", "01MAA4VMTC5SHX8ZPNPZ5A5501")
+	run := filepath.Join(home, "Library", "Application Support", "测试 R&D", "01MAA4VMTC5SHX8ZPNPZ5A5501")
 	redact := EvidenceRedactor(run)
 	sep := string(filepath.Separator)
 	for text, want := range map[string]string{
-		`cat ~/Library/Application\ Support/R\&D/01MAA4VMTC5SHX8ZPNPZ5A5501/01-base.txt`: "cat {run-evidence}/01-base.txt",
+		`cat ~/Library/Application\ Support/测试\ R\&D/01MAA4VMTC5SHX8ZPNPZ5A5501/01-base.txt`: "cat {run-evidence}/01-base.txt",
 		"saved in " + run + ".": "saved in {run-evidence}.",
 		"saved in " + run + ". See " + run + ".old and " + run + "-2":   "saved in {run-evidence}. See " + run + ".old and " + run + "-2",
 		"saved in ~" + strings.TrimPrefix(run, home) + ".":              "saved in {run-evidence}.",

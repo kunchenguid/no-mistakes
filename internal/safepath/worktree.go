@@ -22,10 +22,10 @@ const (
 // while the operator keeps that directory's files on their machine.
 const EvidencePlaceholder = "{run-evidence}"
 
-// EvidenceRedactor returns a function that rewrites a run's evidence directory to EvidencePlaceholder,
-// also where an agent already shortened the home prefix to "~". Call it before
-// RedactText and before any length cap: a path cut inside the directory no
-// longer matches.
+// EvidenceRedactor returns a function that rewrites a run's evidence directory
+// to EvidencePlaceholder, also where an agent already shortened the home prefix
+// to "~". Call it before RedactText and before any length cap: a path cut
+// inside the directory no longer matches.
 func EvidenceRedactor(evidenceDir string) func(string) string {
 	var spellings []string
 	for _, root := range pathSpellings(evidenceDir) {
@@ -53,7 +53,7 @@ func shellEscapedPath(path string) string {
 	var b strings.Builder
 	for i := 0; i < len(path); i++ {
 		c := path[i]
-		if !isASCIILetter(c) && !(c >= '0' && c <= '9') && strings.IndexByte("_@%+=:,./-~", c) < 0 {
+		if c < 0x80 && !isASCIILetter(c) && !(c >= '0' && c <= '9') && strings.IndexByte("_@%+=:,./-~", c) < 0 {
 			b.WriteByte('\\')
 		}
 		b.WriteByte(c)

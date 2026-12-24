@@ -84,7 +84,7 @@ func TestPRStep_EvidencePublishOptOut_GitHubBody(t *testing.T) {
 			agentCommit(t, dir, "CHANGES.md", "in the pushed branch")
 			headSHA := gitCmd(t, dir, "rev-parse", "HEAD")
 			sctx := newPRTestContext(t, prDraftAgent(), dir, baseSHA, headSHA, config.Commands{})
-			sctx.EvidenceDir = filepath.Join(t.TempDir(), "R&D", "01MAA4VMTC5SHX8ZPNPZ5A5501")
+			sctx.EvidenceDir = filepath.Join(t.TempDir(), "测试 R&D", "01MAA4VMTC5SHX8ZPNPZ5A5501")
 			refuseEvidencePublication(t, sctx, tc.extraRepo)
 			transcriptPath := writeEvidenceFile(t, sctx.EvidenceDir, "01-matching-base-unowned.txt", []byte(transcript))
 			screenshotPath := writeEvidenceFile(t, sctx.EvidenceDir, "axi-status.png", []byte("png-bytes"))
