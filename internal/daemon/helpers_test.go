@@ -49,6 +49,12 @@ func TestMain(m *testing.M) {
 		// uses the explicit "exit" mode below.
 		time.Sleep(500 * time.Millisecond)
 		os.Exit(0)
+	case "capture-env":
+		cwd, _ := os.Getwd()
+		data, _ := json.Marshal(capturedLaunch{Dir: cwd, Env: os.Environ()})
+		_ = writeFileAtomic(os.Getenv("NM_CAPTURE_LAUNCH_FILE"), data, 0o644)
+		time.Sleep(500 * time.Millisecond)
+		os.Exit(0)
 	case "exit":
 		os.Exit(23)
 	case "block":
