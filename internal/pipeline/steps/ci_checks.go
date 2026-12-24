@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -335,21 +336,25 @@ func checkTargetTrackingKey(target scm.CheckTarget) string {
 // ciFailureOutcome parks the step over issues that are still present when
 // the idle timeout ends monitoring. Nothing here is a fresh observation the
 // executor could act on, so every item is ask-user.
-func ciFailureOutcome(failing []scm.CheckTarget, reportOnly map[scm.CheckTarget]bool, mergeConflict bool, summary string) *pipeline.StepOutcome {
+//
+// checks is the last observation failing was drawn from; reportOnly is the
+// trusted ci.report_only_checks list.
+func ciFailureOutcome(failing []scm.CheckTarget, checks []scm.Check, reportOnly []string, mergeConflict bool, summary string) *pipeline.StepOutcome {
 	findings := Findings{Summary: summary}
 	for _, target := range failing {
-		category := types.FindingCategoryCICheck
-		if reportOnly[target] {
-			category = types.FindingCategoryCIReportOnly
-		}
-		findings.Items = append(findings.Items, Finding{
+		item := Finding{
 			Severity:    "warning",
 			Description: fmt.Sprintf("CI check failing: %s", target.Name),
 			Action:      types.ActionAskUser,
-			Category:    category,
+			Category:    types.FindingCategoryCICheck,
 			Check:       target.Name,
 			CheckID:     target.ProviderID,
-		})
+		}
+		if targetIsReportOnly(checks, target, reportOnly) {
+			item.Category = types.FindingCategoryCIReportOnly
+			item.Description += reportOnlyNote
+		}
+		findings.Items = append(findings.Items, item)
 	}
 	if mergeConflict {
 		findings.Items = append(findings.Items, Finding{
@@ -364,6 +369,12 @@ func ciFailureOutcome(failing []scm.CheckTarget, reportOnly map[scm.CheckTarget]
 		NeedsApproval: true,
 		Findings:      string(findingsJSON),
 	}
+}
+
+func targetIsReportOnly(checks []scm.Check, target scm.CheckTarget, reportOnly []string) bool {
+	return slices.ContainsFunc(checks, func(check scm.Check) bool {
+		return checkMatchesTarget(check, target) && reportOnlyCheck(reportOnly, check)
+	})
 }
 
 // consecutiveCheckErrorLimit bounds consecutive GetChecks failures before the

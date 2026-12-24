@@ -10,7 +10,8 @@ import (
 )
 
 // Rule (issue #1794): --yes never sends a report-only check to the fixer. It
-// fixes the other findings only when at least one of them is actionable.
+// fixes the other findings only when at least one of them is actionable, and
+// then accounts for each report-only one as declined.
 //
 // Every gate of up to four findings drawn from the four shapes a CI gate holds.
 func TestGateResolution_NeverSelectsReportOnlyChecks(t *testing.T) {
@@ -38,22 +39,23 @@ func TestGateResolution_NeverSelectsReportOnlyChecks(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		var others []string
+		var others, reportOnly []string
 		actionable := false
 		for _, item := range items {
 			if item.Category == types.FindingCategoryCIReportOnly {
+				reportOnly = append(reportOnly, item.ID)
 				continue
 			}
 			others = append(others, item.ID)
 			actionable = actionable || item.Action != types.ActionNoOp
 		}
-		wantAction, wantIDs := types.ActionApprove, []string(nil)
+		wantAction, wantIDs, wantDeclined := types.ActionApprove, []string(nil), []string(nil)
 		if actionable {
-			wantAction, wantIDs = types.ActionFix, others
+			wantAction, wantIDs, wantDeclined = types.ActionFix, others, reportOnly
 		}
-		action, ids := gateResolution(stepView{Name: "ci", Status: string(types.StepStatusAwaitingApproval), FindingsJSON: string(raw)}, false)
-		if action != wantAction || !slices.Equal(ids, wantIDs) {
-			t.Fatalf("gate %s: got %s %v, want %s %v", raw, action, ids, wantAction, wantIDs)
+		action, ids, declined := gateResolution(stepView{Name: "ci", Status: string(types.StepStatusAwaitingApproval), FindingsJSON: string(raw)}, false)
+		if action != wantAction || !slices.Equal(ids, wantIDs) || !slices.Equal(declined, wantDeclined) {
+			t.Fatalf("gate %s: got %s %v declining %v, want %s %v declining %v", raw, action, ids, declined, wantAction, wantIDs, wantDeclined)
 		}
 	}
 }

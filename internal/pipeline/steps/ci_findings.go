@@ -175,7 +175,7 @@ func ciObservationFindings(issues ciIssues) Findings {
 			Description: ciBehindBaseDescription,
 		})
 	}
-	transient, transientSummary := unresolvedTransientFindings(issues.unresolvedCancelled, issues.checks, issues.reruns)
+	transient, transientSummary := unresolvedTransientFindings(issues.unresolvedCancelled, issues.checks, issues.reruns, issues.reportOnly)
 	items = append(items, transient...)
 
 	var parts []string
@@ -212,9 +212,11 @@ func ciObservationFindings(issues ciIssues) Findings {
 const reportOnlyNote = " - report-only (ci.report_only_checks), so no automatic fix"
 
 // reportOnlyCheck requires the provider's own word that the check is optional:
-// a standing list must never hide a failure that blocks the merge.
+// a standing list must never hide a failure that blocks the merge. A setup
+// failure counts even once it is bucketed as cancelled for the rerun policy; a
+// check that was only cancelled has not failed.
 func reportOnlyCheck(names []string, check scm.Check) bool {
-	return check.Optional && slices.Contains(names, check.Name)
+	return (check.Failing() || check.PreRunFailure) && check.Optional && slices.Contains(names, check.Name)
 }
 
 func reportOnlyChecks(sctx *pipeline.StepContext) []string {
@@ -228,7 +230,7 @@ func reportOnlyChecks(sctx *pipeline.StepContext) []string {
 // report-only; without it the setting looks ignored.
 func logListedRequiredChecks(sctx *pipeline.StepContext, checks []scm.Check) {
 	for _, check := range checks {
-		if check.Failing() && !check.Optional && slices.Contains(reportOnlyChecks(sctx), check.Name) {
+		if (check.Failing() || check.PreRunFailure) && !check.Optional && slices.Contains(reportOnlyChecks(sctx), check.Name) {
 			sctx.Log(fmt.Sprintf("warning: %q is listed in ci.report_only_checks but the provider does not report it as optional, so it keeps normal handling", check.Name))
 		}
 	}

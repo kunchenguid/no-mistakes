@@ -24,7 +24,8 @@ const goldSourceCIFalseNegative = "recorded-ci-false-negative"
 // isCIFalseNegativeCategory reports whether a CI finding category names a real
 // code defect Review could have caught: a failing check the provider attributes
 // to the job (ci-check, or ci-report-only when the repository keeps it out of
-// automatic repair) or a review bot's comment about the change (ci-review-bot). A ci-transient failure is a provider/infra outcome no code
+// automatic repair) or a review bot's comment about the change
+// (ci-review-bot). A ci-transient failure is a provider/infra outcome no code
 // change clears, and a merge conflict is not a defect Review reads for, so both
 // are excluded.
 func isCIFalseNegativeCategory(category string) bool {
@@ -37,7 +38,8 @@ func isCIFalseNegativeCategory(category string) bool {
 }
 
 // CIFalseNegativesFromRun reads a finished run's persisted CI findings and
-// returns false-negative gold for every ci-check / ci-review-bot finding the
+// returns false-negative gold for every ci-check / ci-report-only /
+// ci-review-bot finding the
 // run surfaced, confirmed, and fixed.
 //
 // The CI step already persists its structured findings on each round
@@ -143,7 +145,7 @@ func repairLandedAfter(rounds []*db.StepRound, selectedIndex int) bool {
 // the run that triggered it.
 //
 // Skipped is true, with no error, when the run has no fixed ci-check /
-// ci-review-bot finding, or when its review did not pass green (there is no
+// ci-report-only / ci-review-bot finding, or when its review did not pass green (there is no
 // green review case to attach the misses to) - both are ordinary outcomes.
 func AutoIngestCIFalseNegatives(ctx context.Context, p *paths.Paths, database *db.DB, runID string) (IngestResult, bool, error) {
 	if p == nil || database == nil {

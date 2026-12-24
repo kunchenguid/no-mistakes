@@ -47,7 +47,7 @@ func TestCITimeoutFindingsPreserveSameNamedCheckIdentity(t *testing.T) {
 		{Name: "deploy", ProviderID: "github-check-run:43", Bucket: scm.CheckBucketPending},
 	}
 	targets := terminalCheckTargetsForNames(checks, []string{"build"})
-	outcome := ciFailureOutcome(targets, nil, false, "timed out")
+	outcome := ciFailureOutcome(targets, checks, nil, false, "timed out")
 	var findings Findings
 	if err := json.Unmarshal([]byte(outcome.Findings), &findings); err != nil {
 		t.Fatal(err)

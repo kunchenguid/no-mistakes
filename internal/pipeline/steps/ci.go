@@ -549,7 +549,7 @@ func (s *CIStep) Execute(sctx *pipeline.StepContext) (outcome *pipeline.StepOutc
 	behindBaseTip := ""
 	mergeabilityBlockedReason := ""
 	var timeoutFailingChecks []scm.CheckTarget
-	var timeoutReportOnly map[scm.CheckTarget]bool
+	var timeoutChecks []scm.Check
 	lastCheckHeadSHA := sctx.Run.HeadSHA
 	var timeoutExternalReviews []scm.Check
 	timeoutMergeConflict := false
@@ -565,7 +565,8 @@ func (s *CIStep) Execute(sctx *pipeline.StepContext) (outcome *pipeline.StepOutc
 		sctx.Log("CI timeout reached")
 		var outcome *pipeline.StepOutcome
 		if len(timeoutFailingChecks) > 0 || timeoutMergeConflict {
-			outcome = ciFailureOutcome(timeoutFailingChecks, timeoutReportOnly, timeoutMergeConflict, "CI timed out with known failures still present")
+			logListedRequiredChecks(sctx, timeoutChecks)
+			outcome = ciFailureOutcome(timeoutFailingChecks, timeoutChecks, reportOnlyChecks(sctx), timeoutMergeConflict, "CI timed out with known failures still present")
 		} else if mergeabilityBlockedReason != "" {
 			outcome = ciMergeabilityOutcome("mergeability check timed out", mergeabilityBlockedReason)
 		} else {
@@ -870,12 +871,7 @@ func (s *CIStep) Execute(sctx *pipeline.StepContext) (outcome *pipeline.StepOutc
 			// stays the set the fix agent is asked to repair.
 			reportedIssues := mergeCheckNames(failing, unresolvedCancelled)
 			timeoutFailingChecks = terminalCheckTargetsForNames(checks, mergeCheckNames(reportedIssues, awaitingRerun))
-			timeoutReportOnly = map[scm.CheckTarget]bool{}
-			for _, check := range checks {
-				if check.Failing() && reportOnlyCheck(reportOnlyChecks(sctx), check) {
-					timeoutReportOnly[scm.CheckTarget{Name: check.Name, ProviderID: check.ProviderID}] = true
-				}
-			}
+			timeoutChecks = checks
 			// Synthetic review requirements are decisions, including at timeout;
 			// never hand their IDs to the generic job-repair outcome.
 			for _, check := range checks {

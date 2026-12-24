@@ -407,8 +407,8 @@ If you have clear consent to drive the run automatically, pass ` + "`--yes`" + `
 or ` + "`axi respond`" + `. For eligible gates, it treats actionable findings - ` + "`auto-fix`" + ` and
 ` + "`ask-user`" + ` alike - as consent to fix it, selects every current finding for one
 fix round, accepts the resulting fix review, and approves gates with only
-` + "`no-op`" + ` findings. A CI check the repository lists in
-` + "`ci.report_only_checks`" + ` is never selected. Only use it when the user has asked
+` + "`no-op`" + ` findings. A ` + "`ci-report-only`" + ` finding (a listed
+check that is not required) is never selected. Only use it when the user has asked
 you to drive the whole run without checking back.
 
 A ` + "`protected-path-refusal`" + ` gate still requires an explicit operator response

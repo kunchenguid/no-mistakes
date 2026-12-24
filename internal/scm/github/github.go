@@ -513,7 +513,13 @@ func (h *Host) GetChecks(ctx context.Context, pr *scm.PR) ([]scm.Check, error) {
 	}
 	var checks []scm.Check
 	if headSHA != "" {
-		checks, err = h.getCommitChecks(ctx, selector, headSHA)
+		number := selector
+		if _, convErr := strconv.Atoi(number); convErr != nil {
+			if number, err = scm.ExtractPRNumber(selector); err != nil {
+				return nil, err
+			}
+		}
+		checks, err = h.getCommitChecks(ctx, number, headSHA)
 	} else {
 		checks, err = h.getPRChecks(ctx, selector)
 	}

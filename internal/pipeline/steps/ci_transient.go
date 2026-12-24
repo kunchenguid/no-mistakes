@@ -700,7 +700,7 @@ func markPreRunInfraFailures(sctx *pipeline.StepContext, host scm.Host, checks [
 // cancellation. reruns reports how many reruns this run spent on each check.
 // The summary names the diagnosis; it is empty when there is nothing to
 // report.
-func unresolvedTransientFindings(names []string, checks []scm.Check, reruns func(string) int) ([]Finding, string) {
+func unresolvedTransientFindings(names []string, checks []scm.Check, reruns func(string) int, reportOnly []string) ([]Finding, string) {
 	unresolved := unresolvedTransientChecks(names, checks)
 	if len(unresolved) == 0 {
 		return nil, ""
@@ -713,14 +713,19 @@ func unresolvedTransientFindings(names []string, checks []scm.Check, reruns func
 	}
 	items := make([]Finding, 0, len(unresolved))
 	for _, check := range unresolved {
-		items = append(items, Finding{
+		item := Finding{
 			Severity:    "warning",
 			Description: unresolvedTransientDescription(check.Name, reruns(check.Name), check.PreRunFailure),
 			Action:      types.ActionAskUser,
 			Category:    types.FindingCategoryCITransient,
 			Check:       check.Name,
 			CheckID:     check.ProviderID,
-		})
+		}
+		if reportOnlyCheck(reportOnly, check) {
+			item.Category = types.FindingCategoryCIReportOnly
+			item.Description += reportOnlyNote
+		}
+		items = append(items, item)
 	}
 	return items, unresolvedTransientSummary(len(unresolved), preRunCount)
 }

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -103,6 +104,21 @@ func (s *CIStep) repairFromFindings(sctx *pipeline.StepContext, host scm.Host, p
 		case err != nil:
 			return nil, fmt.Errorf("snapshot selected CI checks before repair: %w", err)
 		default:
+			if sctx.AutoFixRound {
+				// The provider may have stopped requiring a check since it was
+				// selected. A person's own selection stands either way.
+				optional := func(finding Finding) bool {
+					return isFailingCheckFinding(finding) && targetIsReportOnly(checks, scm.CheckTarget{Name: finding.Check, ProviderID: finding.CheckID}, reportOnlyChecks(sctx))
+				}
+				targets.Findings.Items = slices.DeleteFunc(targets.Findings.Items, optional)
+				failingFindings.Items = slices.DeleteFunc(failingFindings.Items, optional)
+				targets = ciFixTargetsFromFindings(targets.Findings)
+				failingTargets = ciFixTargetsFromFindings(failingFindings)
+				if targets.empty() {
+					sctx.Log("selected CI checks are now report-only; waiting for current CI observation")
+					return nil, nil
+				}
+			}
 			for _, target := range failingTargets.Checks {
 				// Only a fresh failure is repairable. A selected check that
 				// was re-run and then cancelled has no failure left for the

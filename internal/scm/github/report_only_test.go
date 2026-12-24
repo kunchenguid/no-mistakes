@@ -40,3 +40,26 @@ func TestGetChecks_OptionalOnlyWhenGitHubSaysNotRequired(t *testing.T) {
 		}
 	}
 }
+
+// A run that knows only the PR URL still asks GraphQL by number.
+func TestGetChecks_PRKnownOnlyByURL(t *testing.T) {
+	t.Parallel()
+	const url = "https://github.com/test/repo/pull/123"
+	host := New(githubTestCmdFactory(map[string]githubTestResponse{
+		"gh pr view " + url + " --repo test/repo --json headRefOid --jq .headRefOid": {stdout: "deadbeef\n"},
+		githubCommitChecksCommand("", "test/repo", "deadbeef"): {
+			stdout: githubCommitChecksResponse(`[{"__typename":"StatusContext","context":"optional-status","state":"FAILURE","isRequired":false}]`),
+		},
+		"gh api --method GET repos/test/repo/actions/runs -f head_sha=deadbeef -f per_page=100 --paginate --slurp": {
+			stdout: `[{"total_count":0,"workflow_runs":[]}]` + "\n",
+		},
+	}), nil, "", "test/repo")
+
+	checks, err := host.GetChecks(context.Background(), &scm.PR{URL: url, HeadSHA: "deadbeef"})
+	if err != nil {
+		t.Fatalf("GetChecks() error = %v", err)
+	}
+	if len(checks) != 1 || !checks[0].Optional {
+		t.Fatalf("checks = %+v, want the one optional status", checks)
+	}
+}

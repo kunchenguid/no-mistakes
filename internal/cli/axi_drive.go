@@ -1414,11 +1414,11 @@ func driveRunScoped(ctx context.Context, progress io.Writer, client *ipc.Client,
 				// the same gate twice.
 				continue
 			}
-			action, findingIDs := gateResolution(gate, fixedSteps[gate.Name])
+			action, findingIDs, ignoreIDs := gateResolution(gate, fixedSteps[gate.Name])
 			if action == types.ActionFix {
 				fixedSteps[gate.Name] = true
 			}
-			if _, err := sendRespond(client, runID, types.StepName(gate.Name), action, findingIDs, nil, nil, nil, "", types.ResponseOriginAutoYes); err != nil {
+			if _, err := sendRespond(client, runID, types.StepName(gate.Name), action, findingIDs, ignoreIDs, nil, nil, "", types.ResponseOriginAutoYes); err != nil {
 				return nil, false, fmt.Errorf("auto-resolve %s: %w", gate.Name, err)
 			}
 			pendingGate = gateKey
@@ -1453,26 +1453,33 @@ func ciReadyToMerge(rv runView) bool {
 // a finding the fix cannot clear. Gates with only non-actionable findings, no
 // findings, or actionable findings that carry no IDs (which a fix would resolve
 // to zero selections) are approved. Report-only CI checks are left out of both
-// the decision and the selection (types.ForUnattendedFix).
-func gateResolution(gate stepView, alreadyFixed bool) (types.ApprovalAction, []string) {
+// the decision and the selection (types.ForUnattendedFix); a fix declines them.
+func gateResolution(gate stepView, alreadyFixed bool) (types.ApprovalAction, []string, []string) {
 	if alreadyFixed || gate.Status == string(types.StepStatusFixReview) {
-		return types.ActionApprove, nil
+		return types.ActionApprove, nil, nil
 	}
-	parsed, err := types.ParseFindingsJSON(gate.FindingsJSON)
-	parsed = types.ForUnattendedFix(parsed)
+	all, err := types.ParseFindingsJSON(gate.FindingsJSON)
+	parsed := types.ForUnattendedFix(all)
 	if err != nil || !types.HasActionableFindings(parsed) {
-		return types.ActionApprove, nil
+		return types.ActionApprove, nil, nil
 	}
 	ids := make([]string, 0, len(parsed.Items))
-	for _, f := range parsed.Items {
-		if f.ID != "" {
+	// A fix response must account for every finding the gate shows, so the
+	// report-only ones go along as declines.
+	var declined []string
+	for _, f := range all.Items {
+		switch {
+		case f.ID == "":
+		case f.Category == types.FindingCategoryCIReportOnly:
+			declined = append(declined, f.ID)
+		default:
 			ids = append(ids, f.ID)
 		}
 	}
 	if len(ids) == 0 {
-		return types.ActionApprove, nil
+		return types.ActionApprove, nil, nil
 	}
-	return types.ActionFix, ids
+	return types.ActionFix, ids, declined
 }
 
 // gateIdentity identifies the exact park a wait is leaving: the parked step's

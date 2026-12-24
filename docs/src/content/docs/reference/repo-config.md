@@ -1253,11 +1253,11 @@ ci:
     - preview-deploy
 ```
 
-A listed check that fails, and that the pull request can merge without, is reported by the [CI step](/no-mistakes/reference/pipeline-steps/#ci) as an `ask-user` warning. It gets no fix round, spends no `auto_fix.ci` attempt, and triggers no failed-log lookup. The step still parks for a person and does not report `checks-passed`.
+A listed check that fails, including during GitHub's job setup, and that the pull request can merge without, is reported by the [CI step](/no-mistakes/reference/pipeline-steps/#ci) as an `ask-user` warning. It gets no fix round, spends no `auto_fix.ci` attempt, and triggers no failed-log lookup. The step still parks for a person and does not report `checks-passed`.
 
 The setting never covers a required check. A listed check keeps normal handling, and the step logs a warning, unless GitHub positively reports it as not required for this pull request. Other providers do not report that, so the list has no effect on them.
 
-`axi run --yes` and yolo mode never send a listed failure to the fixer. When nothing else at the gate needs a fix, they accept the gate with the failure recorded. A person can still choose the finding and answer `fix`.
+`axi run --yes` and yolo mode never send a report-only failure to the fixer. A listed check that keeps normal handling is not report-only. When nothing else at the gate needs a fix, they accept the gate with the failure recorded. A person can still choose the finding and answer `fix`.
 
 It is not accepted in the global config, since check names belong to one repository.
 

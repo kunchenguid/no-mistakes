@@ -24,9 +24,11 @@ func TestCIReportOnlyChecksJourney(t *testing.T) {
 		required bool
 		yes      bool
 		repair   bool
+		mixed    bool // a second, required check fails too
 	}{
 		{name: "listed optional check parks", trusted: listed},
 		{name: "unattended run accepts it", trusted: listed, yes: true},
+		{name: "unattended run repairs only the required failure", trusted: listed, yes: true, mixed: true, repair: true},
 		{name: "unset list repairs", repair: true},
 		{name: "listed required check repairs", trusted: listed, required: true, repair: true},
 		{name: "list from the pushed branch is ignored", pushed: listed, repair: true},
@@ -41,12 +43,23 @@ func TestCIReportOnlyChecksJourney(t *testing.T) {
 			if tc.required {
 				required = "true"
 			}
-			checks := `[{"__typename":"CheckRun","databaseId":9,"name":"preview-deploy","status":"COMPLETED","conclusion":"FAILURE","detailsUrl":"https://github.com/example/closes/actions/runs/7/job/9","checkSuite":{"app":{"slug":"github-actions","databaseId":15368}},"isRequired":` + required + `}]`
+			const build = `,{"__typename":"StatusContext","context":"build","state":"FAILURE","isRequired":true}`
+			checks := `[{"__typename":"CheckRun","databaseId":9,"name":"preview-deploy","status":"COMPLETED","conclusion":"FAILURE","detailsUrl":"https://github.com/example/closes/actions/runs/7/job/9","checkSuite":{"app":{"slug":"github-actions","databaseId":15368}},"isRequired":` + required + `}`
+			if tc.mixed {
+				checks += build
+			}
+			checks += "]"
 			if err := os.WriteFile(checksPath, []byte(checks), 0o644); err != nil {
 				t.Fatal(err)
 			}
 
-			base := "allow_repo_commands: true\nauto_fix:\n  ci: 1\n"
+			// The mixed gate has no automatic budget, so the only fix round is
+			// the one --yes asks for at the gate.
+			budget := "1"
+			if tc.mixed {
+				budget = "0"
+			}
+			base := "allow_repo_commands: true\nauto_fix:\n  ci: " + budget + "\n"
 			writeConfig := func(ci string) {
 				if err := os.WriteFile(filepath.Join(h.WorkDir, ".no-mistakes.yaml"), []byte(base+ci), 0o644); err != nil {
 					t.Fatal(err)
@@ -94,6 +107,13 @@ func TestCIReportOnlyChecksJourney(t *testing.T) {
 			summary := "$ no-mistakes " + strings.Join(args, " ") + "\n" + out
 			saveReportOnlyEvidence(t, tc.name, summary, repairs, lookups)
 
+			if tc.mixed {
+				for _, call := range h.AgentInvocations() {
+					if strings.Contains(call.Prompt, "CI checks have failed on this PR") && !strings.Contains(call.Prompt, "- failing checks: build\n") {
+						t.Fatalf("the fixer was asked for more than the required check:\n%s", call.Prompt)
+					}
+				}
+			}
 			if tc.repair {
 				if repairs != 1 || lookups == 0 {
 					t.Fatalf("repairs = %d, log lookups = %d, want one fix round with its lookup\n%s", repairs, lookups, out)

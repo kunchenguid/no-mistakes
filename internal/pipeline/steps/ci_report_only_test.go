@@ -2,7 +2,9 @@ package steps
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -23,48 +25,60 @@ import (
 // failing and optional or not, under every list over those names.
 func TestCIObservationFindings_ReportOnlyOnlyForListedOptionalFailures(t *testing.T) {
 	t.Parallel()
-	var shapes []scm.Check
-	for _, name := range []string{"lint", "preview"} {
-		for _, bucket := range []scm.CheckBucket{scm.CheckBucketPass, scm.CheckBucketFail} {
-			for _, optional := range []bool{false, true} {
-				shapes = append(shapes, scm.Check{Name: name, Bucket: bucket, Optional: optional})
-			}
-		}
+	// Each shape carries, typed out, the category it must get under each list;
+	// "" means a passing check, which gets no finding.
+	const fix, report = types.FindingCategoryCICheck, types.FindingCategoryCIReportOnly
+	lists := [][]string{nil, {"lint"}, {"preview"}, {"lint", "preview"}}
+	type shape struct {
+		check scm.Check
+		want  [4]string
 	}
-	observations := [][]scm.Check{nil}
+	pass, fail := scm.CheckBucketPass, scm.CheckBucketFail
+	shapes := []shape{
+		{scm.Check{Name: "lint", Bucket: pass}, [4]string{}},
+		{scm.Check{Name: "lint", Bucket: pass, Optional: true}, [4]string{}},
+		{scm.Check{Name: "lint", Bucket: fail}, [4]string{fix, fix, fix, fix}},
+		{scm.Check{Name: "lint", Bucket: fail, Optional: true}, [4]string{fix, report, fix, report}},
+		{scm.Check{Name: "preview", Bucket: pass}, [4]string{}},
+		{scm.Check{Name: "preview", Bucket: pass, Optional: true}, [4]string{}},
+		{scm.Check{Name: "preview", Bucket: fail}, [4]string{fix, fix, fix, fix}},
+		{scm.Check{Name: "preview", Bucket: fail, Optional: true}, [4]string{fix, fix, report, report}},
+	}
+	observations := [][]shape{nil}
 	for first, size := 0, 1; size <= 3; size++ {
 		last := len(observations)
 		for _, prefix := range observations[first:last] {
-			for _, shape := range shapes {
-				shape.ProviderID = fmt.Sprintf("check-%d", size)
-				observations = append(observations, append(slices.Clone(prefix), shape))
+			for _, next := range shapes {
+				next.check.ProviderID = fmt.Sprintf("check-%d", size)
+				observations = append(observations, append(slices.Clone(prefix), next))
 			}
 		}
 		first = last
 	}
-	for _, list := range [][]string{nil, {"lint"}, {"preview"}, {"lint", "preview"}} {
-		for _, checks := range observations {
+	for l, list := range lists {
+		for _, observed := range observations {
+			var checks []scm.Check
+			want := map[string]string{}
+			for _, s := range observed {
+				checks = append(checks, s.check)
+				if s.want[l] != "" {
+					want[s.check.ProviderID] = s.want[l]
+				}
+			}
 			findings := ciObservationFindings(ciIssues{reportOnly: list, checks: checks, failing: failingCheckNames(checks)})
-			got := map[string]Finding{}
+			got := map[string]string{}
 			for _, item := range findings.Items {
-				got[item.CheckID] = item
-			}
-			failures := 0
-			for _, check := range checks {
-				if check.Bucket != scm.CheckBucketFail {
-					continue
+				got[item.CheckID] = item.Category
+				action := types.ActionAutoFix
+				if item.Category == report {
+					action = types.ActionAskUser
 				}
-				failures++
-				action, category := types.ActionAutoFix, types.FindingCategoryCICheck
-				if check.Optional && slices.Contains(list, check.Name) {
-					action, category = types.ActionAskUser, types.FindingCategoryCIReportOnly
-				}
-				if item := got[check.ProviderID]; item.Action != action || item.Category != category {
-					t.Fatalf("list %v checks %+v: %s = %+v, want %s %s", list, checks, check.ProviderID, item, action, category)
+				if item.Action != action {
+					t.Fatalf("list %v checks %+v: %+v, want action %s", list, checks, item, action)
 				}
 			}
-			if len(findings.Items) != failures {
-				t.Fatalf("list %v checks %+v: findings = %+v, want one per failure", list, checks, findings.Items)
+			if len(findings.Items) != len(want) || !maps.Equal(got, want) {
+				t.Fatalf("list %v checks %+v: categories = %v, want %v", list, checks, got, want)
 			}
 		}
 	}
@@ -132,21 +146,88 @@ func TestCIStep_ReportOnlyChecks(t *testing.T) {
 	}
 }
 
-// A monitor that times out still holds the failure it saw, and must not hand
-// an unattended resolver a report-only check as ordinary work.
+// A monitor that times out still holds the failure it saw: the listed check
+// stays report-only and says why, and a listed required one is warned about.
 func TestCIStep_ReportOnlyCheckStaysReportOnlyAtTimeout(t *testing.T) {
 	t.Parallel()
-	outcome, logs, ag := reportOnlyCIRun(t,
-		`[{"name":"preview","bucket":"fail","required":false},{"name":"slow","status":"IN_PROGRESS","bucket":"pending","required":true}]`,
-		[]string{"preview"}, 30*time.Minute)
+	outcome, logs, _ := reportOnlyCIRun(t,
+		`[{"name":"preview","bucket":"fail","required":false},{"name":"build","bucket":"fail","required":true},{"name":"slow","status":"IN_PROGRESS","bucket":"pending","required":true}]`,
+		[]string{"preview", "build"}, 30*time.Minute)
 	findings, err := types.ParseFindingsJSON(outcome.Findings)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(findings.Items) != 1 || findings.Items[0].Category != types.FindingCategoryCIReportOnly {
-		t.Fatalf("findings = %+v, want the one report-only check\n%s", findings.Items, logs)
+	got := map[string]string{}
+	for _, item := range findings.Items {
+		got[item.Check] = item.Category
+		if item.Check == "preview" && !strings.HasSuffix(item.Description, "report-only (ci.report_only_checks), so no automatic fix") {
+			t.Errorf("preview description = %q, want it to say why", item.Description)
+		}
 	}
-	if len(ag.calls) != 0 {
-		t.Fatalf("fixer ran %d times", len(ag.calls))
+	want := map[string]string{"preview": types.FindingCategoryCIReportOnly, "build": types.FindingCategoryCICheck}
+	if !maps.Equal(got, want) {
+		t.Fatalf("categories = %v, want %v\n%s", got, want, logs)
+	}
+	if !strings.Contains(logs, `"build" is listed in ci.report_only_checks but the provider does not report it as optional`) {
+		t.Fatalf("no warning for the listed required check:\n%s", logs)
+	}
+}
+
+// A setup failure is bucketed as cancelled for the rerun policy; once no rerun
+// will replace it, a listed optional one must still stay out of the fixer.
+func TestCIObservationFindings_ReportOnlyCoversSetupFailures(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		check scm.Check
+		want  string
+	}{
+		{"listed optional setup failure", scm.Check{Name: "preview", Bucket: scm.CheckBucketCancel, State: "FAILURE", PreRunFailure: true, Optional: true}, types.FindingCategoryCIReportOnly},
+		{"listed required setup failure", scm.Check{Name: "preview", Bucket: scm.CheckBucketCancel, State: "FAILURE", PreRunFailure: true}, types.FindingCategoryCITransient},
+		{"listed optional cancellation", scm.Check{Name: "preview", Bucket: scm.CheckBucketCancel, State: "CANCELLED", Optional: true}, types.FindingCategoryCITransient},
+	} {
+		findings := ciObservationFindings(ciIssues{
+			reportOnly:          []string{"preview"},
+			checks:              []scm.Check{tc.check},
+			unresolvedCancelled: []string{"preview"},
+			reruns:              func(string) int { return 1 },
+		})
+		if len(findings.Items) != 1 || findings.Items[0].Category != tc.want || findings.Items[0].Action != types.ActionAskUser {
+			t.Errorf("%s: findings = %+v, want one ask-user %s", tc.name, findings.Items, tc.want)
+		}
+	}
+}
+
+// The provider can stop requiring a check between the observation that selected
+// it and the repair. The automatic loop must follow the new answer; a person's
+// own selection stands.
+func TestCIStep_RepairFollowsFreshRequirement(t *testing.T) {
+	t.Parallel()
+	const selected = `{"findings":[{"id":"ci-1","severity":"error","description":"preview","action":"auto-fix","category":"ci-check","check":"preview"}]}`
+	for _, tc := range []struct {
+		name  string
+		auto  bool
+		fixes int
+	}{
+		{name: "automatic round drops it", auto: true},
+		{name: "a person's selection is repaired", fixes: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir, baseSHA, headSHA := setupGitRepo(t)
+			ag := &mockAgent{name: "test", runFn: func(context.Context, agent.RunOpts) (*agent.Result, error) {
+				return &agent.Result{Output: json.RawMessage(`{"summary":"no code change","code_change_needed":false}`)}, nil
+			}}
+			sctx := newTestContext(t, ag, dir, baseSHA, headSHA, config.Commands{})
+			sctx.Config.CI.ReportOnlyChecks = []string{"preview"}
+			sctx.AutoFixRound, sctx.PreviousFindings = tc.auto, selected
+			host := &completionSnapshotHost{checks: []scm.Check{{Name: "preview", Bucket: scm.CheckBucketFail, Optional: true}}}
+			if _, err := (&CIStep{}).repairFromFindings(sctx, host, &scm.PR{Number: "42"}); err != nil {
+				t.Fatalf("repair: %v", err)
+			}
+			if len(ag.calls) != tc.fixes {
+				t.Fatalf("fixer ran %d times, want %d", len(ag.calls), tc.fixes)
+			}
+		})
 	}
 }

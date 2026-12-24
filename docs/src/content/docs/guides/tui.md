@@ -217,7 +217,7 @@ Press `e` to add or edit extra guidance for the current finding. Press `+` to ad
 
 Press `y` to toggle yolo mode when you want paused approval gates to resolve automatically.
 Yolo fixes gates with `auto-fix` and `ask-user` findings by selecting every finding, then approves the resulting fix-review gate.
-It never selects a failure listed in [`ci.report_only_checks`](/no-mistakes/reference/repo-config/#cireport_only_checks); a gate with nothing else to fix is approved.
+It never selects a failure reported as report-only: a check in [`ci.report_only_checks`](/no-mistakes/reference/repo-config/#cireport_only_checks) that GitHub does not require. A gate with nothing else to fix is approved.
 It approves gates with no findings or only `action: no-op` findings as-is, and fixes each step at most once so unresolved findings do not loop forever.
 The [`protected_paths` refusal rules](/no-mistakes/reference/repo-config/#protected_paths) are an exception to this automatic handling.
 So is a Test budget-cut gate that reports `test-agent-unvalidated-work`: approval is refused there, so yolo stops at it and leaves the choice between fix and abort to you (see [`test_agent_timeout`](/no-mistakes/reference/global-config/#test_agent_timeout)).
