@@ -14,10 +14,10 @@ import (
 )
 
 // documentTurnMarker identifies a document-pass invocation by the real prompt
-// the running binary issues: the task's "report only what you could not
-// resolve" instruction immediately followed by the Context block's branch
-// line. Review, test, and intent turns carry the branch line too but never
-// this instruction, so the marker cannot alias another step's turn.
+// the running binary issues: the end of the edit rule that closes its fixed
+// instructions, immediately followed by the Context block's branch line.
+// Review, test, and intent turns carry the branch line too but never this
+// rule, so the marker cannot alias another step's turn.
 const documentTurnMarker = "behavior or tests.\n\nContext:\n- branch: "
 
 // documentSummaryContractScenario scripts the fake agent with one document
