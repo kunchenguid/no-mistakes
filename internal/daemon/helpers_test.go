@@ -339,7 +339,7 @@ func startTestDaemonWithSteps(t *testing.T, sf StepFactory) (*paths.Paths, *db.D
 }
 
 // gitRepoTemplate is the repository pair setupTestGitRepo copies: building one
-// for each test costs nine git processes every time.
+// for each test costs several git processes every time.
 var gitRepoTemplate struct {
 	sync.Once
 	dir     string
@@ -359,6 +359,10 @@ func buildGitRepoTemplate(t *testing.T) {
 		t.Fatal(err)
 	}
 	gitCmd(t, workDir, "init")
+	// A detached maintenance process could still hold a lock file in the
+	// template while the first test copies it.
+	gitCmd(t, workDir, "config", "maintenance.auto", "false")
+	gitCmd(t, workDir, "config", "gc.auto", "0")
 	gitCmd(t, workDir, "config", "user.email", "test@test.com")
 	gitCmd(t, workDir, "config", "user.name", "Test")
 	if err := os.WriteFile(filepath.Join(workDir, "test.txt"), []byte("hello"), 0o644); err != nil {
@@ -371,6 +375,8 @@ func buildGitRepoTemplate(t *testing.T) {
 	gitCmd(t, workDir, "add", ".")
 	gitCmd(t, workDir, "commit", "-m", "initial")
 	gitCmd(t, "", "init", "--bare", bareDir)
+	gitCmd(t, bareDir, "config", "maintenance.auto", "false")
+	gitCmd(t, bareDir, "config", "gc.auto", "0")
 	gitCmd(t, workDir, "remote", "add", "gate", bareDir)
 	gitCmd(t, workDir, "push", "gate", "HEAD:refs/heads/main")
 	gitRepoTemplate.headSHA = gitOutput(t, workDir, "rev-parse", "HEAD")
