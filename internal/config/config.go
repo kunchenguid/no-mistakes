@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"maps"
@@ -14,6 +15,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -197,6 +199,11 @@ type GlobalConfig struct {
 	// which model runs with the operator's credentials, so no pushed branch may
 	// set it.
 	AgentConfig map[string]agentcfg.Profile `yaml:"agent_config"`
+	// AgentEnvScrub is the resolved, opt-in agent_env_scrub list: variable
+	// names removed from every agent subprocess environment. Nil when the
+	// setting is off. Global-only: it narrows what the operator's credentials
+	// expose to agents, so no pushed branch may turn it off or change it.
+	AgentEnvScrub []string `yaml:"-"`
 	// QuotaRouting is the opt-in, global-only quota-aware agent ordering: at
 	// run setup the daemon reads one snapshot from the local quota-axi tool
 	// and reorders the resolved agent list by quota evidence. See QuotaRouting
@@ -316,6 +323,7 @@ type globalConfigRaw struct {
 	AgentPathOverride         map[string]string          `yaml:"agent_path_override"`
 	AgentArgsOverride         map[string][]string        `yaml:"agent_args_override"`
 	AgentConfig               map[string]agentProfileRaw `yaml:"agent_config"`
+	AgentEnvScrub             yaml.Node                  `yaml:"agent_env_scrub"`
 	QuotaRouting              QuotaRoutingRaw            `yaml:"quota_routing"`
 	ReviewAgents              map[string]ReviewAgent     `yaml:"review_agents"`
 	WorktreeRoots             map[string]string          `yaml:"worktree_roots"`
@@ -1051,6 +1059,9 @@ type Config struct {
 	AgentPathOverride     map[string]string
 	AgentArgsOverride     map[string][]string
 	AgentConfig           map[string]agentcfg.Profile
+	// AgentEnvScrub is copied from global config only (see
+	// GlobalConfig.AgentEnvScrub).
+	AgentEnvScrub []string
 	// QuotaRouting and QuotaProviders are copied from global config only (see
 	// GlobalConfig.QuotaRouting); no repository layer can set either.
 	QuotaRouting              QuotaRouting
@@ -1756,6 +1767,14 @@ forgejo_axi_path: forgejo-axi
 #   cursor: cursor-agent acp
 #   devin: devin acp
 
+# Optional: remove named environment variables from every agent subprocess.
+# Off by default. With no variables list it removes SSH_AUTH_SOCK and
+# SSH_AGENT_PID, removing ambient environment-based ssh agent access.
+# See docs/src/content/docs/reference/global-config.md#agent_env_scrub.
+# agent_env_scrub:
+#   enabled: true
+#   variables: [SSH_AUTH_SOCK, SSH_AGENT_PID]
+
 # Idle timeout for the CI monitor: the wait for checks to finish and the merge
 # watch it keeps afterwards. Each base-branch advance re-arms this timer.
 # Set to "unlimited", "none", "off", "never", or any non-positive duration
@@ -2170,11 +2189,24 @@ func isACPAgent(name types.AgentName) bool {
 	return ok
 }
 
-var probeRovoDevSupport = func(ctx context.Context, bin string) (bool, error) {
+var probeRovoDevSupport = func(ctx context.Context, bin string, scrub []string) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 
 	cmd := exec.CommandContext(ctx, bin, "rovodev", "--help")
+	cmd.Env = os.Environ()
+	for _, name := range scrub {
+		if runtime.GOOS == "windows" && agentEnvScrubKey(name) == "SYSTEMROOT" {
+			return false, fmt.Errorf("agent_env_scrub cannot remove SystemRoot on Windows")
+		}
+		if stamp, ok := reservedAgentEnvScrubName(name); ok {
+			return false, fmt.Errorf("agent_env_scrub cannot remove %s: reserved for no-mistakes subprocess settings", stamp)
+		}
+		cmd.Env = slices.DeleteFunc(cmd.Env, func(entry string) bool {
+			key, _, _ := strings.Cut(entry, "=")
+			return agentEnvScrubKey(key) == agentEnvScrubKey(name)
+		})
+	}
 	winproc.Harden(cmd)
 	output, err := cmd.CombinedOutput()
 	if err == nil {
@@ -2266,7 +2298,7 @@ func (c *Config) resolveAutoAgent(ctx context.Context, lookPath func(string) (st
 		resolvedBin, err := lookPath(bin)
 		if err == nil {
 			if name == types.AgentRovoDev && !types.IsRovoCLIBinary(resolvedBin) {
-				ok, probeErr := probeRovoDevSupport(ctx, resolvedBin)
+				ok, probeErr := probeRovoDevSupport(ctx, resolvedBin, c.AgentEnvScrub)
 				if probeErr != nil {
 					return "", probeErr
 				}
@@ -2360,7 +2392,7 @@ func (c *Config) resolveConfiguredAgent(ctx context.Context, name types.AgentNam
 		return "", false, bin, fmt.Errorf("resolve %s agent from %q: %w", name, bin, err)
 	}
 	if name == types.AgentRovoDev && !types.IsRovoCLIBinary(resolvedBin) {
-		ok, probeErr := probeRovoDevSupport(ctx, resolvedBin)
+		ok, probeErr := probeRovoDevSupport(ctx, resolvedBin, c.AgentEnvScrub)
 		if probeErr != nil {
 			return "", false, bin, probeErr
 		}
@@ -2975,6 +3007,10 @@ func LoadGlobalFromBytes(data []byte) (*GlobalConfig, error) {
 	if err := dec.Decode(&raw); err != nil {
 		return nil, fmt.Errorf("parse global config: %w", err)
 	}
+	var trailing yaml.Node
+	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
+		return nil, fmt.Errorf("parse global config: expected a single YAML document")
+	}
 	var repoOnly struct {
 		AutoFix struct {
 			Gates yaml.Node `yaml:"gates"`
@@ -3068,6 +3104,11 @@ func LoadGlobalFromBytes(data []byte) (*GlobalConfig, error) {
 		cfg.AgentConfig = profiles
 		cfg.QuotaProviders = providers
 	}
+	scrub, err := resolveAgentEnvScrub(raw.AgentEnvScrub)
+	if err != nil {
+		return nil, fmt.Errorf("parse global config: %w", err)
+	}
+	cfg.AgentEnvScrub = scrub
 	if err := validateReviewAgents(raw.ReviewAgents); err != nil {
 		return nil, err
 	}
@@ -3410,17 +3451,26 @@ func parseRepoConfig(data []byte) (*RepoConfig, error) {
 	// keys, so the key is probed by name and refused here - the same shape
 	// LoadGlobalFromBytes uses to refuse the repository-only auto_fix.gates.
 	var globalOnly struct {
-		QuotaRouting yaml.Node `yaml:"quota_routing"`
-		EvidenceDir  yaml.Node `yaml:"evidence_dir"`
+		QuotaRouting  yaml.Node `yaml:"quota_routing"`
+		EvidenceDir   yaml.Node `yaml:"evidence_dir"`
+		AgentEnvScrub yaml.Node `yaml:"agent_env_scrub"`
 	}
-	if err := yaml.Unmarshal(data, &globalOnly); err != nil {
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	if err := dec.Decode(&globalOnly); err != nil && !errors.Is(err, io.EOF) {
 		return nil, fmt.Errorf("parse repo config: %w", err)
+	}
+	var trailing yaml.Node
+	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
+		return nil, fmt.Errorf("parse repo config: expected a single YAML document")
 	}
 	if !globalOnly.QuotaRouting.IsZero() {
 		return nil, fmt.Errorf("quota_routing is global-only; configure it in ~/.no-mistakes/config.yaml on this machine")
 	}
 	if !globalOnly.EvidenceDir.IsZero() {
 		return nil, fmt.Errorf("evidence_dir is global-only; configure it in ~/.no-mistakes/config.yaml on this machine")
+	}
+	if !globalOnly.AgentEnvScrub.IsZero() {
+		return nil, fmt.Errorf("agent_env_scrub is global-only; configure it in ~/.no-mistakes/config.yaml on this machine")
 	}
 	cfg := &RepoConfig{}
 	if err := yaml.Unmarshal(data, cfg); err != nil {
@@ -4584,6 +4634,7 @@ func merge(global *GlobalConfig, repo *RepoConfig, override *RepositoryOverride)
 		AgentPathOverride:         global.AgentPathOverride,
 		AgentArgsOverride:         global.AgentArgsOverride,
 		AgentConfig:               global.AgentConfig,
+		AgentEnvScrub:             slices.Clone(global.AgentEnvScrub),
 		QuotaRouting:              global.QuotaRouting,
 		QuotaProviders:            global.QuotaProviders,
 		ReviewAgents:              global.ReviewAgents,

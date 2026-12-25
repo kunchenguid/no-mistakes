@@ -344,6 +344,11 @@ type Options struct {
 	// harness on its own defaults, which is what every configuration that
 	// predates the common layer resolves to.
 	Profile agentcfg.Profile
+	// EnvScrub is the operator's resolved agent_env_scrub list (global config
+	// only): variable names removed from every subprocess environment this
+	// adapter builds, including managed agent servers and version probes.
+	// Empty leaves the environment unchanged.
+	EnvScrub []string
 }
 
 // resultFromUsage returns a Result carrying the adapter's parsed usage so a
@@ -1357,9 +1362,14 @@ func NewWithOptions(name types.AgentName, bin string, extraArgs []string, opts O
 	if err := agentcfg.Validate(name, opts.Profile); err != nil {
 		return nil, err
 	}
+	// The same funnel refuses a scrub list that could never take effect.
+	if err := validateEnvScrub(opts.EnvScrub, opts.Environment); err != nil {
+		return nil, err
+	}
+	sub := newSubprocessContext(opts.Environment, opts.EnvScrub)
 	if target, ok := types.ACPTargetFor(name); ok {
 		rawCommand := types.ACPRawCommand(target, opts.ACPRegistryOverrides)
-		return &acpxAgent{bin: bin, target: target, rawCommand: rawCommand, model: opts.Profile.Model, disableProjectSettings: opts.DisableProjectSettings, subprocessContext: newSubprocessContext(opts.Environment)}, nil
+		return &acpxAgent{bin: bin, target: target, rawCommand: rawCommand, model: opts.Profile.Model, disableProjectSettings: opts.DisableProjectSettings, subprocessContext: sub}, nil
 	}
 	// Mapped flags follow the operator's raw agent_args_override flags, so they
 	// still precede no-mistakes' managed flags in every adapter's argv. A knob
@@ -1373,26 +1383,26 @@ func NewWithOptions(name types.AgentName, bin string, extraArgs []string, opts O
 	}
 	switch name {
 	case types.AgentClaude:
-		return &claudeAgent{bin: bin, extraArgs: extraArgs, disableProjectSettings: opts.DisableProjectSettings, subprocessContext: newSubprocessContext(opts.Environment)}, nil
+		return &claudeAgent{bin: bin, extraArgs: extraArgs, disableProjectSettings: opts.DisableProjectSettings, subprocessContext: sub}, nil
 	case types.AgentCodex:
-		return &codexAgent{bin: bin, extraArgs: extraArgs, disableProjectSettings: opts.DisableProjectSettings, subprocessContext: newSubprocessContext(opts.Environment)}, nil
+		return &codexAgent{bin: bin, extraArgs: extraArgs, disableProjectSettings: opts.DisableProjectSettings, subprocessContext: sub}, nil
 	case types.AgentGrok:
-		return &grokAgent{bin: bin, extraArgs: extraArgs, disableProjectSettings: opts.DisableProjectSettings, subprocessContext: newSubprocessContext(opts.Environment)}, nil
+		return &grokAgent{bin: bin, extraArgs: extraArgs, disableProjectSettings: opts.DisableProjectSettings, subprocessContext: sub}, nil
 	case types.AgentRovoDev:
-		return &rovodevAgent{bin: bin, extraArgs: extraArgs, subprocessContext: newSubprocessContext(opts.Environment)}, nil
+		return &rovodevAgent{bin: bin, extraArgs: extraArgs, subprocessContext: sub}, nil
 	case types.AgentOpenCode:
-		return &opencodeAgent{bin: bin, extraArgs: extraArgs, profile: opts.Profile, subprocessContext: newSubprocessContext(opts.Environment)}, nil
+		return &opencodeAgent{bin: bin, extraArgs: extraArgs, profile: opts.Profile, subprocessContext: sub}, nil
 	case types.AgentPi:
 		return &piAgent{
 			bin:                    bin,
 			extraArgs:              extraArgs,
 			disableProjectSettings: opts.DisableProjectSettings,
-			subprocessContext:      newSubprocessContext(opts.Environment),
+			subprocessContext:      sub,
 		}, nil
 	case types.AgentCopilot:
-		return &copilotAgent{bin: bin, extraArgs: extraArgs, subprocessContext: newSubprocessContext(opts.Environment)}, nil
+		return &copilotAgent{bin: bin, extraArgs: extraArgs, subprocessContext: sub}, nil
 	case types.AgentAntigravity:
-		return &antigravityAgent{bin: bin, extraArgs: extraArgs, subprocessContext: newSubprocessContext(opts.Environment)}, nil
+		return &antigravityAgent{bin: bin, extraArgs: extraArgs, subprocessContext: sub}, nil
 	default:
 		return nil, fmt.Errorf("unknown agent %q; valid options: auto, claude, codex, grok, rovodev, opencode, pi, copilot, cursor, devin, antigravity, acp:<target> (set 'agent' in ~/.no-mistakes/config.yaml)", name)
 	}

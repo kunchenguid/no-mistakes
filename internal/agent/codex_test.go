@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/kunchenguid/no-mistakes/internal/runenv"
+	"github.com/kunchenguid/no-mistakes/internal/types"
 )
 
 func TestCodexAgentRunAppliesForgeEnvironment(t *testing.T) {
@@ -30,7 +31,7 @@ printf '%s\n' '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens
 			"GH_CONFIG_DIR": "/profiles/personal",
 		},
 		Unset: []string{"GH_TOKEN"},
-	})}
+	}, nil)}
 	if _, err := ca.Run(context.Background(), RunOpts{Prompt: "test", CWD: dir}); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -40,6 +41,44 @@ printf '%s\n' '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens
 	}
 	if got := strings.TrimSpace(string(data)); got != "config:/profiles/personal token:" {
 		t.Fatalf("agent environment = %q", got)
+	}
+}
+
+// TestCodexAgentRunAppliesEnvScrub builds the adapter through NewWithOptions,
+// the funnel the daemon uses, and observes from a nested shell of the spawned
+// agent that agent_env_scrub removed the ssh agent variables. A nested shell is
+// what reached a real host in the incident this setting answers, so the
+// observation is made there rather than in the agent process itself.
+func TestCodexAgentRunAppliesEnvScrub(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("nested POSIX shell observation")
+	}
+	dir := t.TempDir()
+	capture := filepath.Join(dir, "env.txt")
+	bin := writeFakeCodex(t, dir, `#!/bin/sh
+sh -c 'printf "sock:%s pid:%s gate:%s\n" "${SSH_AUTH_SOCK+set}" "${SSH_AGENT_PID+set}" "$NO_MISTAKES_GATE"' > "$CAPTURE_FILE"
+printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"ok"}}'
+printf '%s\n' '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}'
+`, "")
+	t.Setenv("SSH_AUTH_SOCK", "/run/user/ambient/agent.sock")
+	t.Setenv("SSH_AGENT_PID", "4242")
+
+	created, err := NewWithOptions(types.AgentCodex, bin, nil, Options{
+		Environment: runenv.Overlay{Set: map[string]string{"CAPTURE_FILE": capture}},
+		EnvScrub:    []string{"SSH_AUTH_SOCK", "SSH_AGENT_PID"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := created.Run(context.Background(), RunOpts{Prompt: "test", CWD: dir}); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	data, err := os.ReadFile(capture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.TrimSpace(string(data)); got != "sock: pid: gate:1" {
+		t.Fatalf("nested shell environment = %q, want both ssh agent variables removed and the gate marker kept", got)
 	}
 }
 
