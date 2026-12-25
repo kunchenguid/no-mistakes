@@ -571,6 +571,93 @@ func TestExecutor_ReviewCarryForward_PositiveCoverageClearsFinding(t *testing.T)
 	}
 }
 
+// TestExecutor_ReviewCarryForward_ShiftedRestatementKeepsOnlyItsOwnFinding is
+// the gate-level form of the same-file proximity rule (issue #1250). Both
+// selected findings sit in one covered file. The rereview restates one of them
+// a few lines lower in new words, so it matches neither the exact key nor the
+// content fingerprint. That restatement must keep its own finding outstanding,
+// and it must not also hold back the other fixed finding far away in the file.
+func TestExecutor_ReviewCarryForward_ShiftedRestatementKeepsOnlyItsOwnFinding(t *testing.T) {
+	database, p, run, repo := setupTest(t)
+	workDir := t.TempDir()
+
+	const sameFileFindings = `{"findings":[` +
+		`{"id":"review-1","severity":"error","file":"service.go","line":30,"description":"nil deref on the error path","action":"ask-user"},` +
+		`{"id":"review-2","severity":"warning","file":"service.go","line":120,"description":"retry loop never backs off","action":"ask-user"}],` +
+		`"summary":"2 findings"}`
+	const shiftedRestatement = `{"findings":[` +
+		`{"id":"review-1","severity":"error","file":"service.go","line":34,"description":"handle may still be nil when the lookup fails","action":"ask-user"}],` +
+		`"summary":"1 finding"}`
+
+	round := 0
+	step := &adaptiveCallStep{
+		name: types.StepReview,
+		fn: func(sctx *StepContext) (*StepOutcome, error) {
+			round++
+			if round == 1 {
+				return &StepOutcome{
+					NeedsApproval:   true,
+					Findings:        sameFileFindings,
+					ReviewedPaths:   []string{"service.go"},
+					ReviewablePaths: []string{"service.go"},
+				}, nil
+			}
+			return &StepOutcome{
+				NeedsApproval:   true,
+				Findings:        shiftedRestatement,
+				ReviewedPaths:   []string{"service.go"},
+				ReviewablePaths: []string{"service.go"},
+			}, nil
+		},
+	}
+
+	exec := NewExecutor(database, p, nil, nil, []Step{step}, nil)
+	done, _ := startExecutor(t, exec, run, repo, workDir)
+
+	waitForStepStatus(t, database, run.ID, types.StepReview, types.StepStatusAwaitingApproval)
+	if err := exec.Respond(types.StepReview, types.ActionFix, []string{"review-1", "review-2"}); err != nil {
+		t.Fatal(err)
+	}
+	waitForStepStatus(t, database, run.ID, types.StepReview, types.StepStatusFixReview)
+
+	steps, err := database.GetStepsByRun(run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if steps[0].FindingsJSON == nil {
+		t.Fatal("the fix-review gate has no outstanding findings")
+	}
+	parsed, err := types.ParseFindingsJSON(*steps[0].FindingsJSON)
+	if err != nil {
+		t.Fatalf("parse outstanding findings: %v", err)
+	}
+	var restated, distant, restatement bool
+	for _, item := range parsed.Items {
+		switch item.Description {
+		case "nil deref on the error path":
+			restated = true
+		case "retry loop never backs off":
+			distant = true
+		case "handle may still be nil when the lookup fails":
+			restatement = true
+		}
+	}
+	if !restated {
+		t.Errorf("a shifted, reworded restatement cleared the finding it restates: %s", *steps[0].FindingsJSON)
+	}
+	if !restatement {
+		t.Errorf("the rereview's own restatement is missing from the gate: %s", *steps[0].FindingsJSON)
+	}
+	if distant {
+		t.Errorf("the restatement 90 lines away kept a verified fix outstanding: %s", *steps[0].FindingsJSON)
+	}
+
+	if err := exec.Respond(types.StepReview, types.ActionApprove, nil); err != nil {
+		t.Fatalf("approve: %v", err)
+	}
+	waitExecutorDone(t, done)
+}
+
 // TestExecutor_ReviewCarryForward_AnOpenQuestionDoesNotBlockVerification pins
 // the boundary between the two mechanisms. A review question is not a report
 // about the code, so it must not take part in verification: a question's file
@@ -863,12 +950,34 @@ func TestResolveVerifiedFindingsJSON(t *testing.T) {
 	// lineShiftedReword is a fix that moved the defect to a different line in
 	// the same file and a rereview that restated it under a different
 	// description - matching neither the exact file+line key nor the content
-	// fingerprint. This must never read as a clean pass: any finding reported
-	// in the same file is ambiguous evidence, not positive verification.
+	// fingerprint. This must never read as a clean pass: a finding reported
+	// within the line window of the pending finding is ambiguous evidence, not
+	// positive verification.
 	lineShiftedReword := `{"findings":[{"id":"review-9","severity":"info","file":"service.go","line":11,"description":"no remaining issue in this area","action":"no-op"}],"summary":"1 finding"}`
+
+	// distantDistinct is a genuinely different defect far from the pending
+	// finding's line in the same file. Verification of the fixed defect must
+	// not be vetoed by an unrelated report elsewhere in the file.
+	distantDistinct := `{"findings":[{"id":"review-9","severity":"warning","file":"service.go","line":200,"description":"unrelated defect in another section of the file","action":"ask-user"}],"summary":"1 finding"}`
+
+	// nearRestatement is a different description a few lines away from the
+	// pending finding: close enough to be the same defect shifted by its fix
+	// and restated, so it stays ambiguous evidence like lineShiftedReword.
+	nearRestatement := `{"findings":[{"id":"review-9","severity":"warning","file":"service.go","line":14,"description":"restated concern a few lines below the original","action":"ask-user"}],"summary":"1 finding"}`
+
+	// unpositionedSameFile is a same-file report the rereview gave no line at
+	// all, so nothing places it relative to the pending finding. It reads as
+	// nearby, keeping the conservative fail-closed direction.
+	unpositionedSameFile := `{"findings":[{"id":"review-9","severity":"warning","file":"service.go","description":"same file, no line reported","action":"ask-user"}],"summary":"1 finding"}`
+
+	// Place the pending finding far enough from line 1 that both sides of the
+	// window use positive report lines and exercise proximity, not missing lines.
+	windowPending := strings.Replace(reviewCarryTwoFindings, `"line":10`, `"line":30`, 1)
+	unpositionedPending := strings.Replace(reviewCarryTwoFindings, `"line":10,`, "", 1)
 
 	cases := []struct {
 		name        string
+		outstanding string
 		thisRound   string
 		reviewed    []string
 		pending     []string
@@ -884,11 +993,23 @@ func TestResolveVerifiedFindingsJSON(t *testing.T) {
 		{name: "finding covered and no longer reported clears", thisRound: "", reviewed: []string{"service.go"}, pending: []string{"review-1"}, wantCleared: true},
 		{name: "an unwatched finding keeps its neighbour pending", thisRound: "", reviewed: []string{"cache.go"}, pending: []string{"review-1"}},
 		{name: "line-shifted reword in the same file is ambiguous, not resolution", thisRound: lineShiftedReword, reviewed: []string{"service.go"}, pending: []string{"review-1"}},
+		{name: "distant distinct finding in the same file clears", thisRound: distantDistinct, reviewed: []string{"service.go"}, pending: []string{"review-1"}, wantCleared: true},
+		{name: "near restatement in the same file stays outstanding", thisRound: nearRestatement, reviewed: []string{"service.go"}, pending: []string{"review-1"}},
+		{name: "same-file report with no line stays outstanding", thisRound: unpositionedSameFile, reviewed: []string{"service.go"}, pending: []string{"review-1"}},
+		{name: "same-file report at offset -10 stays outstanding", outstanding: windowPending, thisRound: `{"findings":[{"id":"review-9","severity":"warning","file":"service.go","line":20,"description":"reworded concern above the pending finding","action":"ask-user"}]}`, reviewed: []string{"service.go"}, pending: []string{"review-1"}},
+		{name: "same-file report at offset +10 stays outstanding", outstanding: windowPending, thisRound: `{"findings":[{"id":"review-9","severity":"warning","file":"service.go","line":40,"description":"reworded concern below the pending finding","action":"ask-user"}]}`, reviewed: []string{"service.go"}, pending: []string{"review-1"}},
+		{name: "same-file report at offset -11 clears", outstanding: windowPending, thisRound: `{"findings":[{"id":"review-9","severity":"warning","file":"service.go","line":19,"description":"distinct concern above the pending finding","action":"ask-user"}]}`, reviewed: []string{"service.go"}, pending: []string{"review-1"}, wantCleared: true},
+		{name: "same-file report at offset +11 clears", outstanding: windowPending, thisRound: `{"findings":[{"id":"review-9","severity":"warning","file":"service.go","line":41,"description":"distinct concern below the pending finding","action":"ask-user"}]}`, reviewed: []string{"service.go"}, pending: []string{"review-1"}, wantCleared: true},
+		{name: "pending finding with no line against a positioned same-file report stays outstanding", outstanding: unpositionedPending, thisRound: distantDistinct, reviewed: []string{"service.go"}, pending: []string{"review-1"}},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := resolveVerifiedFindingsJSON(reviewCarryTwoFindings, tc.pending, tc.reviewed, []string{"service.go", "cache.go"}, tc.thisRound)
+			outstanding := tc.outstanding
+			if outstanding == "" {
+				outstanding = reviewCarryTwoFindings
+			}
+			got := resolveVerifiedFindingsJSON(outstanding, tc.pending, tc.reviewed, []string{"service.go", "cache.go"}, tc.thisRound)
 			parsed, err := types.ParseFindingsJSON(got)
 			if err != nil {
 				t.Fatalf("parse result: %v", err)
