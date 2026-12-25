@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/kunchenguid/no-mistakes/internal/db"
+	"github.com/kunchenguid/no-mistakes/internal/db/dbtest"
 	"github.com/kunchenguid/no-mistakes/internal/git"
 	"github.com/kunchenguid/no-mistakes/internal/integration"
 	"github.com/kunchenguid/no-mistakes/internal/ipc"
@@ -242,7 +243,7 @@ func TestIntegrationRemoteSurvivesPrivateDaemonRestart(t *testing.T) {
 	if err := os.WriteFile(p.ConfigFile(), []byte("agent: claude\nagent_path_override:\n  claude: "+mockClaude+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	database, err := db.Open(p.DB())
+	database, err := dbtest.Open(p.DB())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -613,7 +614,7 @@ func TestIntegrationRemoteCleanupPreservesActiveInheritedNamespace(t *testing.T)
 	if err := p.EnsureDirs(); err != nil {
 		t.Fatal(err)
 	}
-	database, err := db.Open(p.DB())
+	database, err := dbtest.Open(p.DB())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -681,7 +682,7 @@ func TestIntegrationRemoteContinuationOwnsNewNamespace(t *testing.T) {
 	if err := p.EnsureDirs(); err != nil {
 		t.Fatal(err)
 	}
-	database, err := db.Open(p.DB())
+	database, err := dbtest.Open(p.DB())
 	if err != nil {
 		t.Fatal(err)
 	}

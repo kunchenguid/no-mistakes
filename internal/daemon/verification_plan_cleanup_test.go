@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/kunchenguid/no-mistakes/internal/db"
+	"github.com/kunchenguid/no-mistakes/internal/db/dbtest"
 	"github.com/kunchenguid/no-mistakes/internal/ipc"
 	"github.com/kunchenguid/no-mistakes/internal/paths"
 	"github.com/kunchenguid/no-mistakes/internal/verificationplan"
@@ -13,7 +13,7 @@ import (
 
 func TestReleaseVerificationPlanPreservesRunOwnership(t *testing.T) {
 	p := paths.WithRoot(t.TempDir())
-	d, err := db.Open(filepath.Join(t.TempDir(), "test.db"))
+	d, err := dbtest.Open(filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

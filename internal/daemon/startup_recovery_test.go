@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/kunchenguid/no-mistakes/internal/custody"
-	"github.com/kunchenguid/no-mistakes/internal/db"
+	"github.com/kunchenguid/no-mistakes/internal/db/dbtest"
 	gitpkg "github.com/kunchenguid/no-mistakes/internal/git"
 	"github.com/kunchenguid/no-mistakes/internal/paths"
 	"github.com/kunchenguid/no-mistakes/internal/types"
@@ -21,7 +21,7 @@ func TestPreserveStaleRunHeadsAnchorsCrashWorkBeforeTerminalization(t *testing.T
 	if err := p.EnsureDirs(); err != nil {
 		t.Fatal(err)
 	}
-	d, err := db.Open(p.DB())
+	d, err := dbtest.Open(p.DB())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,7 +101,7 @@ func TestRecoverOnStartup_DoesNotDeleteActiveRunWorktree(t *testing.T) {
 	if err := p.EnsureDirs(); err != nil {
 		t.Fatal(err)
 	}
-	d, err := db.Open(p.DB())
+	d, err := dbtest.Open(p.DB())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -173,7 +173,7 @@ func TestRunWithOptions_RequiresSingletonLockBeforeRecovery(t *testing.T) {
 	if err := p.EnsureDirs(); err != nil {
 		t.Fatal(err)
 	}
-	d, err := db.Open(p.DB())
+	d, err := dbtest.Open(p.DB())
 	if err != nil {
 		t.Fatal(err)
 	}

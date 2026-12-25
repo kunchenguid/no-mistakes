@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kunchenguid/no-mistakes/internal/db"
+	"github.com/kunchenguid/no-mistakes/internal/db/dbtest"
 	"github.com/kunchenguid/no-mistakes/internal/telemetry"
 	"github.com/kunchenguid/no-mistakes/internal/types"
 )
@@ -71,7 +71,7 @@ func waitForTelemetryEvent(t *testing.T, recorder *telemetryRecorder, name, fiel
 }
 
 func TestTelemetryFailedStepNameRedactsCustomGateLabel(t *testing.T) {
-	database, err := db.Open(filepath.Join(t.TempDir(), "state.db"))
+	database, err := dbtest.Open(filepath.Join(t.TempDir(), "state.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

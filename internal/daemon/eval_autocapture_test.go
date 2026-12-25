@@ -8,6 +8,7 @@ import (
 
 	"github.com/kunchenguid/no-mistakes/internal/config"
 	"github.com/kunchenguid/no-mistakes/internal/db"
+	"github.com/kunchenguid/no-mistakes/internal/db/dbtest"
 	"github.com/kunchenguid/no-mistakes/internal/eval"
 	"github.com/kunchenguid/no-mistakes/internal/git"
 	"github.com/kunchenguid/no-mistakes/internal/paths"
@@ -101,7 +102,7 @@ func setupFinishedReviewRun(t *testing.T, ctx context.Context) (*paths.Paths, *d
 	if err := p.EnsureDirs(); err != nil {
 		t.Fatal(err)
 	}
-	database, err := db.Open(p.DB())
+	database, err := dbtest.Open(p.DB())
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/kunchenguid/no-mistakes/internal/config"
-	"github.com/kunchenguid/no-mistakes/internal/db"
+	"github.com/kunchenguid/no-mistakes/internal/db/dbtest"
 	"github.com/kunchenguid/no-mistakes/internal/paths"
 	"github.com/kunchenguid/no-mistakes/internal/pipeline"
 	"github.com/kunchenguid/no-mistakes/internal/reviewqa"
@@ -28,7 +28,7 @@ func answerFixture(t *testing.T) (*RunManager, *paths.Paths, string) {
 func answerFixtureWithConversation(t *testing.T, conversation bool) (*RunManager, *paths.Paths, string) {
 	t.Helper()
 	p := paths.WithRoot(t.TempDir())
-	database, err := db.Open(filepath.Join(t.TempDir(), "state.sqlite"))
+	database, err := dbtest.Open(filepath.Join(t.TempDir(), "state.sqlite"))
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
@@ -282,7 +282,7 @@ func (s *parkingReviewStep) Execute(sctx *pipeline.StepContext) (*pipeline.StepO
 func liveParkedGateFixture(t *testing.T) (*RunManager, *paths.Paths, string, *pipeline.Executor) {
 	t.Helper()
 	p := paths.WithRoot(t.TempDir())
-	database, err := db.Open(filepath.Join(t.TempDir(), "state.sqlite"))
+	database, err := dbtest.Open(filepath.Join(t.TempDir(), "state.sqlite"))
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
