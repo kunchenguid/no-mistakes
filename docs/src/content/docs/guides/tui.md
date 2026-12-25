@@ -216,7 +216,7 @@ The `f fix (3/5)` label shows how many findings are selected out of the total.
 Press `e` to add or edit extra guidance for the current finding. Press `+` to add your own finding to the list. User-authored findings start selected by default and can be removed with `D`.
 
 Press `y` to toggle yolo mode when you want paused approval gates to resolve automatically.
-Yolo fixes gates with `auto-fix` and `ask-user` findings by selecting every finding except a report-only one, then approves the resulting fix-review gate unless it holds a report-only finding.
+Yolo fixes gates with `auto-fix` and `ask-user` findings by selecting every finding except a report-only one, then approves the resulting fix-review gate unless it holds a report-only finding or a remaining `error` finding.
 It never selects a failure reported as report-only: a check in [`ci.report_only_checks`](/no-mistakes/reference/repo-config/#cireport_only_checks) that GitHub does not require. Yolo never approves a gate that holds one: it waits for your response, after its fix too.
 It approves gates with no findings or only `action: no-op` findings as-is, and fixes each step at most once so unresolved findings do not loop forever.
 If an `error` finding remains after a step's fix, whatever its action, yolo leaves the gate for your explicit decision; remaining `warning` and `info` findings are still accepted.
