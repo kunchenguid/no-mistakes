@@ -185,13 +185,14 @@ func TestExecutor_RecoveredGateResolutionsWithoutASelectionRecordTheDecline(t *t
 
 // A response recorded before a daemon restart leaves the same declined round
 // parked. A retry must refresh that round's caller origin rather than silently
-// keeping the first response's provenance.
+// keeping the first response's provenance. Lint, because Test refuses a fix
+// response that selects nothing (issue #1908).
 func TestExecutor_RecoveredIgnoreOnlyResponseUpdatesDeclinedRoundOrigin(t *testing.T) {
 	database, p, run, repo := setupTest(t)
 	if err := database.UpdateRunStatus(run.ID, types.RunRunning); err != nil {
 		t.Fatal(err)
 	}
-	stepResult, err := database.InsertStepResult(run.ID, types.StepTest)
+	stepResult, err := database.InsertStepResult(run.ID, types.StepLint)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -220,16 +221,16 @@ func TestExecutor_RecoveredIgnoreOnlyResponseUpdatesDeclinedRoundOrigin(t *testi
 		t.Fatal(err)
 	}
 
-	exec := NewExecutor(database, p, nil, nil, []Step{newPassStep(types.StepTest)}, nil)
+	exec := NewExecutor(database, p, nil, nil, []Step{newPassStep(types.StepLint)}, nil)
 	events := collectEvents(exec)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan error, 1)
 	go func() { done <- exec.Resume(ctx, run, repo, t.TempDir()) }()
-	waitForStepEvent(t, events, ipc.EventStepCompleted, types.StepTest)
+	waitForStepEvent(t, events, ipc.EventStepCompleted, types.StepLint)
 
 	if _, err := exec.RespondWithOverrides(
-		types.StepTest,
+		types.StepLint,
 		types.ActionFix,
 		nil,
 		[]string{"journal-version-deduplication"},
