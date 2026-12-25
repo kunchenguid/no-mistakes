@@ -538,21 +538,35 @@ func TestRun_UsesCallerContext(t *testing.T) {
 	}
 }
 
+type cancelOnWrite struct {
+	bytes.Buffer
+	want   string
+	cancel context.CancelFunc
+}
+
+func (w *cancelOnWrite) Write(p []byte) (int, error) {
+	n, err := w.Buffer.Write(p)
+	if strings.Contains(w.Buffer.String(), w.want) {
+		w.cancel()
+	}
+	return n, err
+}
+
 func TestRun_ContextCancelResetsTerminalTitle(t *testing.T) {
-	var out bytes.Buffer
+	initialTitle := setTerminalTitle("⏸ Setup Push - feat/existing")
+	resetTitle := setTerminalTitle("")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	out := &cancelOnWrite{want: initialTitle, cancel: cancel}
+
 	cfg := baseConfig(&recorder{})
 	cfg.CurrentBranch = "feat/existing"
 	cfg.NeedsBranch = false
 	cfg.IsDirty = false
 	cfg.DisableInput = true
-	cfg.Output = &out
-
-	ctx, cancel := context.WithCancel(context.Background())
+	cfg.Output = out
 	cfg.Context = ctx
-	go func() {
-		time.Sleep(50 * time.Millisecond)
-		cancel()
-	}()
 
 	_, err := Run(cfg)
 	if err == nil {
@@ -562,8 +576,6 @@ func TestRun_ContextCancelResetsTerminalTitle(t *testing.T) {
 		t.Fatalf("Run() error = %v, want wrapped context.Canceled", err)
 	}
 
-	initialTitle := setTerminalTitle("⏸ Setup Push - feat/existing")
-	resetTitle := setTerminalTitle("")
 	if !strings.Contains(out.String(), initialTitle) {
 		t.Fatalf("expected wizard output to include initial title sequence, got %q", out.String())
 	}
