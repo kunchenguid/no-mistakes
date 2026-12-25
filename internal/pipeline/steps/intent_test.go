@@ -4,15 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/kunchenguid/no-mistakes/internal/config"
-	"github.com/kunchenguid/no-mistakes/internal/db"
 	"github.com/kunchenguid/no-mistakes/internal/intent"
 	"github.com/kunchenguid/no-mistakes/internal/pipeline"
+	"github.com/kunchenguid/no-mistakes/internal/pipeline/steps/internal/stepstest"
 )
 
 // fakeGitHubPAT reconstructs a GitHub-PAT-shaped test value at runtime via
@@ -30,12 +29,7 @@ var fakeGitHubPAT = "ghp_" + "abcdefghijklmnopqrstuvwx12"
 // requiring a real git repository or transcripts.
 func newIntentStepContext(t *testing.T) *pipeline.StepContext {
 	t.Helper()
-	dbPath := filepath.Join(t.TempDir(), "test.db")
-	database, err := db.Open(dbPath)
-	if err != nil {
-		t.Fatalf("open db: %v", err)
-	}
-	t.Cleanup(func() { database.Close() })
+	database := stepstest.OpenTestDB(t)
 
 	repo, err := database.InsertRepo(t.TempDir(), "git@example.com:test/repo.git", "main")
 	if err != nil {
