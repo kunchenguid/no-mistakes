@@ -11,6 +11,7 @@ import (
 
 	"github.com/kunchenguid/no-mistakes/internal/config"
 	"github.com/kunchenguid/no-mistakes/internal/db"
+	"github.com/kunchenguid/no-mistakes/internal/db/dbtest"
 	gitpkg "github.com/kunchenguid/no-mistakes/internal/git"
 	"github.com/kunchenguid/no-mistakes/internal/ipc"
 	"github.com/kunchenguid/no-mistakes/internal/lifecycle"
@@ -326,7 +327,7 @@ func TestRecoverStaleRunsOnStartup(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	d, err := db.Open(p.DB())
+	d, err := dbtest.Open(p.DB())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -394,7 +395,7 @@ func TestRecoverOnStartup_FinalizesLegacyTerminalPRRun(t *testing.T) {
 			if err := p.EnsureDirs(); err != nil {
 				t.Fatal(err)
 			}
-			database, err := db.Open(p.DB())
+			database, err := dbtest.Open(p.DB())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -464,7 +465,7 @@ func TestRecoverOnStartup_ResumesParkedRun(t *testing.T) {
 	if err := os.WriteFile(p.ConfigFile(), []byte("agent: claude\nagent_path_override:\n  claude: "+mockClaude+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	d, err := db.Open(p.DB())
+	d, err := dbtest.Open(p.DB())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -608,7 +609,7 @@ func TestRecoverOnStartup_ReconcilesHistoricalCIGateFromCurrentPRState(t *testin
 			if err := os.WriteFile(p.ConfigFile(), []byte(globalConfig), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			d, err := db.Open(p.DB())
+			d, err := dbtest.Open(p.DB())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -726,7 +727,7 @@ func TestRecoverCleansUpOrphanedWorktrees(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	d, err := db.Open(p.DB())
+	d, err := dbtest.Open(p.DB())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -754,7 +755,7 @@ func TestRecoverPreservesInterruptedCIMonitorWorktree(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	d, err := db.Open(p.DB())
+	d, err := dbtest.Open(p.DB())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -821,7 +822,7 @@ func TestSkipWorktreeCleanup_CIMonitorInterrupted(t *testing.T) {
 	if err := p.EnsureDirs(); err != nil {
 		t.Fatal(err)
 	}
-	d, err := db.Open(p.DB())
+	d, err := dbtest.Open(p.DB())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -925,7 +926,7 @@ func TestRecoverIsolatesGateRepoHooksPath(t *testing.T) {
 		t.Fatalf("seed poisoned config: %v: %s", err, out)
 	}
 
-	database, err := db.Open(p.DB())
+	database, err := dbtest.Open(p.DB())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -983,7 +984,7 @@ exit 0
 		t.Fatal(err)
 	}
 
-	database, err := db.Open(p.DB())
+	database, err := dbtest.Open(p.DB())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1018,7 +1019,7 @@ func TestRecoverOnStartup_FinalizesCommittedCI(t *testing.T) {
 			if err := p.EnsureDirs(); err != nil {
 				t.Fatal(err)
 			}
-			database, err := db.Open(p.DB())
+			database, err := dbtest.Open(p.DB())
 			if err != nil {
 				t.Fatal(err)
 			}

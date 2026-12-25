@@ -10,6 +10,7 @@ import (
 	_ "modernc.org/sqlite"
 
 	"github.com/kunchenguid/no-mistakes/internal/db"
+	"github.com/kunchenguid/no-mistakes/internal/db/dbtest"
 	"github.com/kunchenguid/no-mistakes/internal/paths"
 	"github.com/kunchenguid/no-mistakes/internal/pipeline"
 	"github.com/kunchenguid/no-mistakes/internal/types"
@@ -25,7 +26,7 @@ func newHandoffFixtureWithPRState(t *testing.T, ready, nullPRState bool) (*db.DB
 	if err := p.EnsureDirs(); err != nil {
 		t.Fatal(err)
 	}
-	database, err := db.Open(p.DB())
+	database, err := dbtest.Open(p.DB())
 	if err != nil {
 		t.Fatal(err)
 	}

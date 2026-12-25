@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/kunchenguid/no-mistakes/internal/db"
+	"github.com/kunchenguid/no-mistakes/internal/db/dbtest"
 	"github.com/kunchenguid/no-mistakes/internal/paths"
 )
 
@@ -25,7 +25,7 @@ func stepDiffFixture(t *testing.T, contents string) (*RunManager, string) {
 	if err := p.EnsureDirs(); err != nil {
 		t.Fatal(err)
 	}
-	database, err := db.Open(p.DB())
+	database, err := dbtest.Open(p.DB())
 	if err != nil {
 		t.Fatal(err)
 	}

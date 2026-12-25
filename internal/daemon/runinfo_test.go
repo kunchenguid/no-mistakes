@@ -5,12 +5,13 @@ import (
 	"testing"
 
 	"github.com/kunchenguid/no-mistakes/internal/db"
+	"github.com/kunchenguid/no-mistakes/internal/db/dbtest"
 	"github.com/kunchenguid/no-mistakes/internal/ipc"
 	"github.com/kunchenguid/no-mistakes/internal/types"
 )
 
 func TestRunToInfoIncludesImmutableSubmittedHead(t *testing.T) {
-	d, err := db.Open(filepath.Join(t.TempDir(), "test.db"))
+	d, err := dbtest.Open(filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
@@ -64,7 +65,7 @@ func TestRunToInfoIncludesImmutableSubmittedHead(t *testing.T) {
 }
 
 func TestRunToInfoKeepsCIOverrideReasonCISpecific(t *testing.T) {
-	d, err := db.Open(filepath.Join(t.TempDir(), "test.db"))
+	d, err := dbtest.Open(filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,7 +86,7 @@ func TestRunToInfoKeepsCIOverrideReasonCISpecific(t *testing.T) {
 }
 
 func TestStepToInfoIncludesFixSummaries(t *testing.T) {
-	d, err := db.Open(filepath.Join(t.TempDir(), "test.db"))
+	d, err := dbtest.Open(filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
@@ -120,7 +121,7 @@ func TestStepToInfoIncludesFixSummaries(t *testing.T) {
 }
 
 func TestStepToInfoLabelsCombinedHousekeepingScope(t *testing.T) {
-	d, err := db.Open(filepath.Join(t.TempDir(), "test.db"))
+	d, err := dbtest.Open(filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
@@ -153,7 +154,7 @@ func TestStepToInfoLabelsCombinedHousekeepingScope(t *testing.T) {
 }
 
 func TestStepToInfoNoFixSummariesWithoutFixRounds(t *testing.T) {
-	d, err := db.Open(filepath.Join(t.TempDir(), "test.db"))
+	d, err := dbtest.Open(filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}

@@ -169,6 +169,7 @@ func assertServiceTelemetryTransport(t *testing.T, env map[string]string, enable
 		"NO_MISTAKES_UMAMI_WEBSITE_ID=synthetic-test",
 		"NM_HOME=" + t.TempDir(),
 		"HOME=" + t.TempDir(),
+		raceExitNow,
 	}
 	for key, value := range env {
 		if key != "HOME" {
