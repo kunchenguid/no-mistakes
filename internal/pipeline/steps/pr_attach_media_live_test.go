@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -16,19 +15,15 @@ import (
 	"github.com/kunchenguid/no-mistakes/internal/types"
 )
 
-// This integration driver uses the production renderer, SQLite, git publication,
-// and an installed gh. The wrapper records argv and execs gh without substituting
-// its response. No agent, uploader, forge, or credential is mocked.
-func TestPRMediaOptOutWithRealGH(t *testing.T) {
-	realGH, err := exec.LookPath("gh")
-	if err != nil {
-		t.Skip("live credential-boundary check needs gh on PATH")
-	}
+// This integration driver uses the production renderer, SQLite and git
+// publication. Its gh records argv and answers as a signed-out gh does; the
+// installed one falls back to the system keyring even with an emptied config.
+func TestPRMediaOptOutAsksForNoCredential(t *testing.T) {
 	home := t.TempDir()
 	bin := t.TempDir()
 	calls := filepath.Join(home, "gh-calls.txt")
-	wrapper := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$NM_MEDIA_GH_CALLS\"\nexec \"$NM_MEDIA_REAL_GH\" \"$@\"\n"
-	if err := os.WriteFile(filepath.Join(bin, "gh"), []byte(wrapper), 0o755); err != nil {
+	signedOut := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$NM_MEDIA_GH_CALLS\"\necho 'no oauth token found for github.com' >&2\nexit 1\n"
+	if err := os.WriteFile(filepath.Join(bin, "gh"), []byte(signedOut), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("HOME", home)
@@ -40,7 +35,6 @@ func TestPRMediaOptOutWithRealGH(t *testing.T) {
 	t.Setenv("GH_HOST", "github.com")
 	t.Setenv("GH_PROMPT_DISABLED", "1")
 	t.Setenv("NM_MEDIA_GH_CALLS", calls)
-	t.Setenv("NM_MEDIA_REAL_GH", realGH)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	evidence := os.Getenv("NM_ATTACH_MEDIA_EVIDENCE")
 
@@ -119,12 +113,12 @@ func TestPRMediaOptOutWithRealGH(t *testing.T) {
 				t.Errorf("missing local-path fallback: %s", markdown)
 			}
 			if tc.attach && !strings.Contains(strings.Join(logs, "\n"), "skipping GitHub media attachments for 3 pending file(s)") {
-				t.Errorf("enabled control did not encounter real credential refusal: %v", logs)
+				t.Errorf("enabled control did not encounter the credential refusal: %v", logs)
 			}
 			if got := gitCmd(t, sctx.WorkDir, "status", "--porcelain"); got != "" {
 				t.Errorf("publication dirtied code branch: %s", got)
 			}
-			transcript := fmt.Sprintf("Scenario: %s\nGlobal config:\n%s\nRepo config:\n%s\ngh invocations (real binary, isolated empty credentials):\n%s\nProduct log:\n%s\nPublished evidence tree:\n%s\n\nGenerated PR testing markdown:\n%s\n", tc.name, globalYAML, repoYAML, recorded, strings.Join(logs, "\n"), remoteState, markdown)
+			transcript := fmt.Sprintf("Scenario: %s\nGlobal config:\n%s\nRepo config:\n%s\ngh invocations (signed out):\n%s\nProduct log:\n%s\nPublished evidence tree:\n%s\n\nGenerated PR testing markdown:\n%s\n", tc.name, globalYAML, repoYAML, recorded, strings.Join(logs, "\n"), remoteState, markdown)
 			t.Log(transcript)
 			if evidence != "" {
 				if err := os.WriteFile(filepath.Join(evidence, tc.name+".txt"), []byte(transcript), 0o644); err != nil {

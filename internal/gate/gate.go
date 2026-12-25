@@ -445,7 +445,7 @@ func removeRepoWorktrees(d *db.DB, p *paths.Paths, repo *db.Repo) {
 	runs, err := d.GetRunsByRepo(repo.ID)
 	if err != nil {
 		slog.Warn("failed to list runs while removing worktrees during eject", "repo_id", repo.ID, "error", err)
-		os.RemoveAll(defaultDir)
+		worktrees.RemoveAll(defaultDir)
 		return
 	}
 	var recorded []string
@@ -463,9 +463,9 @@ func removeRepoWorktrees(d *db.DB, p *paths.Paths, repo *db.Repo) {
 	}
 	sweepRunWorktrees(p.WorktreesDir(), sweepable, "eject")
 
-	os.RemoveAll(defaultDir)
+	worktrees.RemoveAll(defaultDir)
 	for _, path := range recorded {
-		if err := os.RemoveAll(path); err != nil {
+		if err := worktrees.RemoveAll(path); err != nil {
 			slog.Warn("failed to remove run worktree during eject", "path", path, "error", err)
 		}
 	}

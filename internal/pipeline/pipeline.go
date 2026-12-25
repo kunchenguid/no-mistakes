@@ -39,6 +39,7 @@ type StepContext struct {
 	Config           *config.Config
 	ForgeContext     *forgecontext.Context
 	DB               *db.DB
+	ValidationStamp  *db.ValidationStamp
 	Log              func(string) // discrete log line (newline-terminated, user-visible + file)
 	LogChunk         func(string) // raw streaming chunk (user-visible + file)
 	LogFile          func(string) // file-only log callback (not shown to user)
@@ -77,6 +78,9 @@ type StepContext struct {
 	CarriedFindings  string
 	PreviousFindings string // JSON findings selected for the current fix round
 	DeferredFindings string // JSON findings left unselected when the current fix round began
+	// RepairDecided marks a repair whose selected checks a DispatchResolver
+	// already judged.
+	RepairDecided bool
 	// DeliveryRetry is true when this run continues a run that already pushed,
 	// so no step may publish new commits.
 	DeliveryRetry bool
@@ -268,6 +272,19 @@ type ApprovalGateReconciler interface {
 // parked on something the action does not answer must be left alone.
 type ApprovalGateResumer interface {
 	ResumeApprovalGate(sctx *StepContext, findingsJSON string) (action types.ApprovalAction, resume bool, err error)
+}
+
+// ApprovalContinuer is implemented by a step whose parked gate can be answered
+// with approve or skip while the step's own source of truth is still moving:
+// the answer dismisses the findings on the gate, and the step goes back to
+// monitoring instead of completing. The CI step uses it for an early
+// review-bot round, so approving the bot's comments never ends the monitoring
+// of checks that are still running. It must be read-only toward the forge and
+// the repository, and may record the dismissal on the step before it returns
+// true. False completes the step as an ordinary approve or skip does, so a step
+// that cannot read its source of truth must not take false as the safe answer.
+type ApprovalContinuer interface {
+	ContinueAfterApproval(sctx *StepContext, findingsJSON string) bool
 }
 
 // ApprovalOverrideVerifier preserves unresolved conditions when ActionApprove

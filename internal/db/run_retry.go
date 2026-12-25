@@ -58,6 +58,21 @@ func (d *DB) getRunRetry(query, id string) (*RunRetry, error) {
 	return r, nil
 }
 
+func (d *DB) ClearRunResume(id, evidenceDir string) error {
+	tx, err := d.sql.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`DELETE FROM run_retries WHERE run_id = ?`, id); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE runs SET evidence_dir = ?, review_approved_head_sha = NULL WHERE id = ?`, evidenceDir, id); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 // DeleteRun removes a run record with every row that cascades from it. A
 // retry refused at launch uses it so the refused continuation never becomes
 // the branch's latest run.

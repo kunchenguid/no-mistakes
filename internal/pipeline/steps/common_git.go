@@ -2,12 +2,17 @@ package steps
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 	"time"
 
 	"github.com/kunchenguid/no-mistakes/internal/agent"
+	"github.com/kunchenguid/no-mistakes/internal/branchsync"
+	"github.com/kunchenguid/no-mistakes/internal/db"
 	"github.com/kunchenguid/no-mistakes/internal/git"
 	"github.com/kunchenguid/no-mistakes/internal/pipeline"
 	"github.com/kunchenguid/no-mistakes/internal/safeurl"
@@ -71,6 +76,46 @@ func resolveBranchBaseSHA(ctx context.Context, sctx *pipeline.StepContext, fallb
 		return "", err
 	}
 	return baseSHA, nil
+}
+
+func ResolveValidationStamp(sctx *pipeline.StepContext) (*db.ValidationStamp, error) {
+	branch := effectivePRBaseBranch(sctx)
+	if err := fetchRunUpstreamBranch(sctx.Ctx, sctx, branch); err != nil {
+		return nil, err
+	}
+	return validationStampForFetchedBase(sctx.Ctx, sctx, branch)
+}
+
+func validationStampForFetchedBase(ctx context.Context, sctx *pipeline.StepContext, branch string) (*db.ValidationStamp, error) {
+	tip, err := git.Run(ctx, sctx.WorkDir, "rev-parse", "--verify", runIntegrationRef(sctx, branch)+"^{commit}")
+	if err != nil {
+		return nil, err
+	}
+	head, err := git.HeadSHA(ctx, sctx.WorkDir)
+	if err != nil {
+		return nil, err
+	}
+	if sctx.Config == nil || len(sctx.Config.ReplayGlobalYAML) == 0 || len(sctx.Config.ReplayRepoYAML) == 0 {
+		return nil, fmt.Errorf("validation configuration unavailable")
+	}
+	configJSON, err := json.Marshal([]any{sctx.Config, sctx.Run.PiProfile, sctx.Run.ReviewerProfile})
+	if err != nil {
+		return nil, err
+	}
+	digest := sha256.Sum256(configJSON)
+	remote := "origin"
+	if sctx.Run.Integration != nil {
+		remote = sctx.Run.Integration.Remote
+	}
+	url := resolveUpstreamURL(sctx)
+	if url == "" {
+		return nil, fmt.Errorf("validation destination unavailable")
+	}
+	return &db.ValidationStamp{
+		HeadSHA: head, Destination: remote + ":" + branchsync.TargetFingerprint(url),
+		BaseRef: branch, BaseSHA: tip, TrustedConfigSHA: sctx.Config.TrustedConfigSHA,
+		ConfigDigest: hex.EncodeToString(digest[:]),
+	}, nil
 }
 
 // mergeBaseWithRunBranch uses the ref fetched for this run. A selected branch
@@ -239,6 +284,9 @@ func fetchRunUpstreamBranch(ctx context.Context, sctx *pipeline.StepContext, bra
 	}
 
 	err := fetchRunUpstreamBranchInner(ctx, sctx, branch)
+	if err == nil && sctx.Config != nil && sctx.Config.RerunResume && branch == effectivePRBaseBranch(sctx) {
+		sctx.ValidationStamp, _ = validationStampForFetchedBase(ctx, sctx, branch)
+	}
 	if err != nil && errors.Is(context.Cause(ctx), ErrFetchTimeout) {
 		return fmt.Errorf("%w after %s: %v", ErrFetchTimeout, fetchUpstreamTimeout, err)
 	}

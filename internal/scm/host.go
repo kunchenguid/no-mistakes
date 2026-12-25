@@ -203,6 +203,11 @@ type Check struct {
 	// it can never be true for a genuine test or lint failure, whose job cleared
 	// setup and failed a later step.
 	PreRunFailure bool
+	// Optional is set only when the provider positively reports that the pull
+	// request can merge without this check. The zero value means required or
+	// unknown, so anything that relaxes handling for optional checks fails
+	// closed on a provider that reports nothing.
+	Optional bool
 	// AwaitingApproval marks a check the provider is holding until a human
 	// approves it - GitHub holds a first-time contributor's workflows that
 	// way, concluding the run action_required without running a single job.

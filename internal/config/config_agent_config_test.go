@@ -89,6 +89,34 @@ func TestLoadGlobal_AgentConfigRejectsBadInput(t *testing.T) {
 	}
 }
 
+// TestLoadGlobal_InvalidEffortErrorOmitsValue covers agent_config, reviewer and
+// fallback efforts: the error names the field and valid choices, but never
+// repeats a value that could be a mis-pasted secret.
+func TestLoadGlobal_InvalidEffortErrorOmitsValue(t *testing.T) {
+	const value = "EXAMPLE-NOT-A-REAL-SECRET"
+	tests := []struct {
+		field string
+		yaml  string
+	}{
+		{"agent_config.codex", "agent_config:\n  codex:\n    effort: " + value + "\n"},
+		{"review_agents.reviewer", "review_agents: {reviewer: {agent: pi, effort: " + value + "}}\n"},
+		{"review_agents.reviewer.fallback[0]", "review_agents: {reviewer: {agent: pi, fallback: [{agent: codex, effort: " + value + "}]}}\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.field, func(t *testing.T) {
+			err := loadGlobalConfigError(t, tt.yaml)
+			if strings.Contains(err.Error(), value) {
+				t.Errorf("error echoes the invalid value: %v", err)
+			}
+			for _, want := range []string{tt.field, strings.Join(agentcfg.EffortNames(), ", ")} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error = %v, want it to mention %q", err, want)
+				}
+			}
+		})
+	}
+}
+
 func TestLoadGlobal_AgentConfigAcceptsExplicitACPTarget(t *testing.T) {
 	cfg := writeGlobalConfig(t, "agent_config:\n  acp:gemini:\n    model: gemini-3\n")
 	if got := cfg.AgentConfig["acp:gemini"]; got.Model != "gemini-3" {

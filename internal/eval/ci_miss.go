@@ -23,13 +23,14 @@ const goldSourceCIFalseNegative = "recorded-ci-false-negative"
 
 // isCIFalseNegativeCategory reports whether a CI finding category names a real
 // code defect Review could have caught: a failing check the provider attributes
-// to the job (ci-check) or a review bot's comment about the change
-// (ci-review-bot). A ci-transient failure is a provider/infra outcome no code
+// to the job (ci-check, or ci-report-only when the repository keeps it out of
+// automatic repair) or a review bot's comment about the change
+// (ci-review-bot, or ci-review-bot-report-only for a listed bot check). A ci-transient failure is a provider/infra outcome no code
 // change clears, and a merge conflict is not a defect Review reads for, so both
 // are excluded.
 func isCIFalseNegativeCategory(category string) bool {
 	switch category {
-	case types.FindingCategoryCICheck, types.FindingCategoryCIReviewBot:
+	case types.FindingCategoryCICheck, types.FindingCategoryCIReportOnly, types.FindingCategoryCIReviewBot, types.FindingCategoryCIReviewBotReportOnly:
 		return true
 	default:
 		return false
@@ -37,7 +38,8 @@ func isCIFalseNegativeCategory(category string) bool {
 }
 
 // CIFalseNegativesFromRun reads a finished run's persisted CI findings and
-// returns false-negative gold for every ci-check / ci-review-bot finding the
+// returns false-negative gold for every ci-check / ci-report-only /
+// ci-review-bot / ci-review-bot-report-only finding the
 // run surfaced, confirmed, and fixed.
 //
 // The CI step already persists its structured findings on each round
@@ -109,8 +111,13 @@ func CIFalseNegativesFromRun(database *db.DB, runID string) ([]FindingGold, erro
 		if err != nil {
 			continue
 		}
+		// A selected finding dispatch kept back was not what the repair fixed.
+		var withheld map[string]bool
+		if round.UserFindingsJSON != nil {
+			withheld = withheldIDs(*round.UserFindingsJSON)
+		}
 		for _, finding := range findings.Items {
-			if !isCIFalseNegativeCategory(finding.Category) {
+			if !isCIFalseNegativeCategory(finding.Category) || withheld[strings.TrimSpace(finding.ID)] {
 				continue
 			}
 			id := strings.TrimSpace(finding.ID)
@@ -128,6 +135,16 @@ func CIFalseNegativesFromRun(database *db.DB, runID string) ([]FindingGold, erro
 	return gold, nil
 }
 
+func withheldIDs(recorded string) map[string]bool {
+	ids := map[string]bool{}
+	for _, finding := range parseFindingItems(recorded) {
+		if finding.Withheld {
+			ids[strings.TrimSpace(finding.ID)] = true
+		}
+	}
+	return ids
+}
+
 func repairLandedAfter(rounds []*db.StepRound, selectedIndex int) bool {
 	if selectedIndex+1 >= len(rounds) {
 		return false
@@ -143,7 +160,7 @@ func repairLandedAfter(rounds []*db.StepRound, selectedIndex int) bool {
 // the run that triggered it.
 //
 // Skipped is true, with no error, when the run has no fixed ci-check /
-// ci-review-bot finding, or when its review did not pass green (there is no
+// ci-report-only / ci-review-bot finding, or when its review did not pass green (there is no
 // green review case to attach the misses to) - both are ordinary outcomes.
 func AutoIngestCIFalseNegatives(ctx context.Context, p *paths.Paths, database *db.DB, runID string) (IngestResult, bool, error) {
 	if p == nil || database == nil {

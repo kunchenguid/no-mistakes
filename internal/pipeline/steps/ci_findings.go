@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -33,6 +34,25 @@ type reviewBotCheck struct {
 	// observed under ci.review_bot_comments: always, and unlike a red check
 	// it produces nothing when the bot left no unresolved comment.
 	green bool
+	// reportOnly marks a listed, optional failing check: no unattended
+	// resolver sends its findings to the fixer.
+	reportOnly bool
+}
+
+func (c reviewBotCheck) finding(description string) Finding {
+	finding := Finding{
+		Severity:    types.FindingSeverityWarning,
+		Action:      types.ActionAskUser,
+		Category:    types.FindingCategoryCIReviewBot,
+		Check:       c.check.Name,
+		CheckID:     c.check.ProviderID,
+		Description: description,
+	}
+	if c.reportOnly {
+		finding.Category = types.FindingCategoryCIReviewBotReportOnly
+		finding.Description += reportOnlyNote
+	}
+	return finding
 }
 
 // ciIssues is one settled observation of the pull request: what the monitor
@@ -44,7 +64,9 @@ type ciIssues struct {
 	// requiredReviews is the trusted ci.required_reviews list; it alone
 	// enables an opt-in review bot.
 	requiredReviews []string
-	checks          []scm.Check
+	// reportOnly is the trusted ci.report_only_checks list.
+	reportOnly []string
+	checks     []scm.Check
 	// failing is the sorted list of fail-bucket check names. It may carry a
 	// name more than once when same-named checks fail together.
 	failing []string
@@ -58,6 +80,9 @@ type ciIssues struct {
 	behindBase bool
 	// reruns reports how many transient reruns this run spent on a check.
 	reruns func(string) int
+	// optionalSetupRerun reports whether a check's last rerun replaced an
+	// optional setup failure; a missing replacement carries no evidence itself.
+	optionalSetupRerun func(string) bool
 	// botComments are the unresolved review-thread comments left by
 	// registered review bots, fetched only when such a bot's check is red,
 	// or, under ci.review_bot_comments: always, when it completed green or
@@ -67,6 +92,10 @@ type ciIssues struct {
 	// whose check completed green or has not registered on the head yet
 	// (ci.review_bot_comments: always).
 	greenBots bool
+	// registeredBotsOnly drops the bots that have no check on the head, so a
+	// bot is read only for a head it has itself reported on
+	// (ci.review_bot_comments_early).
+	registeredBotsOnly bool
 }
 
 // ciObservationFindings converts one settled observation into findings, one
@@ -77,6 +106,9 @@ type ciIssues struct {
 //     auto-fix error: the repair half fetches its logs by provider identity and the fix
 //     agent, not this classifier, decides whether the code caused it (its
 //     no-code-change conclusion parks for a decision);
+//   - such a failing check that ci.report_only_checks names and the provider
+//     reports as optional is an ask-user warning instead, so it parks without
+//     an automatic fix round;
 //   - a merge conflict is an auto-fix error whose repair always revalidates;
 //   - a green PR behind a base that requires up-to-date branches takes the
 //     same rebase repair;
@@ -91,13 +123,15 @@ type ciIssues struct {
 //     warning, exactly as before findings existed: nothing a fix agent does
 //     can clear it.
 //
-// The classification reads provider structure only - bucket, state, the
-// check suite's app identity - never check names or log text, so it is as
-// trustworthy as the status API behind it. An empty app identity is never a
-// review bot.
+// Review bots are recognized from provider structure only - bucket, state, the
+// check suite's app identity - never from check names or log text, so that is
+// as trustworthy as the status API behind it. An empty app identity is never a
+// review bot. The one name match is ci.report_only_checks, exact, against the
+// trusted list.
 func ciObservationFindings(issues ciIssues) Findings {
 	var items []Finding
 	codeChecks := 0
+	reportOnly := 0
 	externalReviews := 0
 	var botChecks []reviewBotCheck
 	bots := scm.ReviewBotsFor(issues.requiredReviews)
@@ -114,7 +148,19 @@ func ciObservationFindings(issues ciIssues) Findings {
 			continue
 		}
 		if known {
-			botChecks = append(botChecks, reviewBotCheck{check: check, bot: bot})
+			botChecks = append(botChecks, reviewBotCheck{check: check, bot: bot, reportOnly: reportOnlyCheck(issues.reportOnly, check)})
+			continue
+		}
+		if reportOnlyCheck(issues.reportOnly, check) {
+			reportOnly++
+			items = append(items, Finding{
+				Severity:    types.FindingSeverityWarning,
+				Action:      types.ActionAskUser,
+				Category:    types.FindingCategoryCIReportOnly,
+				Check:       check.Name,
+				CheckID:     check.ProviderID,
+				Description: ciCheckDescription(check) + reportOnlyNote,
+			})
 			continue
 		}
 		codeChecks++
@@ -127,8 +173,24 @@ func ciObservationFindings(issues ciIssues) Findings {
 			Description: ciCheckDescription(check),
 		})
 	}
+	// A comment two checks of one app share belongs to the one that keeps
+	// normal handling.
+	slices.SortStableFunc(botChecks, func(a, b reviewBotCheck) int {
+		switch {
+		case a.reportOnly == b.reportOnly:
+			return 0
+		case a.reportOnly:
+			return 1
+		}
+		return -1
+	})
 	if issues.greenBots {
-		botChecks = append(botChecks, greenReviewBotChecks(bots, issues.checks)...)
+		for _, green := range greenReviewBotChecks(bots, issues.checks) {
+			if issues.registeredBotsOnly && green.check.Name == "" {
+				continue
+			}
+			botChecks = append(botChecks, green)
+		}
 	}
 	items = append(items, reviewBotFindings(issues.provider, botChecks, issues.botComments)...)
 	if issues.mergeConflict {
@@ -147,7 +209,7 @@ func ciObservationFindings(issues ciIssues) Findings {
 			Description: ciBehindBaseDescription,
 		})
 	}
-	transient, transientSummary := unresolvedTransientFindings(issues.unresolvedCancelled, issues.checks, issues.reruns)
+	transient, transientSummary := unresolvedTransientFindings(issues.unresolvedCancelled, issues.checks, issues.reruns, issues.reportOnly, issues.optionalSetupRerun)
 	items = append(items, transient...)
 
 	var parts []string
@@ -160,6 +222,11 @@ func ciObservationFindings(issues ciIssues) Findings {
 		parts = append(parts, "1 CI check failing")
 	default:
 		parts = append(parts, fmt.Sprintf("%d CI checks failing", codeChecks))
+	}
+	if reportOnly == 1 {
+		parts = append(parts, "1 report-only CI check failing")
+	} else if reportOnly > 1 {
+		parts = append(parts, fmt.Sprintf("%d report-only CI checks failing", reportOnly))
 	}
 	if issues.mergeConflict {
 		parts = append(parts, "PR has merge conflicts with the base branch")
@@ -174,6 +241,33 @@ func ciObservationFindings(issues ciIssues) Findings {
 		parts = append(parts, transientSummary)
 	}
 	return Findings{Summary: strings.Join(parts, "; "), Items: items}
+}
+
+const reportOnlyNote = " - report-only (ci.report_only_checks), so no automatic fix"
+
+// reportOnlyCheck requires the provider's own word that the check is optional:
+// a standing list must never hide a failure that blocks the merge. A setup
+// failure counts even once it is bucketed as cancelled for the rerun policy; a
+// check that was only cancelled has not failed.
+func reportOnlyCheck(names []string, check scm.Check) bool {
+	return (check.Failing() || check.PreRunFailure) && check.Optional && slices.Contains(names, check.Name)
+}
+
+func reportOnlyChecks(sctx *pipeline.StepContext) []string {
+	if sctx.Config == nil {
+		return nil
+	}
+	return sctx.Config.CI.ReportOnlyChecks
+}
+
+// logListedRequiredChecks says why a listed failure was not treated as
+// report-only; without it the setting looks ignored.
+func logListedRequiredChecks(sctx *pipeline.StepContext, checks []scm.Check) {
+	for _, check := range checks {
+		if (check.Failing() || check.PreRunFailure) && !check.Optional && slices.Contains(reportOnlyChecks(sctx), check.Name) {
+			sctx.Log(fmt.Sprintf("warning: %q is listed in ci.report_only_checks but the provider does not report it as optional, so it keeps normal handling", check.Name))
+		}
+	}
 }
 
 // ciObservationOutcome is the step outcome for a settled observation. A
@@ -275,16 +369,9 @@ func reviewBotFindings(provider scm.Provider, checks []reviewBotCheck, comments 
 			if url := strings.TrimSpace(comment.URL); i < attached && url != "" {
 				body += " - " + url
 			}
-			candidates = append(candidates, Finding{
-				Severity:    types.FindingSeverityWarning,
-				Action:      types.ActionAskUser,
-				Category:    types.FindingCategoryCIReviewBot,
-				Check:       checked.check.Name,
-				CheckID:     checked.check.ProviderID,
-				File:        comment.Path,
-				Line:        comment.Line,
-				Description: fmt.Sprintf("%s: %s", strings.TrimSpace(comment.Author), body),
-			})
+			finding := checked.finding(fmt.Sprintf("%s: %s", strings.TrimSpace(comment.Author), body))
+			finding.File, finding.Line = comment.Path, comment.Line
+			candidates = append(candidates, finding)
 		}
 		incompleteReview := checked.check.ExternalReview != "" && checked.check.State != "UNRESOLVED_FINDINGS"
 		if checked.green || matched && !incompleteReview {
@@ -305,14 +392,7 @@ func reviewBotFindings(provider scm.Provider, checks []reviewBotCheck, comments 
 		default:
 			description += " - no unresolved review comments were found, so decide whether to proceed"
 		}
-		candidates = append(candidates, Finding{
-			Severity:    types.FindingSeverityWarning,
-			Action:      types.ActionAskUser,
-			Category:    types.FindingCategoryCIReviewBot,
-			Check:       checked.check.Name,
-			CheckID:     checked.check.ProviderID,
-			Description: description,
-		})
+		candidates = append(candidates, checked.finding(description))
 	}
 	findingSize := func(item Finding) int {
 		raw, _ := json.Marshal(item)
@@ -333,22 +413,30 @@ func reviewBotFindings(provider scm.Provider, checks []reviewBotCheck, comments 
 	if omitted == 0 {
 		return items
 	}
-	marker := Finding{
-		Severity:    types.FindingSeverityWarning,
-		Action:      types.ActionAskUser,
-		Category:    types.FindingCategoryCIReviewBot,
-		Check:       checks[0].check.Name,
-		CheckID:     checks[0].check.ProviderID,
-		Description: fmt.Sprintf("%d more review-bot findings were omitted from this gate; read them on the pull request", omitted),
+	// An unattended resolver waits only for a report-only finding it can see, so
+	// the marker stands in for any it omits.
+	marker := func() Finding {
+		finding := Finding{
+			Severity:    types.FindingSeverityWarning,
+			Action:      types.ActionAskUser,
+			Category:    types.FindingCategoryCIReviewBot,
+			Check:       checks[0].check.Name,
+			CheckID:     checks[0].check.ProviderID,
+			Description: fmt.Sprintf("%d more review-bot findings were omitted from this gate; read them on the pull request", omitted),
+		}
+		rest := candidates[len(items):]
+		if i := slices.IndexFunc(rest, func(item Finding) bool { return types.IsReportOnlyCategory(item.Category) }); i >= 0 {
+			finding.Category, finding.Check, finding.CheckID = rest[i].Category, rest[i].Check, rest[i].CheckID
+		}
+		return finding
 	}
-	for len(items) > 0 && (len(items) >= maxReviewBotCommentFindings || bytesUsed+findingSize(marker) > maxReviewBotObservationBytes) {
+	for len(items) > 0 && (len(items) >= maxReviewBotCommentFindings || bytesUsed+findingSize(marker()) > maxReviewBotObservationBytes) {
 		last := items[len(items)-1]
 		items = items[:len(items)-1]
 		bytesUsed -= findingSize(last)
 		omitted++
-		marker.Description = fmt.Sprintf("%d more review-bot findings were omitted from this gate; read them on the pull request", omitted)
 	}
-	return append(items, marker)
+	return append(items, marker())
 }
 
 // clipUTF8 shortens s to at most limit bytes without splitting a character,
@@ -368,7 +456,7 @@ func reviewBotSummary(items []Finding) string {
 	byCheck := map[string]int{}
 	var order []string
 	for _, item := range items {
-		if item.Category != types.FindingCategoryCIReviewBot {
+		if !types.IsReviewBotCategory(item.Category) {
 			continue
 		}
 		if _, ok := byCheck[item.Check]; !ok {
@@ -484,14 +572,191 @@ func (s *CIStep) greenReviewBotFindings(sctx *pipeline.StepContext, host scm.Hos
 	if err != nil {
 		return Findings{}, err
 	}
-	return ciObservationFindings(ciIssues{
+	findings := ciObservationFindings(ciIssues{
 		provider:        host.Provider(),
 		requiredReviews: requiredReviews(sctx),
 		checks:          checks,
 		reruns:          s.transientReruns.used,
 		botComments:     comments,
 		greenBots:       true,
-	}), nil
+	})
+	if s.continueForMergeability {
+		findings = s.withoutDismissed(findings)
+	}
+	return findings, nil
+}
+
+// reviewBotCommentsEarly reports whether ci.review_bot_comments_early asks the
+// CI step to surface a review bot's comments while other checks still run.
+func reviewBotCommentsEarly(sctx *pipeline.StepContext) bool {
+	return sctx.Config != nil && sctx.Config.CI.ReviewBotCommentsEarly
+}
+
+// completedReviewBotChecks returns the registered review-bot checks that have
+// completed on this head and that the current ci.review_bot_comments policy
+// reads: a failing one always, a passing or skipped one only under always.
+// A bot with no check on the head yet is never returned, because its
+// unresolved threads can belong to an earlier head.
+func completedReviewBotChecks(sctx *pipeline.StepContext, checks []scm.Check) []scm.Check {
+	bots := scm.ReviewBotsFor(requiredReviews(sctx))
+	var completed []scm.Check
+	for _, check := range checks {
+		if _, ok := scm.ReviewBotForCheck(bots, check); !ok {
+			continue
+		}
+		switch {
+		case check.Failing():
+			completed = append(completed, check)
+		case reviewBotCommentsAlways(sctx) && (check.Bucket == scm.CheckBucketPass || check.Bucket == scm.CheckBucketSkip):
+			completed = append(completed, check)
+		}
+	}
+	return completed
+}
+
+// earlyReviewBotFindings is the observation under
+// ci.review_bot_comments_early while other checks are still running: the
+// unresolved comments of the registered review bots whose own check completed
+// on this head, read through readReviewBotComments and classified by
+// ciObservationFindings exactly as the settled observation does. Empty when
+// no such bot has completed or it left nothing to decide. Only the bot checks
+// are observed: any other check that fails later gets its own round once it
+// completes.
+func (s *CIStep) earlyReviewBotFindings(sctx *pipeline.StepContext, host scm.Host, pr *scm.PR, checks []scm.Check) (Findings, error) {
+	completed := completedReviewBotChecks(sctx, checks)
+	if len(completed) == 0 {
+		return Findings{}, nil
+	}
+	comments, err := readReviewBotComments(sctx, host, pr)
+	if err != nil {
+		return Findings{}, err
+	}
+	var failing []string
+	for _, check := range completed {
+		if check.Failing() {
+			failing = append(failing, check.Name)
+		}
+	}
+	sort.Strings(failing)
+	findings := ciObservationFindings(ciIssues{
+		provider:           host.Provider(),
+		requiredReviews:    requiredReviews(sctx),
+		reportOnly:         reportOnlyChecks(sctx),
+		checks:             completed,
+		failing:            failing,
+		reruns:             s.transientReruns.used,
+		botComments:        comments,
+		greenBots:          reviewBotCommentsAlways(sctx),
+		registeredBotsOnly: true,
+	})
+	return s.withoutDismissed(findings), nil
+}
+
+func (s *CIStep) withoutDismissed(findings Findings) Findings {
+	if len(s.earlyDismissed) == 0 || len(findings.Items) == 0 {
+		return findings
+	}
+	open := make([]Finding, 0, len(findings.Items))
+	for _, item := range findings.Items {
+		if !s.earlyDismissed[earlyFindingKey(item)] {
+			open = append(open, item)
+		}
+	}
+	if len(open) == len(findings.Items) {
+		return findings
+	}
+	findings.Items = open
+	if len(open) == 0 {
+		return Findings{}
+	}
+	return findings
+}
+
+func earlyFindingKey(item Finding) string {
+	return fmt.Sprintf("%s\x00%s\x00%d\x00%s", item.Check, item.File, item.Line, item.Description)
+}
+
+// ContinueAfterApproval keeps the CI step monitoring when an operator approves
+// or skips an early review-bot round: the answer dismisses those comments for
+// the early observation only, and any other check that is still running, has
+// failed, or cannot be read gets its own round from the settled observation.
+// The step completes as an ordinary approve or skip only for a gate that is
+// not made of review-bot findings alone, or when the live checks were read for
+// this head, every check other than a review bot's has completed green, and
+// mergeability does not still need a round. A conflict keeps the monitor
+// running so that round runs. A behind base that ci.rebase_behind repairs, or
+// an unresolved or failed mergeability read, does so only when no review bot's
+// check is red.
+func (s *CIStep) ContinueAfterApproval(sctx *pipeline.StepContext, findingsJSON string) bool {
+	if !reviewBotCommentsEarly(sctx) {
+		return false
+	}
+	parsed, err := types.ParseFindingsJSON(findingsJSON)
+	if err != nil || len(parsed.Items) == 0 {
+		return false
+	}
+	for _, item := range parsed.Items {
+		if !types.IsReviewBotCategory(item.Category) {
+			return false
+		}
+	}
+	settled, mergeabilityHeld := s.otherChecksSettledGreen(sctx)
+	if settled {
+		return false
+	}
+	if s.earlyDismissed == nil {
+		s.earlyDismissed = map[string]bool{}
+	}
+	for _, item := range parsed.Items {
+		s.earlyDismissed[earlyFindingKey(item)] = true
+	}
+	s.continueForMergeability = mergeabilityHeld
+	return true
+}
+
+func (s *CIStep) monitoringAfterEarlyApproval() bool {
+	return len(s.earlyDismissed) > 0
+}
+
+// otherChecksSettledGreen reports whether every check other than a review
+// bot's has completed green. mergeabilityHeld is true only in that case, when
+// observeMergeability still requires a conflict round or, with no red review
+// bot check, a behind-base round or another read.
+func (s *CIStep) otherChecksSettledGreen(sctx *pipeline.StepContext) (settled bool, mergeabilityHeld bool) {
+	if sctx.Run == nil || sctx.Run.PRURL == nil {
+		return false, false
+	}
+	host, _ := buildHost(sctx, resolvedProvider(sctx))
+	if host == nil || host.Available(sctx.Ctx) != nil {
+		return false, false
+	}
+	prURL := strings.TrimSpace(*sctx.Run.PRURL)
+	prNumber, err := scm.ExtractPRNumber(prURL)
+	if err != nil {
+		return false, false
+	}
+	pr := &scm.PR{Number: prNumber, URL: prURL, HeadSHA: sctx.Run.HeadSHA}
+	checks, _, moved, err := getCIChecks(sctx.Ctx, host, pr)
+	if err != nil || moved {
+		return false, false
+	}
+	if hasExecutingPendingChecks(checks) {
+		return false, false
+	}
+	bots := scm.ReviewBotsFor(requiredReviews(sctx))
+	redBot := false
+	for _, check := range checks {
+		if !check.Failing() {
+			continue
+		}
+		if _, isBot := scm.ReviewBotForCheck(bots, check); !isBot {
+			return false, false
+		}
+		redBot = true
+	}
+	_, conflict, behind, known, mergeErr := observeMergeability(sctx.Ctx, host, pr)
+	held := conflict || !redBot && (mergeErr != nil || !known || behind && sctx.Config != nil && sctx.Config.CI.RebaseBehind)
+	return !held, held
 }
 
 // reviewBotCommentsReadFailureOutcome parks the step when, under

@@ -48,7 +48,7 @@ That deterministic rerun sits strictly before the agent rounds described above:
 1. Every check finishes and at least one has failed.
 2. If all of those failures are provider-attributed checks, the pull request has no merge conflict, and the configured budget authorizes it, each one is re-run and the monitor keeps polling. No `auto_fix.ci` attempt is consumed.
 3. When such a detected provider-attributed outcome is the only remaining issue, a check with no authorized or outstanding rerun pauses for a decision without consuming an `auto_fix.ci` attempt.
-4. Every other failure becomes an `auto-fix` finding on its first observation and enters the `auto_fix.ci` loop through the same executor loop described above. A red check from a supported review bot (Greptile, or CodeRabbit or GitHub Copilot when opted in through [`ci.required_reviews`](/no-mistakes/reference/repo-config/#cirequired_reviews)) becomes `ask-user` findings instead, one per unresolved review comment, so the bot's opinion parks for a decision rather than spending a fix round. GitLab's check and comment behavior is described in the [CI step reference](/no-mistakes/reference/pipeline-steps/#ci).
+4. Every other failure, except a non-required check listed in [`ci.report_only_checks`](/no-mistakes/reference/repo-config/#cireport_only_checks), becomes an `auto-fix` finding on its first observation and enters the `auto_fix.ci` loop through the same executor loop described above. A red check from a supported review bot (Greptile, or CodeRabbit or GitHub Copilot when opted in through [`ci.required_reviews`](/no-mistakes/reference/repo-config/#cirequired_reviews)) becomes `ask-user` findings instead, one per unresolved review comment, so the bot's opinion parks for a decision rather than spending a fix round. GitLab's check and comment behavior is described in the [CI step reference](/no-mistakes/reference/pipeline-steps/#ci).
 
 [`ci.rerun_transient`](/no-mistakes/reference/repo-config/#cirerun_transient) owns the budget, the exact classification, and every case that skips the rerun.
 
@@ -123,6 +123,8 @@ Each execution of a step (initial run or follow-up auto-fix run) is recorded as 
 A round stores its findings, duration, any selected finding IDs and whether that selection came from the user or auto-fix filtering, the merged finding payload actually sent to the fix agent for that round, and any one-line fix summary from that execution.
 That merged payload can include per-finding user notes and user-authored findings added from the TUI or AXI interface.
 AXI status uses the same round history and the persisted auto-fix limit to show the active fix attempt, for example `auto-fix 1/3` or `fix 2`.
+The `auto-fix N/M` label counts only rounds whose selection came from the automatic fix loop, so it matches the executor's limit.
+A fix you start yourself is counted only in the `fix N` total, not against the automatic limit.
 The step log records a marker when each automatic or user-triggered fix round starts.
 The generated PR can surface this recorded evidence; the [pipeline steps reference](/no-mistakes/reference/pipeline-steps/#pr) owns the PR body composition and size-limit contract.
 The full round history remains available in the run log.

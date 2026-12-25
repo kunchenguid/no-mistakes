@@ -48,6 +48,9 @@ test_agent_timeout: "30m"
 
 daemon_connect_timeout: "3s"
 
+daemon:
+  service_manager: auto # or: never
+
 branch_sync_remote_timeout: "60s"
 
 gate_reconcile_interval: "2m"
@@ -86,6 +89,7 @@ ci:
   rerun_transient: 0
   revalidate_repairs: false
   review_bot_comments: on_failure # or: always
+  review_bot_comments_early: false
   rebase_behind: false
   carry_review_on_replay: false
   release_after_checks_pass: false
@@ -127,6 +131,7 @@ test:
     commit_message: "no-mistakes: evidence for {{.Branch}} (run {{.RunID}})"
     retention: 336h
     max_runs: 200
+    # publish: false # Keep test evidence on this machine whatever a repository opts in to
 
 providers:
   github:
@@ -248,6 +253,8 @@ Default native binary names when no override is set:
 | `copilot`  | `copilot`  |
 | `antigravity` | `agy`      |
 
+For `rovodev`, an override whose file name is `rovo` (for example `rovo` on your `PATH` or `/Users/you/.local/bin/rovo`, and `rovo.exe`, `rovo.cmd` or `rovo.bat` on Windows; `~` is not expanded) runs the Rovo CLI as `rovo serve` instead of `acli rovodev serve`.
+
 ### agent_config
 
 Model and reasoning effort per agent, in one common spelling. no-mistakes maps each field down to whatever mechanism that harness actually uses, so you no longer have to know each CLI's own flag.
@@ -295,7 +302,7 @@ Neither version receives model flags in the launch command, because `opencode se
 
 An entry may also declare `quota_provider`, the quota-axi provider ID used as routing input when `quota_routing.enabled` is on. It does not set a harness option. See [quota-aware routing](#quota_routing) for provider defaults, Pi's explicit-provider requirement, and account selection.
 
-`rovodev` and `antigravity` have no mechanism no-mistakes can set - `acli rovodev serve` plus its REST session API take no model parameter, and the `agy` CLI parses flags strictly - so setting `model` or `effort` for them is a config error. An entry containing only `quota_provider` is valid. Reach for [`agent_args_override`](#agent_args_override) there if your build of the CLI accepts a flag. Reasoning effort is likewise unavailable for ACP targets: no-mistakes drives them through `acpx`, which exposes `--model` but no effort surface. acpx also accepts only the model ids a target advertises over ACP; for `devin` that is a subset of `devin models list`, and [`acp_registry_overrides`](#acp_registry_overrides) is the escape hatch for the rest.
+`rovodev` and `antigravity` have no mechanism no-mistakes can set - `acli rovodev serve` (or `rovo serve`) plus its REST session API take no model parameter, and the `agy` CLI parses flags strictly - so setting `model` or `effort` for them is a config error. An entry containing only `quota_provider` is valid. Reach for [`agent_args_override`](#agent_args_override) there if your build of the CLI accepts a flag. Reasoning effort is likewise unavailable for ACP targets: no-mistakes drives them through `acpx`, which exposes `--model` but no effort surface. acpx also accepts only the model ids a target advertises over ACP; for `devin` that is a subset of `devin models list`, and [`acp_registry_overrides`](#acp_registry_overrides) is the escape hatch for the rest.
 
 `agent_config` is global-only. Like `agent_args_override`, it decides which model runs with your credentials, so an `agent_config` block in a repository's `.no-mistakes.yaml` is ignored. For first-class ACP aliases, `cursor` and `acp:cursor` share a profile, as do `devin` and `acp:devin`: the selected spelling's entry wins when both are configured; otherwise the other spelling's entry applies. This also applies to review-agent profiles.
 
@@ -742,6 +749,26 @@ A hang cut by the default invocation budget can qualify. A non-default agent tim
 
 Fix rounds, review-answer/coverage continuations, conflict resolution, custom gates, Intent and Push/PR/CI delivery are not replayed or retried. This budget is separate from `auto_fix`, is not replenished by approval rounds, and is disabled for the remainder of a run resumed after daemon recovery; a later agent crash fails that step normally. It does not continue a terminal run: [`axi retry`](/reference/cli/#axi-retry) is the separate manual continuation, using the shared `agent_invocation` cause and its own checkpoint proofs. Timeout cuts do not acquire that cause, and parser rejections remain terminal. It is global-only: repository config and environment variables cannot enable it.
 
+### rerun_resume
+
+Opt-in: let [`no-mistakes rerun`](/no-mistakes/reference/cli/#no-mistakes-rerun) continue the branch's latest run from its failed step instead of validating from step 1, when nothing that step's predecessors validated has changed. The default `false` keeps every rerun a full validation.
+
+|         |                  |
+| ------- | ---------------- |
+| Type    | boolean          |
+| Default | `false`          |
+
+It applies to a run that never pushed and that either failed in Review, Test, Document or Lint for any cause - a failing test or lint, a timeout, an agent error - or was superseded while one of those steps ran or waited at its gate, including by the rerun itself. `axi run`'s rerun fallback after an up-to-date push resumes the same way. The new run carries every step before the failed one, restarts the failed step from the beginning with round trigger `retry`, and runs every later step normally, through the same continuation as [`axi retry`](/no-mistakes/reference/cli/#no-mistakes-axi-retry): it records `retry_of`, inherits the failed run's intent, and copies or shares its Review conversation and Test evidence.
+
+Each carried step's validation stamp must exactly match the replacement run's own resolved values:
+
+- **Head**: the head SHA that step validated.
+- **Destination and base**: the destination remote and the live-resolved target base branch ref and SHA, including non-default and selected integration bases.
+- **Configuration**: the trusted configuration SHA and a digest of the effective configuration and Pi/reviewer profiles.
+- **Evidence**: for a carried Test, the current evidence-directory digest must match the digest recorded when that Test completed.
+
+Any missing, unreadable or different proof means full validation from step 1. The source head must still be verified and preserved in the gate, and the rerun must keep the source intent (or adopt it), with no `--skip` or verification plan. A run with any skipped step also validates from step 1; a Review failure before its first round can resume when its predecessors' stamps match. The daemon log records the resume or full-validation decision and any failed proof. While enabled, each passed step records its validation stamp, and each Review round also records the configuration provenance [`eval.capture_provenance`](#eval) records. It is global-only: repository config and environment variables cannot enable it.
+
 ### max_concurrent_runs
 
 Opt-in cap on how many pipeline runs execute at once on this machine. When the cap is reached, newly submitted runs wait in the queue in submission order with their run row pending, and start as running runs finish, fail, or are cancelled, instead of all starting at once and competing for host memory and CPU.
@@ -912,6 +939,36 @@ Maximum time a CLI client waits for an existing daemon socket to accept a connec
 
 Accepts any positive Go `time.ParseDuration` string. Overridable per-invocation with the `NM_DAEMON_CONNECT_TIMEOUT` environment variable; see [Environment Variables](/no-mistakes/reference/environment/#nm_daemon_connect_timeout).
 
+### daemon.service_manager
+
+Whether no-mistakes may run the daemon as a per-user service (systemd on Linux, launchd on macOS, Task Scheduler on Windows).
+
+|         |                 |
+| ------- | --------------- |
+| Type    | `string`        |
+| Values  | `auto`, `never` |
+| Default | `auto`          |
+
+- `auto` installs and starts the service, and falls back to a detached daemon if that fails.
+- `never` always starts a detached daemon and never installs a service.
+
+Set `never` when the service manager you can reach is not the one you want the daemon to run under. Inside a distrobox or toolbox container, for example, `systemctl --user` talks to the host, so an installed unit would run the daemon on the host with the host's tools:
+
+```yaml
+daemon:
+  service_manager: never
+```
+
+If a service is already installed for this `NM_HOME`, run `no-mistakes daemon restart` once after setting `never`. The restart stops the service, removes its definition, and starts a detached daemon. Until then a daemon that is already running stays as it is.
+
+If the service cannot be stopped, for example because the service manager is not reachable from a container that shares your home directory, the detached daemon still starts but the service definition is kept, and the command prints a warning that names the definition it kept: the unit or plist path, or the scheduled task name on Windows. The service manager may start that service again, so run `no-mistakes daemon restart` where it is reachable, such as on the host, to finish removing it. That leaves the detached daemon running there; to move it into the container, run `no-mistakes daemon restart` again inside the container.
+
+If no service manager runs this service, for example on a machine or in a container image without systemd, there is nowhere to run that restart. Only in that case, delete the named definition by hand to stop the warning.
+
+A detached daemon is not started at login or restarted after a crash; the next command that needs the daemon starts it. To go back, set `auto` and run `no-mistakes daemon restart`.
+
+A host and a container that share `NM_HOME` also share this setting. Global-only: there is no matching field in a repository's `.no-mistakes.yaml`. Any other value is rejected when the config loads, and the daemon does not start until it is fixed.
+
 ### branch_sync_remote_timeout
 
 Maximum time guarded branch synchronization (`sync`, `axi sync`, and the TUI's sync action) waits for each remote Git operation - `ls-remote` or `fetch` - before remote verification fails closed and synchronization is refused.
@@ -1051,8 +1108,11 @@ Retention for leftover run-worktree directories under the default `<NM_HOME>/wor
 | -------------------- | -------- | ---------------- | ------------------------------------------------------------------------------ |
 | `worktree.retention` | `string` | `24h`            | How long a leftover run worktree survives; `unlimited`/`none`/`off`/`never` or a non-positive duration disables the bound |
 | `worktree.max_runs`  | `int`    | `20`             | How many leftover worktree directories survive regardless of age; `0` disables the bound |
+| `worktree.awaiting_agent_ttl` | `string` | off | How long a run may stay parked at a gate with no response before it is cancelled; unset, `off`/`none`/`never`/`unlimited`, or a non-positive duration keeps waiting indefinitely |
 
 A run's own worktree is already removed the instant its pipeline finishes, so this budget is a safety net rather than the normal path: it only ever governs the directory left behind by a `git worktree remove` failure (for example a vendored `.git` nested somewhere under a large `node_modules` tree) or a [protected-path](/no-mistakes/reference/repo-config/#protected_paths) refusal that later became removable. Without it, a leftover like that survived indefinitely on a long-running daemon that never restarts, since the crash-recovery sweep that also reclaims it (see the daemon's [worktree cleanup](/no-mistakes/concepts/daemon/#what-it-does)) runs only at startup.
+
+A run parked at a gate waiting for the driving agent's response is still running, so retention never touches its worktree. When the agent that drove it is gone, nothing answers and the worktree stays. Set `worktree.awaiting_agent_ttl` (for example `168h`) to bound that wait: the daemon checks about once a minute, and a run whose current park is older than the limit is cancelled as [`axi abort`](/no-mistakes/reference/cli/#no-mistakes-axi-abort) would, with the reason `cancelled: awaiting_agent_timeout`. A response ends the current wait; if the run parks again, that new park starts a fresh clock. A daemon restart does not reset the timestamp. Before cancelling, the run's head is kept reachable (it is already the pushed head, or it is anchored at `refs/no-mistakes/recover/<run id>` in the gate repository), and a run whose worktree has uncommitted changes, or whose head cannot be anchored, is left running with its worktree and reported once per park in the daemon log. The setting is re-read on every check, so changing it needs no restart.
 
 This reap runs after every finished run and again at daemon startup, the same cadence `test.evidence.retention` uses. Only the default `<NM_HOME>/worktrees` tree is bounded; a checkout you placed with [`worktree_roots`](#worktree_roots) is your own directory, and only the directories no-mistakes' own run records name there are ever touched, per that section's rules.
 
@@ -1155,6 +1215,22 @@ ci:
 ```
 
 A value in the trusted repository config overrides this global value. An unrecognized value fails the config rather than falling back to the default.
+
+### ci.review_bot_comments_early
+
+The operator-level fallback for [`ci.review_bot_comments_early`](/no-mistakes/reference/repo-config/#cireview_bot_comments_early), whose per-repository reference owns the semantics and the trust boundary.
+
+| | |
+|---|---|
+| Type | `bool` |
+| Default | `false` |
+
+```yaml
+ci:
+  review_bot_comments_early: true
+```
+
+An explicit value in the trusted repository config overrides this value in either direction.
 
 ### ci.rebase_behind
 
@@ -1612,12 +1688,12 @@ If the default evidence directory also overlaps a worktree placement, run creati
 
 A run records its evidence directory at creation. A later change to `evidence_dir` does not retarget that run. A run recorded before this setting existed keeps resolving through `test.evidence.local_root`.
 
-For GitLab image uploads from that run directory, see [Pull request](/no-mistakes/reference/pipeline-steps/#pull-request).
+For GitLab image uploads from that run directory, see [Pull request](/no-mistakes/reference/pipeline-steps/#pr).
 
 ### test.evidence
 
 Test-step evidence storage settings.
-By default, evidence artifacts are written to `<NM_HOME>/evidence/<run-id>`. [`evidence_dir`](#evidence_dir) moves that parent for new runs. On GitHub.com/GHEC, supported image and video artifacts are also uploaded when the PR is rendered; see `attach_media` below.
+By default, evidence artifacts are written to `<NM_HOME>/evidence/<run-id>`. [`evidence_dir`](#evidence_dir) moves that parent for new runs. The publication and rendering settings below are subject to the [global evidence opt-out](#keeping-evidence-on-this-machine).
 
 |      |          |
 | ---- | -------- |
@@ -1635,6 +1711,7 @@ By default, evidence artifacts are written to `<NM_HOME>/evidence/<run-id>`. [`e
 | `test.evidence.link_base_url` | `string` | unset                    | Opt-in `http(s)` base for links to locally served evidence; see [Evidence links](#evidence-links) (global-only) |
 | `test.evidence.retention`     | `string` | `336h` (14 days)         | How long a run's evidence survives; `unlimited`/`none`/`off`/`never` or a non-positive duration disables the bound |
 | `test.evidence.max_runs`      | `int`    | `200`                    | How many run directories survive regardless of age; `0` disables the bound |
+| `test.evidence.publish`       | `bool`   | `true`                   | Set `false` to keep test evidence on this machine whatever a repository opts in to; see [Keeping evidence on this machine](#keeping-evidence-on-this-machine) (global-only) |
 
 `compact: true` preserves the compact PR Testing section. Set `compact: false` to opt into inline screenshot/GIF previews, video embeds, visible log/text blocks, individual test-command bullets, and a summary bullet. Both modes retain inspectable artifact links alongside previews when published links are available. This presentation setting does not enable uploads or evidence publication; for commit-pinned inline images, also enable `store_in_repo`.
 
@@ -1642,11 +1719,11 @@ Non-compact sections are taller and can approach GitHub's PR body size limit soo
 
 The test step always collects evidence outside the worktree, so artifacts never enter the branch under validation.
 On GitHub.com and GitHub Enterprise Cloud, image and video artifacts that pass GitHub's attach rules (png, jpg, jpeg, gif, webp, svg, mp4, mov, webm; images at most 10 MiB and videos at most 100 MiB) are uploaded to GitHub user-attachments when the PR body is rendered, unless `attach_media` is false. Setting `attach_media: false` disables uploads even when `store_in_repo: true`; evidence-branch publication and its commit-pinned links remain enabled.
-The same setting gates GitLab evidence uploads, which require explicit `attach_media: true` in global or repository config. For the GitLab Evidence section, including its behavior without uploads, see [Pull request](/no-mistakes/reference/pipeline-steps/#pull-request).
-GitHub uploads need the raw GitHub token, which the PR step reads once per PR render with `gh auth token`; when that read fails, the step logs one line and skips every remaining upload in that render instead of asking again per file. If your `gh` sits behind a credential vault or disclosure gate that prompts before it releases the token, set `attach_media: false` so the PR step never asks for it.
+The same setting gates GitLab evidence uploads, which require explicit `attach_media: true` in global or repository config. For the GitLab Evidence section, including its behavior without uploads, see [Pull request](/no-mistakes/reference/pipeline-steps/#pr).
+GitHub uploads need the raw GitHub token, which the PR step reads once per PR render with `gh auth token`. When that read fails, the step logs one line and skips every remaining upload in that render. If your credential vault prompts for the token, `attach_media: false` avoids the upload prompt unless the repository overrides it. Use the [global evidence opt-out](#keeping-evidence-on-this-machine) to prevent uploads across repositories.
 For GitHub attachments, the testing section embeds the returned image markdown or bare video URL so remote reviewers can open the media. Upload is fail-closed: any error, unsupported type, oversize file, GitHub Enterprise Server, non-GitHub forge, or GitHub App/Actions token falls back to the configured evidence presentation rather than a dead attachment URL. Published evidence retains commit-pinned links, with previews when `compact: false`; unpublished local artifacts follow [Evidence links](#evidence-links). Text artifacts remain inline or collapsible according to `compact`.
 When `store_in_repo` is true for a GitHub repository, the PR step copies that directory onto `branch` under `<dir>/<branch-slug>` in the code branch's push-target repository (the fork when fork routing is configured), pushes it, and links the artifacts from the pull request body.
-Published text files get the same home-directory redaction as the PR title and body, so a path under the operator's home is committed with that part rewritten to `~`. Before that, the run's worktree root, and any path into another run worktree under `<NM_HOME>/worktrees/<repo-id>/<run-id>`, is rewritten to `{run-worktree}` (a bare `<NM_HOME>/worktrees` or `<NM_HOME>/worktrees/<repo-id>` to `{worktrees}`), because the repo id is a hash of the local checkout path and `NM_HOME` may sit outside the home directory. Binary and visual artifacts are published as written, and the local evidence files are never changed.
+Published text files get the same home-directory redaction as the PR title and body, so a path under the operator's home is committed with that part rewritten to `~`, and so is the account segment of a Nix per-user path such as `/etc/profiles/per-user/<user>`. Before that, the run's worktree root, and any path into another run worktree under `<NM_HOME>/worktrees/<repo-id>/<run-id>`, is rewritten to `{run-worktree}` (a bare `<NM_HOME>/worktrees` or `<NM_HOME>/worktrees/<repo-id>` to `{worktrees}`), because the repo id is a hash of the local checkout path and `NM_HOME` may sit outside the home directory. Binary and visual artifacts are published as written, and the local evidence files are never changed.
 When both `attach_media` and `store_in_repo` apply, the testing section carries the user-attachments embed in addition to the commit-pinned git link.
 The branch is an orphan: it shares no history with your code branches, so evidence never reaches the default branch. Links use the evidence commit rather than the branch, so they keep resolving after later runs.
 Branch slashes become nested directories, unsafe branch characters are replaced, and an empty branch slug falls back to the run ID.
@@ -1654,8 +1731,21 @@ Branch slashes become nested directories, unsafe branch characters are replaced,
 `commit_message` supports literal text and two placeholders: `{{.Branch}}` (the code branch name) and `{{.RunID}}` (the run ID). It follows the same template restrictions, size limits, and unsafe-character rules as [`commit.fix_message`](#commitfix_message); an invalid template fails configuration loading, and a subject that fails validation at publish time leaves the evidence unpublished.
 The publisher never force-pushes. It appends to the fetched evidence-branch tip with a fast-forward push, retries one lost race, and refuses to use the run branch, default branch, or an existing branch whose tip lacks the `.no-mistakes-evidence` marker.
 Publication is also refused when the remote cannot be read or pushed, an artifact exceeds 64 MiB, a run exceeds 500 files or 256 MiB, or another writer wins the retry. The PR body then keeps its local rendering instead of adding links that would not resolve.
-Evidence-branch publication currently supports GitHub links only. On other providers, no evidence branch is pushed. GitLab image uploads are independent of these publication settings; see [Pull request](/no-mistakes/reference/pipeline-steps/#pull-request).
+Evidence-branch publication currently supports GitHub links only. On other providers, no evidence branch is pushed. GitLab image uploads are independent of `store_in_repo`. See [Pull request](/no-mistakes/reference/pipeline-steps/#pr).
 Enabling this pushes a branch to your remote, so pick a `branch` name your CI workflows do not build.
+
+#### Keeping evidence on this machine
+
+Set `test.evidence.publish: false` in your global config to keep local evidence files off pull requests even when a repository enables publication. A repository can override your global `store_in_repo: false` or `attach_media: false`, but it cannot set or override `publish`. As with [`intent.publish_intent`](#intent), `true` and an omitted key both leave the other publication settings in control.
+
+The opt-out applies to every run on this machine.
+
+- No evidence branch is pushed, and no media is uploaded to GitHub or GitLab.
+- The PR renderer omits local file citations, links generated from `link_base_url`, and inline excerpts from evidence files or artifact `content`. Only artifacts with their own HTTP or HTTPS `url` or a file in the run's head commit retain their usual presentation. A file present only in the worktree does not qualify.
+- The testing summary, verdict, scenario table, tested commands, and findings are still published as the agent wrote them, under the redaction every PR body already gets. They can still quote output or name this run's evidence directory.
+- The PR step log says what it skipped and names this setting, so a skip does not read as a failed publication.
+
+Evidence is still collected locally, and `evidence_dir`, `local_root`, `retention`, and `max_runs` work as before. Evidence that an earlier run already published stays published.
 
 #### Local storage and cleanup
 
@@ -1674,18 +1764,18 @@ Reaping runs after each finished run and again at daemon startup. An upgraded da
 
 #### Evidence links
 
-`link_base_url` is opt-in and unset by default, and unset changes nothing: PR bodies render exactly as they do today. Set it to an absolute `http` or `https` URL when you serve the evidence parent (`evidence_dir`, or `local_root` when that is unset) over HTTP yourself, for example a synced folder behind a web server with its own access control. Local evidence references then render as markdown links to `<link_base_url>/<run-id>/<file>`, mirroring the served layout `<evidence parent>/<run-id>/<file>`, so a reviewer opens a screenshot in a new tab instead of copying a local path out of the description:
+`link_base_url` is unset by default and has no effect under the [global evidence opt-out](#keeping-evidence-on-this-machine). Set it to an absolute `http` or `https` URL when you serve the evidence parent (`evidence_dir`, or `local_root` when that is unset) over HTTP yourself, for example a synced folder behind a web server with its own access control. Local evidence references then render as markdown links to `<link_base_url>/<run-id>/<file>`, mirroring the served layout `<evidence parent>/<run-id>/<file>`.
 
 - In the Testing section, each local evidence file reference (an image, binary, or over-budget artifact that was neither published nor uploaded) becomes `- Evidence: [label](<link_base_url>/<run-id>/<file>)`, on every provider and in both `compact` presentations.
 - In the scenario table, every complete reference to a file that exists under the run's evidence directory becomes a link: a name relative to that directory (nested paths and names with spaces included) or an absolute path inside it; unrelated words remain plain text, and a reference the cell already carries as a Markdown link, image, autolink, or bare URL is left exactly as written. A code span holding known evidence files renders each as a link without the backticks, preserving separators and other words; a code span without a known evidence file is left as written. Embedded transcripts retain their inline contents and gain a `Source` link in compact details or an `Evidence` link in expanded presentation.
-- For GitLab's separate `## Evidence` section, see [Pull request](/no-mistakes/reference/pipeline-steps/#pull-request).
+- For GitLab's separate `## Evidence` section, see [Pull request](/no-mistakes/reference/pipeline-steps/#pr).
 - In Testing artifact entries, `link_base_url` applies to local-file mentions under the evidence root where no remote link exists; it never overrides an explicit artifact URL, a successful upload, or a published evidence-branch link. Scenario-table references use the configured base independently of those artifact entries.
 
 `link_base_url` links evidence files in the evidence list lines, the scenario table’s Evidence column, transcript sources, and the GitLab Evidence section; free-form prose such as the testing summary, tested details, and artifact descriptions is left as written.
 
 Surrounding whitespace and trailing slashes are trimmed; an empty value disables the setting. A value that is not an absolute `http(s)` URL, contains whitespace after trimming, carries credentials, or has a query or fragment fails configuration loading, in the global file and in a pushed repository copy alike. Hosting, access control, and how long the served copy survives are yours; the pipeline never checks that a link resolves, and `retention` still bounds the local copy. The setting is global-only like `local_root`: a repository cannot choose where a PR's evidence links point, so a valid `test.evidence.link_base_url` in `.no-mistakes.yaml` is ignored.
 
-The publication fields are global defaults. Repo config can override `store_in_repo`, `attach_media`, `compact`, `dir`, and `commit_message`; it can override `branch` only through the trusted default-branch copy. `local_root`, `retention`, `max_runs`, and `link_base_url` are global-only: a repository does not get to name a filesystem path this machine's daemon writes to, set the retention budget for a directory every repository on the machine shares, or choose where a PR's evidence links point.
+The publication fields are global defaults. Repo config can override `store_in_repo`, `attach_media`, `compact`, `dir`, and `commit_message`; it can override `branch` only through the trusted default-branch copy. `local_root`, `retention`, `max_runs`, `link_base_url`, and `publish` are global-only: a repository does not get to name a filesystem path this machine's daemon writes to, set the retention budget for a directory every repository on the machine shares, choose where a PR's evidence links point, or lift the operator's refusal to publish. A repository value for `publish` is ignored.
 
 `test.evidence.retention` and `test.evidence.max_runs` also bound `<NM_HOME>/logs/<run-id>` (per-run step logs), reaped on the same cadence rather than through a second config surface for the same kind of per-run diagnostic artifact.
 
@@ -1706,7 +1796,7 @@ Local review-evaluation corpus settings for [`no-mistakes eval`](/no-mistakes/re
 
 `capture_provenance` is what makes a review pass replayable at all. It is recorded when the round is written and cannot be added afterwards, because the pinned configuration is a point-in-time snapshot, so a run reviewed with it off can never be captured later.
 
-`auto_capture` collects without any command: when an eligible run finishes, its decided review rounds become cases and fixed `ci-check` and `ci-review-bot` findings become Review false negatives. It does nothing while `capture_provenance` is off. Collection runs after the pipeline has already reported its outcome and can never change it; a failure is logged and nothing else. The [Evaluation toolkit](/no-mistakes/reference/eval/#how-cases-are-collected) owns eligibility and labeling details.
+`auto_capture` collects without any command: when an eligible run finishes, its decided review rounds become cases and fixed `ci-check`, `ci-report-only`, `ci-review-bot` and `ci-review-bot-report-only` findings become Review false negatives. It does nothing while `capture_provenance` is off. Collection runs after the pipeline has already reported its outcome and can never change it; a failure is logged and nothing else. The [Evaluation toolkit](/no-mistakes/reference/eval/#how-cases-are-collected) owns eligibility and labeling details.
 
 `max_cases` sets the retention target enforced after automatic collection. When it is exceeded the oldest unprotected cases are dropped first. A case with a replay in progress or recorded candidate replays is protected, so the corpus can remain above the target rather than invalidate a comparison you have spent tokens on. Cases from the same repository share one local object pool, so a case costs its own records plus the objects its commits introduced rather than a copy of the repository.
 

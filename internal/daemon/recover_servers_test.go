@@ -96,9 +96,10 @@ func TestReapOrphanedServers_SkipsWizardOwnedRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	startedAt := time.Now().UTC()
-	const ownerPID = 54321
+	serverPID := foreignPID(12345)
+	ownerPID := foreignPID(54321)
 	path := writePIDRecord(t, p.ServerPIDsDir(), "opencode-wizard.json", agent.ServerPIDInfo{
-		PID:            12345,
+		PID:            serverPID,
 		Owner:          agent.ServerPIDOwnerWizard,
 		OwnerPID:       ownerPID,
 		OwnerStartedAt: startedAt,
@@ -144,10 +145,12 @@ func TestReapOrphanedServers_ReapsWizardOwnedRecordWhenOwnerPIDReused(t *testing
 		t.Fatal(err)
 	}
 	startedAt := time.Date(2026, 4, 20, 10, 0, 0, 0, time.UTC)
+	serverPID := foreignPID(12345)
+	ownerPID := foreignPID(54321)
 	path := writePIDRecord(t, p.ServerPIDsDir(), "opencode-wizard-reused.json", agent.ServerPIDInfo{
-		PID:            12345,
+		PID:            serverPID,
 		Owner:          agent.ServerPIDOwnerWizard,
-		OwnerPID:       54321,
+		OwnerPID:       ownerPID,
 		OwnerStartedAt: startedAt,
 		Agent:          "opencode",
 		StartedAt:      startedAt,
@@ -158,7 +161,7 @@ func TestReapOrphanedServers_ReapsWizardOwnedRecordWhenOwnerPIDReused(t *testing
 	oldTerminate := terminateOrphanProcessGroupFunc
 	processRunningFunc = func(pid int) (bool, error) {
 		switch pid {
-		case 54321, 12345:
+		case ownerPID, serverPID:
 			return true, nil
 		default:
 			t.Fatalf("unexpected pid %d", pid)
@@ -167,9 +170,9 @@ func TestReapOrphanedServers_ReapsWizardOwnedRecordWhenOwnerPIDReused(t *testing
 	}
 	processStartTimeFunc = func(pid int) (time.Time, error) {
 		switch pid {
-		case 54321:
+		case ownerPID:
 			return startedAt.Add(time.Hour), nil
-		case 12345:
+		case serverPID:
 			return startedAt, nil
 		default:
 			t.Fatalf("unexpected pid %d", pid)
@@ -178,7 +181,7 @@ func TestReapOrphanedServers_ReapsWizardOwnedRecordWhenOwnerPIDReused(t *testing
 	}
 	terminated := 0
 	terminateOrphanProcessGroupFunc = func(pid int) error {
-		if pid != 12345 {
+		if pid != serverPID {
 			t.Fatalf("unexpected pid %d", pid)
 		}
 		terminated++
@@ -269,13 +272,14 @@ func TestOtherDaemonAlive_TrueWhenLivenessCheckErrors(t *testing.T) {
 	if err := p.EnsureDirs(); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(p.PIDFile(), []byte("12345"), 0o644); err != nil {
+	otherPID := foreignPID(12345)
+	if err := os.WriteFile(p.PIDFile(), []byte(fmt.Sprintf("%d", otherPID)), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
 	old := processRunningFunc
 	processRunningFunc = func(pid int) (bool, error) {
-		if pid != 12345 {
+		if pid != otherPID {
 			t.Fatalf("unexpected pid %d", pid)
 		}
 		return false, fmt.Errorf("transient failure")
@@ -320,11 +324,12 @@ func TestOtherDaemonAlive_FalseWhenPIDReusedByNewerProcess(t *testing.T) {
 	if err := p.EnsureDirs(); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(p.PIDFile(), []byte("12345"), 0o644); err != nil {
+	otherPID := foreignPID(12345)
+	if err := os.WriteFile(p.PIDFile(), []byte(fmt.Sprintf("%d", otherPID)), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	recordedStart := time.Date(2026, 4, 20, 10, 0, 0, 0, time.UTC)
-	pidData, err := json.Marshal(daemonPIDFile{PID: 12345, StartedAt: recordedStart})
+	pidData, err := json.Marshal(daemonPIDFile{PID: otherPID, StartedAt: recordedStart})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -335,13 +340,13 @@ func TestOtherDaemonAlive_FalseWhenPIDReusedByNewerProcess(t *testing.T) {
 	oldRunning := processRunningFunc
 	oldStartTime := processStartTimeFunc
 	processRunningFunc = func(pid int) (bool, error) {
-		if pid != 12345 {
+		if pid != otherPID {
 			t.Fatalf("unexpected pid %d", pid)
 		}
 		return true, nil
 	}
 	processStartTimeFunc = func(pid int) (time.Time, error) {
-		if pid != 12345 {
+		if pid != otherPID {
 			t.Fatalf("unexpected pid %d", pid)
 		}
 		return recordedStart.Add(time.Hour), nil
@@ -361,7 +366,8 @@ func TestOtherDaemonAlive_FalseWhenLegacyPIDFileMatchesReusedPID(t *testing.T) {
 	if err := p.EnsureDirs(); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(p.PIDFile(), []byte("12345"), 0o644); err != nil {
+	otherPID := foreignPID(12345)
+	if err := os.WriteFile(p.PIDFile(), []byte(fmt.Sprintf("%d", otherPID)), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	mtime := time.Date(2026, 4, 20, 10, 0, 0, 0, time.UTC)
@@ -372,13 +378,13 @@ func TestOtherDaemonAlive_FalseWhenLegacyPIDFileMatchesReusedPID(t *testing.T) {
 	oldRunning := processRunningFunc
 	oldStartTime := processStartTimeFunc
 	processRunningFunc = func(pid int) (bool, error) {
-		if pid != 12345 {
+		if pid != otherPID {
 			t.Fatalf("unexpected pid %d", pid)
 		}
 		return true, nil
 	}
 	processStartTimeFunc = func(pid int) (time.Time, error) {
-		if pid != 12345 {
+		if pid != otherPID {
 			t.Fatalf("unexpected pid %d", pid)
 		}
 		return mtime.Add(time.Hour), nil
@@ -398,7 +404,8 @@ func TestOtherDaemonAlive_FalseWhenLegacyPIDFileTouchedNearLivePID(t *testing.T)
 	if err := p.EnsureDirs(); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(p.PIDFile(), []byte("12345"), 0o644); err != nil {
+	otherPID := foreignPID(12345)
+	if err := os.WriteFile(p.PIDFile(), []byte(fmt.Sprintf("%d", otherPID)), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	mtime := time.Date(2026, 4, 20, 10, 0, 0, 0, time.UTC)
@@ -410,13 +417,13 @@ func TestOtherDaemonAlive_FalseWhenLegacyPIDFileTouchedNearLivePID(t *testing.T)
 	oldStartTime := processStartTimeFunc
 	oldHealth := daemonHealthCheck
 	processRunningFunc = func(pid int) (bool, error) {
-		if pid != 12345 {
+		if pid != otherPID {
 			t.Fatalf("unexpected pid %d", pid)
 		}
 		return true, nil
 	}
 	processStartTimeFunc = func(pid int) (time.Time, error) {
-		if pid != 12345 {
+		if pid != otherPID {
 			t.Fatalf("unexpected pid %d", pid)
 		}
 		return mtime.Add(time.Second), nil
@@ -440,7 +447,8 @@ func TestOtherDaemonAlive_TrueWhenLegacyPIDFileMatchesResponsiveDaemon(t *testin
 	if err := p.EnsureDirs(); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(p.PIDFile(), []byte("12345"), 0o644); err != nil {
+	otherPID := foreignPID(12345)
+	if err := os.WriteFile(p.PIDFile(), []byte(fmt.Sprintf("%d", otherPID)), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	mtime := time.Date(2026, 4, 20, 10, 0, 0, 0, time.UTC)
@@ -453,13 +461,13 @@ func TestOtherDaemonAlive_TrueWhenLegacyPIDFileMatchesResponsiveDaemon(t *testin
 	oldStartTime := processStartTimeFunc
 	oldHealth := daemonHealthCheck
 	processRunningFunc = func(pid int) (bool, error) {
-		if pid != 12345 {
+		if pid != otherPID {
 			t.Fatalf("unexpected pid %d", pid)
 		}
 		return true, nil
 	}
 	processStartTimeFunc = func(pid int) (time.Time, error) {
-		if pid != 12345 {
+		if pid != otherPID {
 			t.Fatalf("unexpected pid %d", pid)
 		}
 		return startedAt, nil
@@ -481,8 +489,8 @@ func TestOtherDaemonAlive_TrueWhenLegacyPIDFileMatchesResponsiveDaemon(t *testin
 	if err != nil {
 		t.Fatalf("read upgraded pid file: %v", err)
 	}
-	if record.PID != 12345 {
-		t.Fatalf("upgraded pid = %d, want 12345", record.PID)
+	if record.PID != otherPID {
+		t.Fatalf("upgraded pid = %d, want %d", record.PID, otherPID)
 	}
 	if !record.StartedAt.Equal(startedAt.UTC()) {
 		t.Fatalf("upgraded started_at = %v, want %v", record.StartedAt, startedAt.UTC())
@@ -494,8 +502,9 @@ func TestOtherDaemonAlive_TrueWhenDaemonStartTimeMatchesRecord(t *testing.T) {
 	if err := p.EnsureDirs(); err != nil {
 		t.Fatal(err)
 	}
+	otherPID := foreignPID(12345)
 	recordedStart := time.Date(2026, 4, 20, 10, 0, 0, 0, time.UTC)
-	pidData, err := json.Marshal(daemonPIDFile{PID: 12345, StartedAt: recordedStart})
+	pidData, err := json.Marshal(daemonPIDFile{PID: otherPID, StartedAt: recordedStart})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -506,13 +515,13 @@ func TestOtherDaemonAlive_TrueWhenDaemonStartTimeMatchesRecord(t *testing.T) {
 	oldRunning := processRunningFunc
 	oldStartTime := processStartTimeFunc
 	processRunningFunc = func(pid int) (bool, error) {
-		if pid != 12345 {
+		if pid != otherPID {
 			t.Fatalf("unexpected pid %d", pid)
 		}
 		return true, nil
 	}
 	processStartTimeFunc = func(pid int) (time.Time, error) {
-		if pid != 12345 {
+		if pid != otherPID {
 			t.Fatalf("unexpected pid %d", pid)
 		}
 		return recordedStart.Add(time.Second), nil

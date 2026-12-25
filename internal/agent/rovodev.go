@@ -10,10 +10,12 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/kunchenguid/no-mistakes/internal/types"
 )
 
-// rovodevAgent starts a persistent HTTP server via `acli rovodev serve`
-// and sends requests via REST with SSE streaming.
+// rovodevAgent starts a persistent HTTP server via `acli rovodev serve`, or
+// `rovo serve` for the Rovo CLI, and sends requests via REST with SSE streaming.
 type rovodevAgent struct {
 	bin       string
 	extraArgs []string
@@ -94,7 +96,7 @@ func (a *rovodevAgent) ensureServer(ctx context.Context, cwd string, env []strin
 	if err != nil {
 		return "", fmt.Errorf("rovodev port: %w", err)
 	}
-	args := buildRovodevServeArgs(a.extraArgs, port)
+	args := buildRovodevServeArgs(a.bin, a.extraArgs, port)
 	srv, err := startServerWithPort(ctx, "rovodev", a.bin, args, cwd, "/healthcheck", port, a.overlay(), env)
 	if err != nil {
 		return "", fmt.Errorf("rovodev server: %w", err)
@@ -103,11 +105,15 @@ func (a *rovodevAgent) ensureServer(ctx context.Context, cwd string, env []strin
 	return srv.baseURL(), nil
 }
 
-// buildRovodevServeArgs builds `acli`'s serve argv with user-supplied extras
-// inserted after the "rovodev serve" subcommands and before the managed flags.
-func buildRovodevServeArgs(extraArgs []string, port int) []string {
+// buildRovodevServeArgs builds bin's serve argv with user-supplied extras
+// inserted after the serve subcommand and before the managed flags. `acli`
+// needs the "rovodev serve" subcommands; the Rovo CLI takes "serve" directly.
+func buildRovodevServeArgs(bin string, extraArgs []string, port int) []string {
 	args := make([]string, 0, len(extraArgs)+4)
-	args = append(args, "rovodev", "serve")
+	if !types.IsRovoCLIBinary(bin) {
+		args = append(args, "rovodev")
+	}
+	args = append(args, "serve")
 	args = append(args, extraArgs...)
 	args = append(args, "--disable-session-token", fmt.Sprintf("%d", port))
 	return args

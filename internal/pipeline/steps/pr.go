@@ -1033,6 +1033,8 @@ func (s *PRStep) buildPipelineSectionFor(sctx *pipeline.StepContext, provider sc
 		}
 		rounds[sr.ID] = r
 	}
+	links := publishRunEvidence(sctx)
+	attachments := s.attachRunEvidenceMedia(sctx, provider, steps, rounds)
 
 	policy := pipelineAttestationPolicy{}
 	if sctx.Config != nil {
@@ -1063,7 +1065,7 @@ func (s *PRStep) buildPipelineSectionFor(sctx *pipeline.StepContext, provider sc
 	if sctx.Config != nil {
 		compact = sctx.Config.Test.Evidence.Compact
 	}
-	testingMD = buildPRTestingSummary(steps, rounds, sctx.Repo.UpstreamURL, sctx.Run.HeadSHA, sctx.WorkDir, testEvidenceDir(sctx), publishRunEvidence(sctx), provider, s.attachRunEvidenceMedia(sctx, provider, steps, rounds), compact, evidenceLinkBase(sctx.Config))
+	testingMD = buildPRTestingSummary(steps, rounds, sctx.Repo.UpstreamURL, sctx.Run.HeadSHA, sctx.WorkDir, testEvidenceDir(sctx), links, provider, attachments, compact, evidenceLinkBase(sctx.Config))
 	evidenceMD = s.gitlabEvidenceSection(sctx, provider)
 	return pipelineMD, riskLine, testingMD, evidenceMD
 }

@@ -37,8 +37,10 @@ if [ ! -f "$NM_BIN" ]; then
   NM_BIN="$(command -v no-mistakes 2>/dev/null || echo no-mistakes)"
 fi
 GATE_DIR=$(git rev-parse --absolute-git-dir 2>/dev/null || :)
+# Git for Windows reports the native drive form (C:/Users/...); keep it, since
+# the pwd fallback would turn it into the MSYS form (/c/Users/...).
 case "$GATE_DIR" in
-  /*) ;;
+  /*|[A-Za-z]:/*) ;;
   *)
     HOOK_PATH=$0
     case "$HOOK_PATH" in
@@ -146,9 +148,11 @@ fi
 # rejected by the daemon ("invalid gate path: ."), so the pipeline never
 # starts. Prefer git's own absolute dir query (Git 2.13+, May 2017), then fall
 # back to the hook file's location so a poisoned PWD still cannot produce ".".
+# Git for Windows reports the native drive form (C:/Users/...); keep it, since
+# the pwd fallbacks would turn it into the MSYS form (/c/Users/...).
 GATE_DIR=$(git rev-parse --absolute-git-dir 2>/dev/null || :)
 case "$GATE_DIR" in
-  /*) ;;
+  /*|[A-Za-z]:/*) ;;
   *)
     HOOK_PATH=$0
     case "$HOOK_PATH" in
@@ -159,7 +163,7 @@ case "$GATE_DIR" in
     ;;
 esac
 case "$GATE_DIR" in
-  /*) ;;
+  /*|[A-Za-z]:/*) ;;
   *) GATE_DIR=$(/bin/pwd -P 2>/dev/null || pwd -P 2>/dev/null || pwd) ;;
 esac
 LOG="$GATE_DIR/notify-push.log"

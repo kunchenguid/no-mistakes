@@ -93,24 +93,25 @@ type fixRow struct {
 // stepView is a render-ready view of a single pipeline step, decoupled from
 // whether it came from the daemon (ipc) or the local database.
 type stepView struct {
-	ID               string
-	Name             string
-	Status           string
-	DurationMS       int64
-	WorkScope        string
-	FindingsJSON     string
-	FixSummaries     []string
-	StartedAt        *int64
-	RoundStartedAt   *int64
-	LastActivityAt   *int64
-	LastActivity     string
-	AgentPID         *int
-	RoundCount       int
-	FixRoundCount    int
-	AutoFixLimit     int
-	PendingFixSource string
-	QuietWarning     time.Duration
-	SkipReason       string
+	ID                string
+	Name              string
+	Status            string
+	DurationMS        int64
+	WorkScope         string
+	FindingsJSON      string
+	FixSummaries      []string
+	StartedAt         *int64
+	RoundStartedAt    *int64
+	LastActivityAt    *int64
+	LastActivity      string
+	AgentPID          *int
+	RoundCount        int
+	FixRoundCount     int
+	AutoFixRoundCount int
+	AutoFixLimit      int
+	PendingFixSource  string
+	QuietWarning      time.Duration
+	SkipReason        string
 }
 
 // runView is a render-ready view of a pipeline run.
@@ -170,20 +171,21 @@ func runViewFromIPC(r *ipc.RunInfo) runView {
 	}
 	for _, s := range r.Steps {
 		sv := stepView{
-			ID:               s.ID,
-			Name:             string(s.StepName),
-			Status:           string(s.Status),
-			FixSummaries:     s.FixSummaries,
-			StartedAt:        s.StartedAt,
-			RoundStartedAt:   s.RoundStartedAt,
-			LastActivityAt:   s.LastActivityAt,
-			AgentPID:         s.AgentPID,
-			RoundCount:       s.RoundCount,
-			FixRoundCount:    s.FixRoundCount,
-			AutoFixLimit:     s.AutoFixLimit,
-			PendingFixSource: s.PendingFixSource,
-			WorkScope:        s.WorkScope,
-			SkipReason:       s.SkipReason,
+			ID:                s.ID,
+			Name:              string(s.StepName),
+			Status:            string(s.Status),
+			FixSummaries:      s.FixSummaries,
+			StartedAt:         s.StartedAt,
+			RoundStartedAt:    s.RoundStartedAt,
+			LastActivityAt:    s.LastActivityAt,
+			AgentPID:          s.AgentPID,
+			RoundCount:        s.RoundCount,
+			FixRoundCount:     s.FixRoundCount,
+			AutoFixRoundCount: s.AutoFixRoundCount,
+			AutoFixLimit:      s.AutoFixLimit,
+			PendingFixSource:  s.PendingFixSource,
+			WorkScope:         s.WorkScope,
+			SkipReason:        s.SkipReason,
 		}
 		if s.LastActivity != nil {
 			sv.LastActivity = *s.LastActivity
@@ -434,15 +436,18 @@ func (s stepView) agentPIDString() string {
 
 func (s stepView) roundSummary() string {
 	if s.Status == string(types.StepStatusFixing) {
-		attempt := s.FixRoundCount
-		if s.PendingFixSource != "" {
-			attempt++
-		}
 		if s.PendingFixSource == db.RoundSelectionSourceAutoFix {
+			// The executor's budget counts only auto-fix selections, the pending one
+			// included: an operator-started fix also carries an auto_fix trigger.
+			attempt := s.AutoFixRoundCount
 			if s.AutoFixLimit > 0 {
 				return fmt.Sprintf("auto-fix %d/%d", attempt, s.AutoFixLimit)
 			}
 			return fmt.Sprintf("auto-fix %d", attempt)
+		}
+		attempt := s.FixRoundCount
+		if s.PendingFixSource != "" {
+			attempt++
 		}
 		if attempt > 0 {
 			return fmt.Sprintf("fix %d", attempt)

@@ -348,7 +348,9 @@ type SubscribeParams struct {
 // already decided it, and the daemon refuses the response (leaving the gate
 // parked) when one is left out. An omission is never a decline.
 type RespondParams struct {
-	Origin           types.ResponseOrigin `json:"origin,omitempty"`
+	Origin types.ResponseOrigin `json:"origin,omitempty"`
+	// Unattended marks a response no person made, such as --yes or TUI yolo.
+	Unattended       bool                 `json:"unattended,omitempty"`
 	Coverage         *CoverageBinding     `json:"coverage,omitempty"`
 	RunID            string               `json:"run_id"`
 	Step             types.StepName       `json:"step"`
@@ -495,7 +497,8 @@ type RerunResult struct {
 // The disposition fields are the daemon's echo of what it actually recorded, so
 // a driver sees a partial or inverted decision in the same call that made it
 // instead of two rounds later. Kept names the findings the response omitted
-// that an earlier round of the same step had already decided.
+// that an earlier round of the same step had already decided, and the
+// report-only checks an unattended response named, which stay open.
 //
 // A refusal is a result rather than a transport error because it is not a
 // transport failure: the gate is intact, the caller's response was wrong, and
@@ -505,8 +508,11 @@ type RespondResult struct {
 	Fixed   []string `json:"fixed,omitempty"`
 	Ignored []string `json:"ignored,omitempty"`
 	Kept    []string `json:"kept,omitempty"`
-	Refusal string   `json:"refusal,omitempty"`
-	Missing []string `json:"missing,omitempty"`
+	// NothingDispatched reports an unattended fix request withheld whole; no
+	// fixer runs for it.
+	NothingDispatched bool     `json:"nothing_dispatched,omitempty"`
+	Refusal           string   `json:"refusal,omitempty"`
+	Missing           []string `json:"missing,omitempty"`
 	// DeclinedEarlierFix names the findings the response tried to decline that
 	// an earlier round of the same step already chose to fix. Reverting an
 	// applied fix is out of scope for a gate response, so the response was
@@ -687,18 +693,19 @@ type StepResultInfo struct {
 	// FixSummaries holds one entry per fix round the pipeline ran for this
 	// step, in round order: the agent's one-line fix summary, or "" when the
 	// round recorded none. Agent surfaces use it to report applied fixes.
-	FixSummaries     []string `json:"fix_summaries,omitempty"`
-	RoundCount       int      `json:"round_count,omitempty"`
-	FixRoundCount    int      `json:"fix_round_count,omitempty"`
-	AutoFixLimit     int      `json:"auto_fix_limit,omitempty"`
-	PendingFixSource string   `json:"pending_fix_source,omitempty"`
-	Error            *string  `json:"error,omitempty"`
-	StartedAt        *int64   `json:"started_at,omitempty"`
-	RoundStartedAt   *int64   `json:"round_started_at,omitempty"`
-	CompletedAt      *int64   `json:"completed_at,omitempty"`
-	LastActivityAt   *int64   `json:"last_activity_at,omitempty"`
-	LastActivity     *string  `json:"last_activity,omitempty"`
-	AgentPID         *int     `json:"agent_pid,omitempty"`
+	FixSummaries      []string `json:"fix_summaries,omitempty"`
+	RoundCount        int      `json:"round_count,omitempty"`
+	FixRoundCount     int      `json:"fix_round_count,omitempty"`
+	AutoFixRoundCount int      `json:"auto_fix_round_count,omitempty"`
+	AutoFixLimit      int      `json:"auto_fix_limit,omitempty"`
+	PendingFixSource  string   `json:"pending_fix_source,omitempty"`
+	Error             *string  `json:"error,omitempty"`
+	StartedAt         *int64   `json:"started_at,omitempty"`
+	RoundStartedAt    *int64   `json:"round_started_at,omitempty"`
+	CompletedAt       *int64   `json:"completed_at,omitempty"`
+	LastActivityAt    *int64   `json:"last_activity_at,omitempty"`
+	LastActivity      *string  `json:"last_activity,omitempty"`
+	AgentPID          *int     `json:"agent_pid,omitempty"`
 	// OverrideReason is non-empty when a human answered ActionApprove on this
 	// step's gate despite an unresolved external condition (currently: the CI
 	// step's live checks were still failing). See

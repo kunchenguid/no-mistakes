@@ -36,7 +36,11 @@ Symptoms: `no-mistakes daemon status` shows stopped, or `no-mistakes` exits with
 no-mistakes daemon start
 ```
 
-This installs or refreshes the managed service (launchd, systemd user service, or Task Scheduler), then starts it. If service install or startup fails, it falls back to a detached daemon.
+By default, this installs or refreshes the managed service (launchd, systemd user service, or Task Scheduler), then starts it. If service install or startup fails, it falls back to a detached daemon.
+
+### The daemon runs on the host instead of in my container
+
+In a distrobox or toolbox container, `systemctl --user` reaches the host's service manager, so the daemon runs on the host and may not find tools installed only in the container (for example `gh: No such file` at the push step). Set [`daemon.service_manager: never`](/no-mistakes/reference/global-config/#daemonservice_manager) in `~/.no-mistakes/config.yaml`, then run `no-mistakes daemon restart` inside the container.
 
 ### Check logs
 
@@ -155,7 +159,7 @@ Pipeline prompts steer agents to keep intentional writes inside the disposable w
 This reduces macOS App Management prompts from agent-invoked commands, but it is not an OS sandbox.
 
 If you still see prompts, check the step log for commands that intentionally write outside the worktree and move that setup into your normal development environment or an explicit repo-local command.
-Requested test evidence may still be written under the managed evidence directory (`<NM_HOME>/evidence/<run-id>` by default). On GitHub.com/GHEC, supported image and video artifacts are uploaded when the PR is rendered; an orphan evidence branch is added when `test.evidence.store_in_repo` is enabled. The [Global Config Reference](/no-mistakes/reference/global-config/#testevidence) lists the cases that leave a local citation instead.
+Requested test evidence may still be written outside the worktree under the [managed evidence directory](/no-mistakes/reference/global-config/#testevidence), even when you [opt out of publication](/no-mistakes/reference/global-config/#keeping-evidence-on-this-machine).
 Normal tool temp or cache writes can still happen outside the worktree.
 Testing prompts ask agents to remove transient working-tree artifacts they created, such as downloaded models, caches, build outputs, large binaries, or generated data directories, before completion.
 

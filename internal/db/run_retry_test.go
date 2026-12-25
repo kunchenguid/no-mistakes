@@ -20,6 +20,10 @@ func TestACarriedStepNamesTheRowThatOwnsItsRounds(t *testing.T) {
 	if err := d.CompleteStepWithStatus(original.ID, types.StepStatusCompleted, 0, 10, ""); err != nil {
 		t.Fatal(err)
 	}
+	stamp := `{"HeadSHA":"head","Destination":"origin:remote","BaseRef":"main","BaseSHA":"base","TrustedConfigSHA":"trusted","ConfigDigest":"config"}`
+	if err := d.SetStepValidationStamp(original.ID, &stamp); err != nil {
+		t.Fatal(err)
+	}
 	original, _ = d.GetStepResult(original.ID)
 
 	second, _ := d.InsertRun(repo.ID, "feature", "head", "base")
@@ -33,14 +37,14 @@ func TestACarriedStepNamesTheRowThatOwnsItsRounds(t *testing.T) {
 		t.Fatal(err)
 	}
 	read, err := d.GetStepResult(again.ID)
-	if err != nil || read.Status != types.StepStatusCompleted || read.RoundsStepID() != original.ID || read.FindingsJSON != nil {
+	if err != nil || read.Status != types.StepStatusCompleted || read.RoundsStepID() != original.ID || read.FindingsJSON != nil || read.ValidationStamp == nil || *read.ValidationStamp != stamp {
 		t.Fatalf("twice-carried step = %+v (err %v), want completed, without findings, naming %s", read, err, original.ID)
 	}
 
 	if err := d.ResetStepsFrom(third.ID, types.StepReview.Order()); err != nil {
 		t.Fatal(err)
 	}
-	if read, _ := d.GetStepResult(again.ID); read.CarriedFrom != nil || read.RoundsStepID() != again.ID {
+	if read, _ := d.GetStepResult(again.ID); read.CarriedFrom != nil || read.RoundsStepID() != again.ID || read.ValidationStamp != nil {
 		t.Fatalf("revalidated step still reads another run's rounds: %+v", read)
 	}
 }

@@ -487,4 +487,5 @@ COMMIT;`,
 	// and never reverts later edits on the live PR.
 	`ALTER TABLE runs ADD COLUMN pr_text_applied_at INTEGER`,
 	`ALTER TABLE runs ADD COLUMN integration_destination TEXT`,
+	`ALTER TABLE step_results ADD COLUMN validation_stamp TEXT`,
 }

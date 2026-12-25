@@ -16,6 +16,12 @@ func TestPrepareDaemonEnvironment_PathAugmentationOptOut(t *testing.T) {
 		t.Skip("Windows does not probe a login shell")
 	}
 	if os.Getenv("NM_PATH_POLICY_HELPER") == "1" {
+		// The helper compares the whole PATH and runs no gh, so it drops the
+		// guard that shellenv puts there under go test.
+		root := os.Getenv("HOME")
+		t.Setenv("SHELL", filepath.Join(root, "bash"))
+		t.Setenv("PATH", managedServicePath(root))
+		t.Setenv("NO_MISTAKES_PATH_AUGMENT", os.Getenv("NM_FIXTURE_LAUNCHER"))
 		for range 2 {
 			if err := prepareDaemonEnvironment(); err != nil {
 				t.Fatal(err)
@@ -80,9 +86,8 @@ func TestPrepareDaemonEnvironment_PathAugmentationOptOut(t *testing.T) {
 			cmd := exec.Command(exe, "-test.run=^TestPrepareDaemonEnvironment_PathAugmentationOptOut$")
 			cmd.Env = []string{
 				"HOME=" + root, "NM_HOME=" + filepath.Join(root, "nm"),
-				"SHELL=" + filepath.Join(root, "bash"), "PATH=" + managedServicePath(root),
 				"NO_MISTAKES_TELEMETRY=0", "NO_MISTAKES_UPDATE_CHECK=0",
-				"NO_MISTAKES_PATH_AUGMENT=" + tc.launcher,
+				"NM_FIXTURE_LAUNCHER=" + tc.launcher,
 				"NM_PATH_POLICY_HELPER=1", "NM_FIXTURE_CHOSEN=" + chosen,
 				"NM_FIXTURE_SHELL_CONTROL=" + tc.shellControl,
 				"NM_FIXTURE_WANT_PATH=" + wantPath, "NM_FIXTURE_OPT_OUT=" + optOut,

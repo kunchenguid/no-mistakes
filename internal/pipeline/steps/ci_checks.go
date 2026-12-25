@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -335,17 +336,30 @@ func checkTargetTrackingKey(target scm.CheckTarget) string {
 // ciFailureOutcome parks the step over issues that are still present when
 // the idle timeout ends monitoring. Nothing here is a fresh observation the
 // executor could act on, so every item is ask-user.
-func ciFailureOutcome(failing []scm.CheckTarget, mergeConflict bool, summary string) *pipeline.StepOutcome {
+//
+// checks is the last observation failing was drawn from; reportOnly is the
+// trusted ci.report_only_checks list.
+func ciFailureOutcome(failing []scm.CheckTarget, checks []scm.Check, reportOnly []string, mergeConflict bool, summary string) *pipeline.StepOutcome {
 	findings := Findings{Summary: summary}
 	for _, target := range failing {
-		findings.Items = append(findings.Items, Finding{
+		item := Finding{
 			Severity:    "warning",
 			Description: fmt.Sprintf("CI check failing: %s", target.Name),
 			Action:      types.ActionAskUser,
 			Category:    types.FindingCategoryCICheck,
 			Check:       target.Name,
 			CheckID:     target.ProviderID,
-		})
+		}
+		if targetIsReportOnly(checks, target, reportOnly) {
+			item.Category = types.FindingCategoryCIReportOnly
+			if slices.ContainsFunc(checks, func(check scm.Check) bool {
+				return check.PreRunFailure && checkMatchesTarget(check, target)
+			}) {
+				item.Category = types.FindingCategoryCITransientReportOnly
+			}
+			item.Description += reportOnlyNote
+		}
+		findings.Items = append(findings.Items, item)
 	}
 	if mergeConflict {
 		findings.Items = append(findings.Items, Finding{
@@ -360,6 +374,39 @@ func ciFailureOutcome(failing []scm.CheckTarget, mergeConflict bool, summary str
 		NeedsApproval: true,
 		Findings:      string(findingsJSON),
 	}
+}
+
+// withMissingReruns keeps a listed setup failure in a timeout outcome after its
+// failed job has left the rollup and before a replacement arrives.
+func withMissingReruns(outcome *pipeline.StepOutcome, names []string) *pipeline.StepOutcome {
+	if len(names) == 0 {
+		return outcome
+	}
+	findings, err := types.ParseFindingsJSON(outcome.Findings)
+	if err != nil {
+		return outcome
+	}
+	for _, name := range names {
+		findings.Items = append(findings.Items, Finding{
+			Severity:    "warning",
+			Description: missingRerunDescription(name) + reportOnlyNote,
+			Action:      types.ActionAskUser,
+			Category:    types.FindingCategoryCITransientReportOnly,
+			Check:       name,
+		})
+	}
+	encoded, err := types.MarshalFindingsJSON(findings)
+	if err != nil {
+		return outcome
+	}
+	outcome.Findings = encoded
+	return outcome
+}
+
+func targetIsReportOnly(checks []scm.Check, target scm.CheckTarget, reportOnly []string) bool {
+	return slices.ContainsFunc(checks, func(check scm.Check) bool {
+		return checkMatchesTarget(check, target) && reportOnlyCheck(reportOnly, check)
+	})
 }
 
 // consecutiveCheckErrorLimit bounds consecutive GetChecks failures before the

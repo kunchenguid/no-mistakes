@@ -26,7 +26,7 @@ After refusal, run `no-mistakes axi sync --recover` from the registered working 
 :::caution[Security: gate-control fields are read from the default branch]
 `commands.*` and `gates[].command` execute arbitrary shell on the daemon host via `sh -c` / `cmd.exe /c`, and `agent` selects which process launches there (including ordered fallback lists, ACP aliases such as `cursor` and `devin`, and `acp:` targets) with the maintainer's credentials.
 To prevent a supply-chain attack where a contributor lands a hostile value on a gated branch, the daemon always reads **`commands` and `agent` from your default branch**, never from the pushed SHA, and reads them at the exact commit a fresh fetch resolved. The trusted default branch belongs to the run's [integration remote](/no-mistakes/reference/cli/#other-run-options), which defaults to `origin`. A stale cached ref cannot serve a value the live default branch removed.
-The daemon also reads `document.instructions`, `review.conversation`, `review.path_instructions`, `review.agent_timeout`, `review.max_fix_rounds`, `review.prepare`, `gates`, `auto_fix.gates`, `protected_paths`, `disable_project_settings`, `no_ci`, `ci.rerun_transient`, `ci.revalidate_repairs`, `ci.required_reviews`, `ci.review_bot_comments`, `ci.rebase_behind`, `ci.carry_review_on_replay`, `ci.release_after_checks_pass`, `ci.instructions`, `ci.remote_only_verification`, `rebase.strategy`, `rebase.signoff`, `test.prepare`, `test.base_attribution`, `test.instructions`, `test.instructions_file`, `test.path_instructions`, `test.allow_approve_over_failure`, `test.evidence.branch`, `intent.check`, `pr.template`, `pr.publish_intent`, `pr.intent`, `pr.appendix`, `pr.title_check`, and `pr.title_check_attempts` only from that trusted copy.
+The daemon also reads `document.instructions`, `review.conversation`, `review.path_instructions`, `review.agent_timeout`, `review.max_fix_rounds`, `review.prepare`, `gates`, `auto_fix.gates`, `protected_paths`, `disable_project_settings`, `no_ci`, `ci.rerun_transient`, `ci.revalidate_repairs`, `ci.required_reviews`, `ci.review_bot_comments`, `ci.rebase_behind`, `ci.carry_review_on_replay`, `ci.release_after_checks_pass`, `ci.instructions`, `ci.report_only_checks`, `ci.remote_only_verification`, `rebase.strategy`, `rebase.signoff`, `test.prepare`, `test.base_attribution`, `test.instructions`, `test.instructions_file`, `test.path_instructions`, `test.allow_approve_over_failure`, `test.evidence.branch`, `intent.check`, `pr.template`, `pr.publish_intent`, `pr.intent`, `pr.appendix`, `pr.title_check`, and `pr.title_check_attempts` only from that trusted copy.
 `pr.base_branch` is trusted-default-branch-only as well, but unlike those fields it follows the same `allow_repo_commands: true` opt-in exception as `commands`/`agent` (see [`pr.base_branch`](#prbase_branch) below).
 If the default branch cannot be fetched and resolved to a readable commit, or its present `.no-mistakes.yaml` cannot be read and parsed, the run aborts before launching an agent. The pre-admission `intent.check` fetch is the exception: if that fetch fails, intent checks are unavailable/off for that launch, a warning is logged, and the same failed result is reused by trusted-config loading without retrying.
 A readable default-branch tree with no `.no-mistakes.yaml` is valid and uses defaults.
@@ -111,9 +111,11 @@ ci:
   rerun_transient: 0
   revalidate_repairs: false
   review_bot_comments: on_failure # or: always
+  review_bot_comments_early: false
   rebase_behind: false
   carry_review_on_replay: false
   required_reviews: [] # opt in with: [coderabbit], [copilot], or both
+  report_only_checks: [] # non-required checks that park without a fix round
   # instructions: |
   #   Regenerate golden files with `make fixtures`; never hand-edit them.
 
@@ -383,7 +385,7 @@ Choose how much of the generated Risk, Testing, and Pipeline tail is visible aft
 
 `minimal` keeps a single risk line (the recorded level and rationale, on one line), the pipeline signature including any [head-proof-unavailable notice](/no-mistakes/reference/pipeline-steps/#pr), and the pipeline attestation. Testing logs, pipeline round history, and the Risk and Pipeline headings are omitted. The attestation marker stays in its host-specific form: an HTML comment on GitHub, GitLab, Gitea, Forgejo, Azure, Cursor Origin, and provider plugins, and a visible text fence on an owned Bitbucket description. Ordinary unowned Bitbucket descriptions still omit the comment.
 
-GitLab's separate image Evidence section is unaffected by this setting; see [Pull request](/no-mistakes/reference/pipeline-steps/#pull-request).
+GitLab's separate image Evidence section is unaffected by this setting; see [Pull request](/no-mistakes/reference/pipeline-steps/#pr).
 
 An unrecognized value fails config parsing closed. Body size limits and truncation still apply in every mode. On providers without head proof, every mode retains the head-proof-unavailable notice and any attestation the body carries. If ordinary body truncation would lose either, the body is reduced to that notice and attestation, dropping the narrative and other sections. If these cannot fit, publication fails before the PR is created or updated. A templated body that cannot fit still fails instead of dropping author text. The marker remains the one `require-no-mistakes` binds to the PR head.
 
@@ -858,7 +860,7 @@ The document step attempts documentation fixes during its initial pass, so unres
 For empty `commands.lint`, the document step's combined housekeeping pass also attempts safe lint fixes, and the lint step consumes its result; unresolved blocking lint findings pause for approval instead of starting another automatic fix loop.
 
 `auto_fix.ci` covers the CI step's CI failure and merge-conflict auto-fix attempts.
-The CI step reports each settled failure as an `auto-fix` finding and the shared auto-fix loop drives its fix rounds, exactly as for review; `ask-user` findings (a supported review bot's red check, a provider-attributed check no rerun will replace) never consume an attempt.
+The CI step reports each settled failure, except a [report-only](#cireport_only_checks) one, as an `auto-fix` finding and the shared auto-fix loop drives its fix rounds, exactly as for review; `ask-user` findings (a supported review bot's red check, a provider-attributed check no rerun will replace, a report-only check) never consume an attempt on their own.
 
 For an extra gate, use its declared `name`, not its full step name:
 
@@ -1097,6 +1099,32 @@ Forges that cannot supply review comments are unaffected by either value. Becaus
 This value is read only from the trusted default-branch copy of this file, like the rest of the `ci` block: a pushed branch cannot silence a green bot's comments on itself, and cannot opt itself in either.
 A value set here wins over the operator's own [`ci.review_bot_comments`](/no-mistakes/reference/global-config/#cireview_bot_comments).
 
+### ci.review_bot_comments_early
+
+Whether the CI step surfaces a supported review bot's unresolved comments as soon as the bot's own check has completed on the current head, instead of after every other check has completed.
+
+| | |
+|---|---|
+| Type | `bool` |
+| Default | `false` |
+| Trust | Read only from the trusted default branch |
+
+```yaml
+ci:
+  review_bot_comments_early: true
+```
+
+Without it, a slow check holds back comments a bot posted long before. With it, while other checks are still running, the step reads the comments of every supported review bot whose check has completed on the current head. It reads them through the same path as [`ci.review_bot_comments`](#cireview_bot_comments), so that setting still decides which completed bot checks are read: a red one always, a green one only under `always`. The comments become the same `ask-user` findings and park the step at once. It adds no second comment reader and no `auto_fix.ci` attempt.
+
+- Only a bot whose own check completed on the current head is read early. A bot whose check is still running, or that has not registered a check on the head yet, waits for the settled observation, because its unresolved threads can belong to an earlier head.
+- The early observation carries only the bot's findings. A check that is red or fails later is not skipped: it gets its own round from the settled observation once every check has completed.
+- Selecting the findings for a fix round runs inside the CI step's own `auto_fix.ci` budget and pushes a new head, which restarts the checks that were still running. Approving or skipping the early round while a check is still running dismisses only those comments for the early observation: the step keeps monitoring, and a check that turns red later gets its own round. An approval that keeps the step monitoring still records its override, so a later completion is not reported as a clean pass. The settled observation lists the comments again once every check has completed. Approving or skipping completes the step only when the live checks were read for the current head, no check is still running, no check other than a review bot's has failed, and mergeability does not still need a round. A merge conflict keeps the step monitoring so that round runs. A behind base that [`ci.rebase_behind`](#cirebase_behind) repairs, or a mergeability read that fails or is still unresolved, keeps the step monitoring only when no review bot's check is red; with a red one, the approval completes the step. A non-bot check that failed, a check that is still running, or a check read that fails, keeps the step monitoring. If the provider is unavailable when monitoring resumes, the step parks instead of skipping CI.
+- An unreadable comment list does not park the early observation. The step keeps waiting and reads the list again in the settled observation.
+- Each poll while checks are running and a bot check has completed costs one more provider read for the comments.
+
+This value is read only from the trusted default-branch copy of this file, like the rest of the `ci` block.
+A value set here wins over the operator's own [`ci.review_bot_comments_early`](/no-mistakes/reference/global-config/#cireview_bot_comments_early), in both directions.
+
 ### ci.rebase_behind
 
 Whether the CI monitor rebases a green GitHub PR that GitHub reports `mergeStateStatus: BEHIND`.
@@ -1207,6 +1235,37 @@ ci:
 
 When set, the [CI step](/no-mistakes/reference/pipeline-steps/#ci) adds the text to every CI repair prompt, in a labeled section after the built-in rules. It adds to those rules and never relaxes them: the fixer must still fix a failing check the change caused.
 Like the rest of the `ci` block, it is read only from the trusted default-branch copy of this file, so a pushed branch cannot steer the agent that repairs it. It is not accepted in the global config, since the guidance describes one repository.
+
+### ci.report_only_checks
+
+Checks whose failure you want to see, but never want the pipeline to repair on its own.
+
+| | |
+|---|---|
+| Type | `string[]` (exact check-run names or status contexts) |
+| Default | `[]` (off) |
+| Trust | Read only from the trusted default branch |
+| Providers | GitHub |
+
+```yaml
+ci:
+  report_only_checks:
+    - preview-deploy
+```
+
+A listed check that fails, including during GitHub's job setup, and that the pull request can merge without, is reported by the [CI step](/no-mistakes/reference/pipeline-steps/#ci) as an `ask-user` warning. It gets no fix round, spends no `auto_fix.ci` attempt, and triggers no failed-log lookup. The step still parks for a person and does not report `checks-passed`.
+
+The setting never covers a required check. A listed check keeps normal handling, and the step logs a warning, unless GitHub positively reports it as not required for this pull request. Other providers do not report that, so the list has no effect on them.
+
+`axi run --yes` and yolo mode never send a report-only failure to the fixer, and never approve a gate that holds one. While other findings still need their one unattended fix, they send that fix and leave the report-only failure open. Then the gate waits for your response, at a fix review and after that fix too. You can choose the finding and answer `fix`, or approve.
+
+The list covers review-bot checks too. The findings of a listed bot check that is not required keep their comment details and are report-only.
+
+Before a repair that nobody chose is recorded, the pipeline checks GitHub again. A listed check that is no longer required is left out and stays reported. So is a listed check whose job was replaced, or whose pull request head moved. With the list set, the same check also leaves out any selected failing check that stopped failing or sits on a moved head. A choice you made before a daemon restart is checked in the same read. The list never applies to it: it is left out of the repair only when it, or another selected check, is no longer failing, and it stays recorded as your choice. A request `--yes` or yolo made before a restart is not your choice, and the list applies to it again. A repair that leaves out everything does not count as an `auto_fix.ci` attempt or as the one `--yes` or yolo fix. The step then observes the checks once more, and waits for a person if it still has nothing to send.
+
+[`ci.rerun_transient`](#cirerun_transient) still reruns a listed setup failure. If that failure was not required and its rerun never appears, the gate reports the missing rerun as report-only.
+
+It is not accepted in the global config, since check names belong to one repository.
 
 ### ci.remote_only_verification
 
@@ -1510,14 +1569,14 @@ Fields not set here inherit from global config and then the built-in defaults.
 | `test.evidence.branch` | `string` | Inherits from global (default `no-mistakes/evidence`) |
 | `test.evidence.commit_message` | `string` | Inherits from global (default `no-mistakes: evidence for {{.Branch}} (run {{.RunID}})`) |
 
-By default, test evidence is written to `<NM_HOME>/evidence/<run-id>`. Where it is stored locally and how long it is kept are global-only settings; see [`test.evidence`](/no-mistakes/reference/global-config/#testevidence). [`evidence_dir`](/no-mistakes/reference/global-config/#evidence_dir) is also global-only. A repository file that sets it fails to load. [`test.evidence.link_base_url`](/no-mistakes/reference/global-config/#evidence-links) is global-only too, like `local_root`: a repository value is ignored.
+By default, test evidence is written to `<NM_HOME>/evidence/<run-id>`. Where it is stored locally and how long it is kept are global-only settings; see [`test.evidence`](/no-mistakes/reference/global-config/#testevidence). [`evidence_dir`](/no-mistakes/reference/global-config/#evidence_dir) is also global-only. A repository file that sets it fails to load. [`test.evidence.link_base_url`](/no-mistakes/reference/global-config/#evidence-links) is global-only too, like `local_root`: a repository value is ignored. Repository publication settings are subject to the contributor's [global evidence opt-out](/no-mistakes/reference/global-config/#keeping-evidence-on-this-machine).
 For GitHub repositories, set `store_in_repo: true` to also publish it to an orphan evidence branch in the code branch's push-target repository and link the artifacts from the PR body; evidence is never committed to the pushed branch, so it never reaches the default branch.
 `compact: false` opts into expanded PR Testing presentation with inline previews while retaining published artifact links. See [global config](/no-mistakes/reference/global-config/#testevidence) for rendering details and publication requirements.
 
 Non-compact Testing sections are taller and can approach GitHub's PR body size limit sooner. Repository weight is unchanged: `store_in_repo` publishes the same artifacts to the evidence branch either way.
 
 `test.evidence.branch` is read ONLY from the trusted default-branch copy of this file, because it names a git ref the daemon pushes to; a pushed branch cannot redirect evidence commits.
-The other publication fields, including `test.evidence.commit_message`, are read from the pushed branch. The commit-message template shapes only the evidence commit subject and cannot select its target branch.
+The other fields in the table, including `test.evidence.commit_message`, are read from the pushed branch. The commit-message template shapes only the evidence commit subject and cannot select its target branch.
 See [global config](/no-mistakes/reference/global-config/#testevidence) for attachment behavior, credential-vault opt-out guidance, provider support, limits, validation, and fail-closed behavior.
 
 ### providers.github.draft_pull_requests

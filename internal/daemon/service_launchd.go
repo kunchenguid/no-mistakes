@@ -42,7 +42,7 @@ func installLaunchAgent(p *paths.Paths, exe string) error {
 	if err := writeServiceFile(path, launchAgentProxyEnv, render); err != nil {
 		return fmt.Errorf("write launch agent: %w", err)
 	}
-	cleanupLegacyLaunchAgent(p)
+	_ = cleanupLegacyLaunchAgent(p, false)
 	return nil
 }
 
@@ -50,18 +50,28 @@ func installLaunchAgent(p *paths.Paths, exe string) error {
 // binary at the globally-named path so the new scoped install is the only
 // managed daemon for this user going forward. We bootout the legacy label
 // before deleting so an already-loaded legacy daemon is released from
-// launchd (it will exit on SIGTERM). Any error is best-effort: if there's
-// no legacy plist or launchctl refuses, we proceed with the scoped install.
-func cleanupLegacyLaunchAgent(p *paths.Paths) {
+// launchd (it will exit on SIGTERM). With keepIfNotStopped, a failed bootout
+// keeps the plist and is returned; otherwise any error is best-effort: if
+// launchctl refuses, we proceed with the scoped install.
+func cleanupLegacyLaunchAgent(p *paths.Paths, keepIfNotStopped bool) error {
 	path := legacyLaunchAgentPath()
 	data, err := os.ReadFile(path)
 	if err != nil || !serviceDefinitionMatchesRoot(data, p) {
-		return
+		return nil
 	}
-	if domain, err := launchdDomainTarget(); err == nil {
-		_, _ = serviceCommandRunner("launchctl", "bootout", domain+"/"+legacyLaunchdServiceLabel)
+	domain, err := launchdDomainTarget()
+	if err == nil {
+		var output []byte
+		output, err = serviceCommandRunner("launchctl", "bootout", domain+"/"+legacyLaunchdServiceLabel)
+		if launchctlBootoutServiceNotLoaded(err, output) {
+			err = nil
+		}
+	}
+	if err != nil && keepIfNotStopped {
+		return fmt.Errorf("stop legacy launch agent: %w", err)
 	}
 	_ = os.Remove(path)
+	return nil
 }
 
 func startLaunchAgent(p *paths.Paths) error {

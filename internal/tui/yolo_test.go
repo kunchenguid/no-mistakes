@@ -60,7 +60,7 @@ func TestModel_Yolo_RefusalGatesSendNoAutomaticResponse(t *testing.T) {
 
 // TestModel_Yolo_OpenReviewQuestionSendsNoAutomaticResponse is the TUI half of
 // the carve-out `axi --yes` has. An open question is an ask-user finding on the
-// ordinary channel, so without the guard stepHasActionableFindings counts it,
+// ordinary channel, so without the guard stepHasUnattendedWork counts it,
 // the selection picks it up, and the FIXER receives the question text as work -
 // then the rereview re-emits the still-open question and yolo approves the
 // fix_review gate as already-fixed. Both loop iterations matter: the first is
@@ -140,9 +140,7 @@ func TestModel_Yolo_OrdinaryReviewFindingsAreStillFixed(t *testing.T) {
 	m.yoloMode = true
 
 	if cmd := m.maybeAutoApproveCmd(); cmd != nil {
-		if msg := cmd(); msg != nil {
-			t.Fatalf("automatic response failed: %v", msg)
-		}
+		deliverYoloReply(t, m, cmd)
 	}
 	calls := snapshot()
 	if len(calls) != 1 || calls[0].Action != types.ActionFix {
@@ -223,6 +221,12 @@ func TestModel_Yolo_AutoApprovesAwaitingStep(t *testing.T) {
 // call, returning the connected client plus accessors for the captured params.
 func captureRespond(t *testing.T) (string, *ipc.Client, func() []ipc.RespondParams) {
 	t.Helper()
+	return captureRespondResult(t, ipc.RespondResult{OK: true})
+}
+
+// captureRespondResult is captureRespond with the daemon's answer chosen.
+func captureRespondResult(t *testing.T, result ipc.RespondResult) (string, *ipc.Client, func() []ipc.RespondParams) {
+	t.Helper()
 	sock := testSocketPath(t)
 	srv := startTestIPCServer(t, sock)
 
@@ -236,7 +240,7 @@ func captureRespond(t *testing.T) (string, *ipc.Client, func() []ipc.RespondPara
 		mu.Lock()
 		calls = append(calls, params)
 		mu.Unlock()
-		return &ipc.RespondResult{OK: true}, nil
+		return &result, nil
 	})
 
 	client, err := ipc.Dial(sock)
@@ -266,9 +270,7 @@ func TestModel_Yolo_FixesActionableFindings(t *testing.T) {
 	if cmd == nil {
 		t.Fatal("expected a yolo command for an awaiting step with actionable findings")
 	}
-	if msg := cmd(); msg != nil {
-		t.Fatalf("expected nil msg, got %#v", msg)
-	}
+	deliverYoloReply(t, m, cmd)
 
 	calls := snapshot()
 	if len(calls) != 1 {
@@ -298,9 +300,7 @@ func TestModel_Yolo_FixesAllActionableFindingsDespiteManualDeselection(t *testin
 	if cmd == nil {
 		t.Fatal("expected a yolo command for an awaiting step with actionable findings")
 	}
-	if msg := cmd(); msg != nil {
-		t.Fatalf("expected nil msg, got %#v", msg)
-	}
+	deliverYoloReply(t, m, cmd)
 
 	calls := snapshot()
 	if len(calls) != 1 {
@@ -355,7 +355,7 @@ func TestModel_Yolo_ApprovesFixReviewAfterFixingOnce(t *testing.T) {
 
 	// First gate: actionable findings -> fix.
 	if cmd := m.maybeAutoApproveCmd(); cmd != nil {
-		cmd()
+		m = deliverYoloReply(t, m, cmd)
 	} else {
 		t.Fatal("expected fix command on first gate")
 	}
@@ -469,4 +469,16 @@ func footerContains(plain string, needles ...string) bool {
 		}
 	}
 	return false
+}
+
+// deliverYoloReply sends a fix request and hands the daemon's reply back to the
+// model, as the program loop does.
+func deliverYoloReply(t *testing.T, m Model, cmd tea.Cmd) Model {
+	t.Helper()
+	reply, ok := cmd().(yoloReplyMsg)
+	if !ok || reply.err != nil {
+		t.Fatalf("automatic fix reply = %#v, want an accepted one", reply)
+	}
+	updated, _ := m.Update(reply)
+	return updated.(Model)
 }
