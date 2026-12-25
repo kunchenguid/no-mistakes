@@ -383,6 +383,88 @@ func TestModel_Yolo_ApprovesFixReviewAfterFixingOnce(t *testing.T) {
 	}
 }
 
+// Yolo fixes a step once and accepts what is left, but an error that survives
+// the fix waits for a person, exactly as under axi --yes.
+func TestModel_Yolo_ParksWhenErrorsRemainAfterFix(t *testing.T) {
+	sock, client, snapshot := captureRespond(t)
+	run := testRun()
+	run.Steps[0].Status = types.StepStatusAwaitingApproval
+	fj := `{"findings":[{"id":"review-1","severity":"error","description":"data loss","action":"ask-user"}],"summary":"1 issue"}`
+	run.Steps[0].FindingsJSON = &fj
+	m := NewModel(sock, client, run)
+	m.yoloMode = true
+
+	cmd := m.maybeAutoApproveCmd()
+	if cmd == nil {
+		t.Fatal("expected fix command on first gate")
+	}
+	m = deliverYoloReply(t, m, cmd)
+
+	m.steps[0].Status = types.StepStatusFixReview
+	m.stepDiffLoaded[types.StepReview] = true
+	if cmd := m.maybeAutoApproveCmd(); cmd != nil {
+		t.Fatal("yolo answered a fix_review gate that still holds an error")
+	}
+	if m.yoloApproved[types.StepReview] {
+		t.Fatal("the parked gate consumed yolo's approval")
+	}
+
+	// The person's own approve stays available.
+	cmd = m.respondCmd(types.ActionApprove)
+	if cmd == nil {
+		t.Fatal("explicit approve was blocked")
+	}
+	if msg := cmd(); msg != nil {
+		t.Fatalf("explicit approve failed: %v", msg)
+	}
+	calls := snapshot()
+	if len(calls) != 2 || calls[0].Action != types.ActionFix || calls[1].Action != types.ActionApprove {
+		t.Fatalf("responses = %+v, want the automatic fix then the explicit approve", calls)
+	}
+}
+
+// A fresh TUI attaches at an ordinary gate a validation restart re-parked. Only
+// the snapshot's round counts tell yolo that somebody already requested a fix.
+func TestModel_Yolo_ReattachedAfterFixRounds(t *testing.T) {
+	for _, tt := range []struct {
+		name                 string
+		severity             string
+		fixRounds, autoFixes int
+		wantFix              bool // false: the gate stays parked
+	}{
+		{"error after a requested fix stays parked", types.FindingSeverityError, 2, 1, false},
+		{"error after only automatic fixes gets its one fix", types.FindingSeverityError, 2, 2, true},
+		{"warning after a requested fix is still fixed", types.FindingSeverityWarning, 2, 1, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			sock, client, snapshot := captureRespond(t)
+			run := testRun()
+			findings := `{"findings":[{"id":"ci-1","severity":"` + tt.severity + `","description":"build","action":"auto-fix","category":"ci-check"}]}`
+			run.Steps = []ipc.StepResultInfo{{
+				StepName: types.StepCI, Status: types.StepStatusAwaitingApproval, FindingsJSON: &findings,
+				RoundCount: 4, FixRoundCount: tt.fixRounds, AutoFixRoundCount: tt.autoFixes,
+			}}
+			m := NewModel(sock, client, run)
+			m.yoloMode = true
+
+			cmd := m.maybeAutoApproveCmd()
+			if !tt.wantFix {
+				if cmd != nil {
+					t.Fatal("yolo answered a gate whose requested fix left an error")
+				}
+				return
+			}
+			if cmd == nil {
+				t.Fatal("yolo sent nothing")
+			}
+			deliverYoloReply(t, m, cmd)
+			if calls := snapshot(); len(calls) != 1 || calls[0].Action != types.ActionFix {
+				t.Fatalf("responses = %+v, want one fix", calls)
+			}
+		})
+	}
+}
+
 func TestModel_Yolo_ApprovesExistingFixReviewWithoutPriorFix(t *testing.T) {
 	sock, client, snapshot := captureRespond(t)
 

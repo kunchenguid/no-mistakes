@@ -133,6 +133,11 @@ Exhausting the bound fails the step with `validate review analyzer findings afte
 - `runs.awaiting_agent_since` is non-nil **iff** a step is actually parked at an `awaiting_approval`/`fix_review` gate: the executor sets it on gate entry, clears it when `waitForApproval` returns, and `RecoverStaleRuns` clears it on crash recovery. It is observability only (rendered as `awaiting_agent: parked <duration>` in `axi status`) and never changes gate resolution, auto-resume, or the `--yes` default.
 - Tests: `internal/db/run_test.go`, `internal/pipeline/executor_approval_test.go`, `internal/cli/axi_test.go`, e2e `TestAxiParkedAwaitingAgentSignal`.
 
+**Automatic Resolvers Never Approve Past an Error (`pipeline.HasErrorAfterFix`)**
+
+- `axi --yes` and TUI yolo fix a step at most once, then accept leftover warning/info findings. An `error` finding, whatever its action, leaves the gate parked with no response sent (issue #1879). Both read the one predicate. It covers every step's `fix_review`, plus an ordinary gate a validation restart re-parks after a requested fix; CI is no exception. A reattached resolver has no memory of that fix, so both also read the snapshot's round counts through `pipeline.HasRequestedFixRound` (fix rounds beyond the pipeline's own auto-fix rounds). That feeds this predicate only, never `gateResolution`, `fixedSteps`, or `yoloFixed`: it may park a gate, never approve one. In `driveRunScoped` it must stay AFTER the `pendingGate` check: a stale read of the gate just sent to the fixer still lists its original errors, and returning there would report a fix that has not run yet.
+- Tests: `TestHasErrorAfterFix`, `TestDriveRun_YesParksWhenErrorsRemainAfterFix`, `TestModel_Yolo_ParksWhenErrorsRemainAfterFix`; for reattaching, `TestDriveRun_YesReattachedAfterFixRounds` and `TestModel_Yolo_ReattachedAfterFixRounds`; for CI gates, `TestDriveRun_YesAroundReportOnlyChecks` and `TestModel_Yolo_WaitsForTheReplyAndANewerGate`.
+
 **Approval Override Is Never a Silent Clean Pass (`pipeline.ApprovalOverrideVerifier`)**
 
 - Both `ActionApprove` sites in `internal/pipeline/executor.go` (live wait and `Resume`) route through `Executor.applyApprovalOverride` before completing the step.

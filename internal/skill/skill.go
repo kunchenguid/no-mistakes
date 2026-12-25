@@ -413,6 +413,10 @@ listed check that is not required) is never selected, and a gate that holds one
 is never approved: it waits for an explicit response, after a fix round too. Only use it when the user has asked
 you to drive the whole run without checking back.
 
+If ` + "`error`" + ` findings remain after a step's fix, ` + "`--yes`" + ` does not accept them:
+it returns the gate still parked. Relay those findings and let the user choose
+to approve, request another fix, skip, or abort.
+
 A ` + "`protected-path-refusal`" + ` gate still requires an explicit operator response
 under ` + "`--yes`" + `. Relay its path and rule; do not automatically fix, approve,
 or skip it. Approval is rejected. Have the operator inspect and resolve the

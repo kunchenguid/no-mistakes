@@ -195,8 +195,8 @@ func TestDriveRun_YesAroundReportOnlyChecks(t *testing.T) {
 		{
 			name: "a dispatched fix is not repeated",
 			runs: []*ipc.RunInfo{gate(types.StepStatusAwaitingApproval, 1, failing), gate(types.StepStatusAwaitingApproval, 2, failing), finished},
-			want: []types.ApprovalAction{types.ActionFix, types.ActionApprove},
-			last: finished,
+			want: []types.ApprovalAction{types.ActionFix},
+			last: gate(types.StepStatusAwaitingApproval, 2, failing),
 		},
 		{
 			name:     "a withheld fix is still available",
