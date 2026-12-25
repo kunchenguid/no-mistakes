@@ -101,3 +101,36 @@ func TestProtectedPathRefusalRequiresDecisionAcrossRecovery(t *testing.T) {
 		})
 	}
 }
+
+func TestHasErrorAfterFix(t *testing.T) {
+	const (
+		errorFinding   = `{"findings":[{"id":"r1","severity":"warning","action":"ask-user"},{"id":"r2","severity":"error","action":"auto-fix"}]}`
+		defaultAction  = `{"findings":[{"id":"r1","severity":"error"}]}`
+		noOpError      = `{"findings":[{"id":"r1","severity":"error","action":"no-op"}]}`
+		warningFinding = `{"findings":[{"id":"r1","severity":"warning","action":"ask-user"},{"id":"r2","severity":"info","action":"no-op"}]}`
+	)
+	for _, tt := range []struct {
+		name         string
+		step         types.StepName
+		status       types.StepStatus
+		alreadyFixed bool
+		findings     string
+		want         bool
+	}{
+		{"error at fix review", types.StepReview, types.StepStatusFixReview, false, errorFinding, true},
+		{"error after a validation restart", types.StepReview, types.StepStatusAwaitingApproval, true, errorFinding, true},
+		{"CI error at fix review", types.StepCI, types.StepStatusFixReview, false, errorFinding, true},
+		{"new CI observation after a fix", types.StepCI, types.StepStatusAwaitingApproval, true, errorFinding, false},
+		{"error before any fix", types.StepReview, types.StepStatusAwaitingApproval, false, errorFinding, false},
+		{"error with no action defaults to ask-user", types.StepReview, types.StepStatusFixReview, true, defaultAction, true},
+		{"no-op error", types.StepReview, types.StepStatusFixReview, true, noOpError, false},
+		{"warnings and info only", types.StepReview, types.StepStatusFixReview, true, warningFinding, false},
+		{"no findings", types.StepReview, types.StepStatusFixReview, true, "", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := HasErrorAfterFix(tt.step, tt.status, tt.alreadyFixed, tt.findings); got != tt.want {
+				t.Fatalf("HasErrorAfterFix() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}

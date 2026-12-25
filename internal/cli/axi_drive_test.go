@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -454,6 +455,109 @@ func TestDriveRun_YesLeavesRefusalGatesAwaitingResponse(t *testing.T) {
 				t.Logf("AXI output with --yes (automatic IPC responses: %d):\n%s%s", responses.Load(), progress.String(), output.String())
 			})
 		}
+	}
+}
+
+// TestDriveRun_YesParksWhenErrorsRemainAfterFix drives --yes through its one fix
+// round. The second read repeats the original gate, as a delayed event does:
+// --yes must wait it out rather than report the pre-fix errors as the result.
+func TestDriveRun_YesParksWhenErrorsRemainAfterFix(t *testing.T) {
+	const (
+		errorFindings   = `{"findings":[{"id":"review-1","severity":"error","description":"data loss","action":"ask-user"}],"summary":"1 error"}`
+		warningFindings = `{"findings":[{"id":"review-2","severity":"warning","description":"naming","action":"ask-user"}],"summary":"1 warning"}`
+	)
+	reviewRun := func(status types.StepStatus, findings string) *ipc.RunInfo {
+		return &ipc.RunInfo{ID: "run-1", Status: types.RunRunning, Steps: []ipc.StepResultInfo{
+			{StepName: types.StepReview, Status: status, FindingsJSON: &findings},
+		}}
+	}
+	for _, tt := range []struct {
+		name        string
+		status      types.StepStatus // the gate after the fix
+		afterFix    string
+		wantActions []types.ApprovalAction
+		wantParked  bool
+	}{
+		{"error stays parked", types.StepStatusFixReview, errorFindings, []types.ApprovalAction{types.ActionFix}, true},
+		{"error after a validation restart stays parked", types.StepStatusAwaitingApproval, errorFindings, []types.ApprovalAction{types.ActionFix}, true},
+		{"warning is accepted", types.StepStatusFixReview, warningFindings, []types.ApprovalAction{types.ActionFix, types.ActionApprove}, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			socketPath := filepath.Join(makeSocketSafeTempDir(t), "fix.sock")
+			srv := ipc.NewServer()
+			var mu sync.Mutex
+			var actions []types.ApprovalAction
+			srv.Handle(ipc.MethodRespond, func(_ context.Context, raw json.RawMessage) (interface{}, error) {
+				var params ipc.RespondParams
+				if err := json.Unmarshal(raw, &params); err != nil {
+					return nil, err
+				}
+				mu.Lock()
+				defer mu.Unlock()
+				actions = append(actions, params.Action)
+				return &ipc.RespondResult{OK: true}, nil
+			})
+			done := make(chan error, 1)
+			go func() { done <- srv.Serve(socketPath) }()
+			t.Cleanup(func() {
+				srv.Close()
+				select {
+				case <-done:
+				case <-time.After(5 * time.Second):
+					t.Error("IPC server did not stop")
+				}
+			})
+			var client *ipc.Client
+			for deadline := time.Now().Add(5 * time.Second); client == nil && time.Now().Before(deadline); {
+				var err error
+				if client, err = ipc.Dial(socketPath); err != nil {
+					client = nil
+					time.Sleep(10 * time.Millisecond)
+				}
+			}
+			if client == nil {
+				t.Fatal("IPC server did not become ready")
+			}
+			defer client.Close()
+
+			afterFix := reviewRun(tt.status, tt.afterFix)
+			completed := &ipc.RunInfo{ID: "run-1", Status: types.RunCompleted}
+			source := &scriptedRunStateSource{
+				subscriptions: []scriptedSubscription{{events: make(chan ipc.Event)}},
+				runs: []*ipc.RunInfo{
+					reviewRun(types.StepStatusAwaitingApproval, errorFindings),
+					reviewRun(types.StepStatusAwaitingApproval, errorFindings),
+					reviewRun(types.StepStatusFixing, errorFindings),
+					afterFix,
+					completed,
+				},
+			}
+			reconciler := newRunReconciler(source, "run-1")
+			reconciler.heartbeatInterval = time.Millisecond
+			defer reconciler.Close()
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			var progress bytes.Buffer
+			run, _, err := driveRunWithReconciler(ctx, &progress, client, reconciler, "run-1", true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := completed
+			if tt.wantParked {
+				want = afterFix
+			}
+			if run != want {
+				t.Fatalf("returned run = %+v, want %+v", run, want)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if !slices.Equal(actions, tt.wantActions) {
+				t.Fatalf("automatic responses = %v, want %v", actions, tt.wantActions)
+			}
+			if got := strings.Contains(progress.String(), "error findings remain after a fix round"); got != tt.wantParked {
+				t.Fatalf("parked notice shown = %v, want %v: %s", got, tt.wantParked, progress.String())
+			}
+		})
 	}
 }
 

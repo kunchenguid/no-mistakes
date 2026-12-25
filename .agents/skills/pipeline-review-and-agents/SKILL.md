@@ -133,6 +133,11 @@ Exhausting the bound fails the step with `validate review analyzer findings afte
 - `runs.awaiting_agent_since` is non-nil **iff** a step is actually parked at an `awaiting_approval`/`fix_review` gate: the executor sets it on gate entry, clears it when `waitForApproval` returns, and `RecoverStaleRuns` clears it on crash recovery. It is observability only (rendered as `awaiting_agent: parked <duration>` in `axi status`) and never changes gate resolution, auto-resume, or the `--yes` default.
 - Tests: `internal/db/run_test.go`, `internal/pipeline/executor_approval_test.go`, `internal/cli/axi_test.go`, e2e `TestAxiParkedAwaitingAgentSignal`.
 
+**Automatic Resolvers Never Approve Past an Error (`pipeline.HasErrorAfterFix`)**
+
+- `axi --yes` and TUI yolo fix a step at most once, then accept leftover warning/info findings. An `error` finding that is not `no-op` leaves the gate parked with no response sent (issue #1879). Both read the one predicate. It covers every step's `fix_review`, plus an ordinary gate a validation restart re-parks after the resolver's fix, except CI's (a new observation of an open PR, where approval is a recorded override; pinned by `TestDriveRun_YesAroundReportOnlyChecks`). In `driveRunScoped` it must stay AFTER the `pendingGate` check: a stale read of the gate just sent to the fixer still lists its original errors, and returning there would report a fix that has not run yet.
+- Tests: `TestHasErrorAfterFix`, `TestDriveRun_YesParksWhenErrorsRemainAfterFix`, `TestModel_Yolo_ParksWhenErrorsRemainAfterFix`.
+
 **Approval Override Is Never a Silent Clean Pass (`pipeline.ApprovalOverrideVerifier`)**
 
 - Both `ActionApprove` sites in `internal/pipeline/executor.go` (live wait and `Resume`) route through `Executor.applyApprovalOverride` before completing the step.

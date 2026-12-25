@@ -116,9 +116,10 @@ func (m Model) rerunCmd(requestID uint64) tea.Cmd {
 // CI checks selected),
 // while a gate with only non-actionable (no-op) findings - or none at all - is
 // approved as-is. A step is fixed at most once; the fix re-runs the step and
-// re-enters the gate as a fix_review, which yolo then approves (unless it holds
-// a report-only check, which waits for a person) so the pipeline
-// runs to completion without looping. Each terminal action fires once so
+// re-enters the gate as a fix_review, which yolo then approves so the pipeline
+// runs to completion without looping, unless it holds a report-only check or a
+// remaining error finding: that gate waits for a person, exactly as under
+// --yes. Each terminal action fires once so
 // duplicate events while waiting for the round-trip don't resend it.
 func (m Model) maybeAutoApproveCmd() tea.Cmd {
 	if !m.yoloMode {
@@ -151,6 +152,10 @@ func (m Model) maybeAutoApproveCmd() tea.Cmd {
 	// gate yourself". Keyed on the finding ID, which is the one predicate every
 	// automatic path reads.
 	if pipeline.HasUnreadableReviewQuestionHistory(m.stepFindings[step.StepName]) {
+		return nil
+	}
+	// Accepting a fixed step is consent for leftover warnings, not for errors.
+	if pipeline.HasErrorAfterFix(step.StepName, step.Status, m.yoloFixed[step.StepName], m.stepFindings[step.StepName]) {
 		return nil
 	}
 	if !m.approvalReady(step) {

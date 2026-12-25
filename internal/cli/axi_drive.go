@@ -175,7 +175,8 @@ func newAxiRunCmd() *cobra.Command {
 			"--yes it blocks until the first approval gate, CI-ready point, or final outcome and\n" +
 			"prints it. With --yes it auto-resolves eligible gates (fixing actionable\n" +
 			"findings - including ask-user findings, with no escalation - then\n" +
-			"accepting the result) until a decision point or outcome.\n" +
+			"accepting the result) until a decision point or outcome. A gate that still\n" +
+			"holds an error finding after its fix is not accepted: it stays parked.\n" +
 			"Protected-path and Test unvalidated-work refusals require an explicit\n" +
 			"response, even with --yes, and so does an open review question, which is\n" +
 			"settled by `axi answer` rather than by a verdict.\n\n" +
@@ -284,7 +285,7 @@ func newAxiRunCmd() *cobra.Command {
 			})
 		},
 	}
-	cmd.Flags().BoolVarP(&autoYes, "yes", "y", false, "auto-resolve eligible gates (fix findings, then accept) until a decision point or outcome; protected-path and Test unvalidated-work refusals require an explicit response, and an open review question requires `axi answer`")
+	cmd.Flags().BoolVarP(&autoYes, "yes", "y", false, "auto-resolve eligible gates (fix findings, then accept) until a decision point or outcome; error findings that remain after a fix, protected-path and Test unvalidated-work refusals require an explicit response, and an open review question requires `axi answer`")
 	cmd.Flags().StringVar(&skipValue, "skip", "", "comma-separated pipeline steps to skip")
 	cmd.Flags().StringVar(&intent, "intent", "", "what the user set out to accomplish; '-' reads stdin to EOF (exclusive with --intent-file)")
 	cmd.Flags().StringVar(&intentFile, "intent-file", "", "read intent from this file, relative to the current directory (exclusive with --intent)")
@@ -1314,7 +1315,8 @@ func emitLaunchReceipt(cmd *cobra.Command, receipt ipc.LaunchReceipt) {
 // accepted; gates with only non-actionable findings are approved. A gate that
 // holds a report-only check is never approved. Each step is
 // fixed at most once so a finding the fix cannot clear converges to an approval
-// instead of looping forever. Protected-path and Test unvalidated-work refusals
+// instead of looping forever - unless an error finding remains, which returns the
+// gate (pipeline.HasErrorAfterFix). Protected-path and Test unvalidated-work refusals
 // always return their gate for an explicit response, including under --yes, as
 // does a gate holding an open review question or an unreadable question history
 // (pipeline.HasUnansweredReviewQuestion / HasUnreadableReviewQuestionHistory).
@@ -1422,6 +1424,13 @@ func driveRunScoped(ctx context.Context, progress io.Writer, client *ipc.Client,
 				fmt.Fprintf(progress, "%s: a report-only check is failing; --yes leaves this gate awaiting a response\n", gate.Name)
 				return run, false, nil
 			}
+			// Checked after the pendingGate guard: a stale read of the gate
+			// --yes just sent to the fixer still lists its original errors and
+			// must be waited out, not returned as the result of that fix.
+			if pipeline.HasErrorAfterFix(types.StepName(gate.Name), types.StepStatus(gate.Status), fixedSteps[gate.Name], gate.FindingsJSON) {
+				fmt.Fprintf(progress, "%s: error findings remain after a fix round; --yes leaves this gate awaiting an explicit response\n", gate.Name)
+				return run, false, nil
+			}
 			result, err := sendRespond(client, runID, types.StepName(gate.Name), action, findingIDs, ignoreIDs, nil, nil, "", types.ResponseOriginAutoYes)
 			if err != nil && len(result.DeclinedEarlierFix) > 0 {
 				// A recovered gate keeps a fix chosen before the daemon
@@ -1464,7 +1473,8 @@ func ciReadyToMerge(rv runView) bool {
 // actionable findings (anything other than purely informational "no-op") is
 // fixed with every eligible finding selected, unless this step was already fixed once -
 // in which case the gate is approved so the run converges instead of looping on
-// a finding the fix cannot clear. Gates with only non-actionable findings, no
+// a finding the fix cannot clear. The caller withholds that approval while an
+// error finding remains (pipeline.HasErrorAfterFix). Gates with only non-actionable findings, no
 // findings, or actionable findings that carry no IDs (which a fix would resolve
 // to zero selections) are approved. Report-only CI checks are left out of both
 // the decision and the selection (types.ForUnattendedFix); a fix lists them as
@@ -1898,7 +1908,7 @@ func newAxiRespondCmd() *cobra.Command {
 	cmd.Flags().StringVar(&reason, "reason", "", "reason preserved with a Test approval exception (--step test --action approve), and required with --action abort")
 	cmd.Flags().StringVar(&addFinding, "add-finding", "", "JSON finding object to add and fix; '-' reads stdin (exclusive with --add-finding-file)")
 	cmd.Flags().StringVar(&addFindingFile, "add-finding-file", "", "read JSON finding object from a file (exclusive with --add-finding)")
-	cmd.Flags().BoolVarP(&autoYes, "yes", "y", false, "auto-resolve subsequent eligible gates until a decision point or outcome; protected-path and Test unvalidated-work refusals require an explicit response, and an open review question requires `axi answer`")
+	cmd.Flags().BoolVarP(&autoYes, "yes", "y", false, "auto-resolve subsequent eligible gates until a decision point or outcome; error findings that remain after a fix, protected-path and Test unvalidated-work refusals require an explicit response, and an open review question requires `axi answer`")
 	bindAxiWaitFlag(cmd, &wait)
 	return cmd
 }
