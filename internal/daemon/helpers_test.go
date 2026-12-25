@@ -23,6 +23,8 @@ import (
 	"github.com/kunchenguid/no-mistakes/internal/winproc"
 )
 
+var testProcessDir string
+
 func TestMain(m *testing.M) {
 	switch os.Getenv("NM_DAEMON_HELPER_PROCESS") {
 	case "integration-remote":
@@ -137,20 +139,18 @@ func TestMain(m *testing.M) {
 	os.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	// Fixtures must not inherit the developer's global git config: a
 	// commit.gpgsign=true there makes every fixture commit ask gpg to sign.
-	globalConfigDir, err := os.MkdirTemp("", "no-mistakes-daemon-tests-")
+	var err error
+	testProcessDir, err = os.MkdirTemp("", "no-mistakes-daemon-tests-")
 	if err != nil {
 		panic(err)
 	}
-	globalConfig := filepath.Join(globalConfigDir, "gitconfig")
+	globalConfig := filepath.Join(testProcessDir, "gitconfig")
 	os.Setenv("GIT_CONFIG_GLOBAL", globalConfig)
 	code := m.Run()
 	if integrationCLI.dir != "" {
 		os.RemoveAll(integrationCLI.dir)
 	}
-	if gitRepoTemplate.dir != "" {
-		os.RemoveAll(gitRepoTemplate.dir)
-	}
-	os.RemoveAll(globalConfigDir)
+	os.RemoveAll(testProcessDir)
 	os.Exit(code)
 }
 
@@ -348,10 +348,7 @@ var gitRepoTemplate struct {
 
 func buildGitRepoTemplate(t *testing.T) {
 	t.Helper()
-	dir, err := os.MkdirTemp("", "no-mistakes-daemon-repo-")
-	if err != nil {
-		t.Fatal(err)
-	}
+	dir := filepath.Join(testProcessDir, "git-repo-template")
 	gitRepoTemplate.dir = dir
 	workDir := filepath.Join(dir, "work")
 	bareDir := filepath.Join(dir, "gate.git")
