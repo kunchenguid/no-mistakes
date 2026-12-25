@@ -561,6 +561,93 @@ func TestDriveRun_YesParksWhenErrorsRemainAfterFix(t *testing.T) {
 	}
 }
 
+// TestDriveRun_YesReattachedAfterFixRounds starts a fresh --yes driver at an
+// ordinary gate a validation restart re-parked. Only the snapshot's round counts
+// tell it that somebody already requested this step's fix.
+func TestDriveRun_YesReattachedAfterFixRounds(t *testing.T) {
+	for _, tt := range []struct {
+		name                 string
+		severity             string
+		fixRounds, autoFixes int
+		wantActions          []types.ApprovalAction // empty: the gate stays parked
+	}{
+		{"error after a requested fix stays parked", types.FindingSeverityError, 2, 1, nil},
+		{"error after only automatic fixes gets its one fix", types.FindingSeverityError, 2, 2, []types.ApprovalAction{types.ActionFix}},
+		{"warning after a requested fix is still fixed", types.FindingSeverityWarning, 2, 1, []types.ApprovalAction{types.ActionFix}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			socketPath := filepath.Join(makeSocketSafeTempDir(t), "reattach.sock")
+			srv := ipc.NewServer()
+			var mu sync.Mutex
+			var actions []types.ApprovalAction
+			srv.Handle(ipc.MethodRespond, func(_ context.Context, raw json.RawMessage) (interface{}, error) {
+				var params ipc.RespondParams
+				if err := json.Unmarshal(raw, &params); err != nil {
+					return nil, err
+				}
+				mu.Lock()
+				defer mu.Unlock()
+				actions = append(actions, params.Action)
+				return &ipc.RespondResult{OK: true}, nil
+			})
+			done := make(chan error, 1)
+			go func() { done <- srv.Serve(socketPath) }()
+			t.Cleanup(func() {
+				srv.Close()
+				select {
+				case <-done:
+				case <-time.After(5 * time.Second):
+					t.Error("IPC server did not stop")
+				}
+			})
+			var client *ipc.Client
+			for deadline := time.Now().Add(5 * time.Second); client == nil && time.Now().Before(deadline); {
+				var err error
+				if client, err = ipc.Dial(socketPath); err != nil {
+					client = nil
+					time.Sleep(10 * time.Millisecond)
+				}
+			}
+			if client == nil {
+				t.Fatal("IPC server did not become ready")
+			}
+			defer client.Close()
+
+			findings := `{"findings":[{"id":"ci-1","severity":"` + tt.severity + `","description":"build","action":"auto-fix","category":"ci-check","check":"build"}]}`
+			parked := &ipc.RunInfo{ID: "run-1", Status: types.RunRunning, Steps: []ipc.StepResultInfo{{
+				StepName: types.StepCI, Status: types.StepStatusAwaitingApproval, FindingsJSON: &findings,
+				RoundCount: 4, FixRoundCount: tt.fixRounds, AutoFixRoundCount: tt.autoFixes,
+			}}}
+			completed := &ipc.RunInfo{ID: "run-1", Status: types.RunCompleted}
+			source := &scriptedRunStateSource{
+				subscriptions: []scriptedSubscription{{events: make(chan ipc.Event)}},
+				runs:          []*ipc.RunInfo{parked, completed},
+			}
+			reconciler := newRunReconciler(source, "run-1")
+			reconciler.heartbeatInterval = time.Millisecond
+			defer reconciler.Close()
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			run, _, err := driveRunWithReconciler(ctx, io.Discard, client, reconciler, "run-1", true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := completed
+			if len(tt.wantActions) == 0 {
+				want = parked
+			}
+			if run != want {
+				t.Fatalf("returned run = %+v, want %+v", run, want)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if !slices.Equal(actions, tt.wantActions) {
+				t.Fatalf("automatic responses = %v, want %v", actions, tt.wantActions)
+			}
+		})
+	}
+}
+
 func TestGateResolution(t *testing.T) {
 	tests := []struct {
 		name         string

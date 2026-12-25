@@ -99,9 +99,10 @@ func HasUnreadableReviewQuestionHistory(findingsJSON string) bool {
 
 // HasErrorAfterFix identifies gates an automatic resolver must leave alone
 // because the step was already fixed and an error finding remains.
-// A step counts as fixed when its gate is a fix_review, which is all a
-// reattached resolver has to go on, or when the resolver fixed it earlier in the
-// run: a validation restart re-parks such a step at an ordinary approval gate.
+// A step counts as fixed when its gate is a fix_review, or when alreadyFixed
+// says a fix was requested earlier in the run: a validation restart re-parks such
+// a step at an ordinary approval gate. Callers pass their own memory of that fix
+// or HasRequestedFixRound, which a reattached resolver reads from the snapshot.
 //
 // Automatic resolvers fix a step at most once and then accept the result so
 // the run converges. That is standing consent for leftover warnings, not for
@@ -122,6 +123,14 @@ func HasErrorAfterFix(status types.StepStatus, alreadyFixed bool, findingsJSON s
 		}
 	}
 	return false
+}
+
+// HasRequestedFixRound reports whether a step's round counts include a fix round
+// someone asked for, rather than only the pipeline's own auto_fix rounds: those
+// must not use up the one fix an automatic resolver may request. It is evidence
+// for HasErrorAfterFix only, so it can park a gate but never approve one.
+func HasRequestedFixRound(fixRounds, autoFixRounds int) bool {
+	return fixRounds > autoFixRounds
 }
 
 // approvalRefusal reports why Approve is rejected at a gate, or "" when it is

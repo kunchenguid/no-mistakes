@@ -155,7 +155,9 @@ func (m Model) maybeAutoApproveCmd() tea.Cmd {
 		return nil
 	}
 	// Accepting a fixed step is consent for leftover warnings, not for errors.
-	if pipeline.HasErrorAfterFix(step.Status, m.yoloFixed[step.StepName], m.stepFindings[step.StepName]) {
+	// The round counts cover a fix requested before this TUI attached.
+	alreadyFixed := m.yoloFixed[step.StepName] || pipeline.HasRequestedFixRound(step.FixRoundCount, step.AutoFixRoundCount)
+	if pipeline.HasErrorAfterFix(step.Status, alreadyFixed, m.stepFindings[step.StepName]) {
 		return nil
 	}
 	if !m.approvalReady(step) {
