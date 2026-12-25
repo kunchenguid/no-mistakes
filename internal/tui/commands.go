@@ -112,10 +112,12 @@ func (m Model) rerunCmd(requestID uint64) tea.Cmd {
 
 // maybeAutoApproveCmd auto-resolves the current awaiting step when yolo mode is
 // on, returning nil otherwise. Yolo means "agree to fix every finding": a gate
-// whose findings are actionable gets a fix request (all findings selected),
+// whose findings are actionable gets a fix request (all findings but report-only
+// CI checks selected),
 // while a gate with only non-actionable (no-op) findings - or none at all - is
 // approved as-is. A step is fixed at most once; the fix re-runs the step and
-// re-enters the gate as a fix_review, which yolo then approves so the pipeline
+// re-enters the gate as a fix_review, which yolo then approves (unless it holds
+// a report-only check, which waits for a person) so the pipeline
 // runs to completion without looping. Each terminal action fires once so
 // duplicate events while waiting for the round-trip don't resend it.
 func (m Model) maybeAutoApproveCmd() tea.Cmd {
@@ -123,7 +125,7 @@ func (m Model) maybeAutoApproveCmd() tea.Cmd {
 		return nil
 	}
 	step := awaitingStep(m.steps)
-	if step == nil || m.yoloApproved[step.StepName] {
+	if step == nil || m.yoloApproved[step.StepName] || m.yoloInFlight[step.StepName] || m.yoloAnswered[step.StepName] == m.gateIdentity(step) {
 		return nil
 	}
 	if pipeline.HasReviewFixRoundLimit(m.stepFindings[step.StepName]) {
@@ -135,7 +137,7 @@ func (m Model) maybeAutoApproveCmd() tea.Cmd {
 	// Only an answer settles an open review question, so yolo has no standing
 	// consent to give - exactly as --yes does not. Without this, the question
 	// is an ask-user finding on the ordinary channel, so
-	// stepHasActionableFindings counts it, resetFindingSelection selects it,
+	// stepHasUnattendedWork counts it, selectUnattendedFindings selects it,
 	// and the FIXER is handed the question text as work; the rereview re-emits
 	// the still-open question and the fix_review gate is then approved as
 	// already-fixed. A human's own approve or fix keypress stays allowed, which
@@ -154,16 +156,39 @@ func (m Model) maybeAutoApproveCmd() tea.Cmd {
 	if !m.approvalReady(step) {
 		return nil
 	}
-	if step.Status != types.StepStatusFixReview && !m.yoloFixed[step.StepName] && m.stepHasActionableFindings(step.StepName) {
+	if step.Status != types.StepStatusFixReview && !m.yoloFixed[step.StepName] && m.stepHasUnattendedWork(step.StepName) {
 		m.yoloFixed[step.StepName] = true
-		m.resetFindingSelection(step.StepName)
-		return m.respondCmd(types.ActionFix)
+		m.selectUnattendedFindings(step.StepName)
+		cmd := m.respondAs(types.ActionFix, true)
+		if cmd != nil {
+			m.yoloInFlight[step.StepName] = true
+			m.yoloAnswered[step.StepName] = m.gateIdentity(step)
+		}
+		return cmd
+	}
+	if types.HasReportOnly(types.Findings{Items: m.findingItems(step.StepName)}) {
+		return nil
 	}
 	m.yoloApproved[step.StepName] = true
-	return m.respondCmd(types.ActionApprove)
+	return m.respondAs(types.ActionApprove, true)
+}
+
+// gateIdentity includes the step's execution time, which the event and the
+// snapshot both carry and which only a new round advances. Round counts reach
+// the model by snapshot alone.
+func (m Model) gateIdentity(step *ipc.StepResultInfo) string {
+	var executedMS int64
+	if step.DurationMS != nil {
+		executedMS = *step.DurationMS
+	}
+	return fmt.Sprintf("%s\x00%d\x00%s", step.Status, executedMS, m.stepFindings[step.StepName])
 }
 
 func (m Model) respondCmd(action types.ApprovalAction) tea.Cmd {
+	return m.respondAs(action, false)
+}
+
+func (m Model) respondAs(action types.ApprovalAction, unattended bool) tea.Cmd {
 	step := awaitingStep(m.steps)
 	if step == nil {
 		return nil
@@ -180,10 +205,11 @@ func (m Model) respondCmd(action types.ApprovalAction) tea.Cmd {
 	}
 	return func() tea.Msg {
 		params := &ipc.RespondParams{
-			Origin: types.ResponseOriginInteractive,
-			RunID:  m.runID,
-			Step:   step.StepName,
-			Action: action,
+			Origin:     types.ResponseOriginInteractive,
+			Unattended: unattended,
+			RunID:      m.runID,
+			Step:       step.StepName,
+			Action:     action,
 		}
 		if action == types.ActionFix {
 			ids := m.selectedFindingIDs(step.StepName)
@@ -203,11 +229,18 @@ func (m Model) respondCmd(action types.ApprovalAction) tea.Cmd {
 			}
 			// Unchecked findings are explicit declines: an omission is never
 			// a decline, so every gate finding the operator did not select has
-			// to travel as one, or the daemon refuses the response.
+			// to travel as one, or the daemon refuses the response. The daemon keeps an
+			// unattended response's report-only ones open instead of declining them.
 			params.IgnoreFindingIDs = m.unselectedFindingIDs(step.StepName)
 			if added := m.selectedUserAddedFindings(step.StepName); len(added) > 0 {
 				params.AddedFindings = append([]types.Finding(nil), added...)
 			}
+		}
+		failed := func(err error) tea.Msg {
+			if unattended && action == types.ActionFix {
+				return yoloReplyMsg{step: step.StepName, err: err}
+			}
+			return errMsg{err}
 		}
 		var result ipc.RespondResult
 		send := func() error {
@@ -215,7 +248,7 @@ func (m Model) respondCmd(action types.ApprovalAction) tea.Cmd {
 			return m.client.Call(ipc.MethodRespond, params, &result)
 		}
 		if err := send(); err != nil {
-			return errMsg{err}
+			return failed(err)
 		}
 		if !result.OK && len(result.DeclinedEarlierFix) > 0 {
 			// The operator left unchecked a finding an earlier round of this
@@ -225,7 +258,7 @@ func (m Model) respondCmd(action types.ApprovalAction) tea.Cmd {
 			// fix is what leaving it alone keeps.
 			params.IgnoreFindingIDs = withoutIDs(params.IgnoreFindingIDs, result.DeclinedEarlierFix)
 			if err := send(); err != nil {
-				return errMsg{err}
+				return failed(err)
 			}
 		}
 		if !result.OK {
@@ -238,7 +271,14 @@ func (m Model) respondCmd(action types.ApprovalAction) tea.Cmd {
 			if result.Help != "" {
 				message = message + " - " + result.Help
 			}
+			if unattended {
+				return yoloReplyMsg{step: step.StepName, refused: true, err: errors.New(message)}
+			}
 			return errMsg{errors.New(message)}
+		}
+		// Only a fix request is held in flight and waits for its reply.
+		if unattended && action == types.ActionFix {
+			return yoloReplyMsg{step: step.StepName, undispatched: result.NothingDispatched}
 		}
 		return nil
 	}

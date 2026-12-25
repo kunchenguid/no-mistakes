@@ -26,7 +26,7 @@ After refusal, run `no-mistakes axi sync --recover` from the registered working 
 :::caution[Security: gate-control fields are read from the default branch]
 `commands.*` and `gates[].command` execute arbitrary shell on the daemon host via `sh -c` / `cmd.exe /c`, and `agent` selects which process launches there (including ordered fallback lists, ACP aliases such as `cursor` and `devin`, and `acp:` targets) with the maintainer's credentials.
 To prevent a supply-chain attack where a contributor lands a hostile value on a gated branch, the daemon always reads **`commands` and `agent` from your default branch**, never from the pushed SHA, and reads them at the exact commit a fresh fetch resolved. The trusted default branch belongs to the run's [integration remote](/no-mistakes/reference/cli/#other-run-options), which defaults to `origin`. A stale cached ref cannot serve a value the live default branch removed.
-The daemon also reads `document.instructions`, `review.conversation`, `review.path_instructions`, `review.agent_timeout`, `review.max_fix_rounds`, `review.prepare`, `gates`, `auto_fix.gates`, `protected_paths`, `disable_project_settings`, `no_ci`, `ci.rerun_transient`, `ci.revalidate_repairs`, `ci.required_reviews`, `ci.review_bot_comments`, `ci.rebase_behind`, `ci.carry_review_on_replay`, `ci.release_after_checks_pass`, `ci.instructions`, `ci.remote_only_verification`, `rebase.strategy`, `rebase.signoff`, `test.prepare`, `test.base_attribution`, `test.instructions`, `test.instructions_file`, `test.path_instructions`, `test.allow_approve_over_failure`, `test.evidence.branch`, `intent.check`, `pr.template`, `pr.publish_intent`, `pr.intent`, `pr.appendix`, `pr.title_check`, and `pr.title_check_attempts` only from that trusted copy.
+The daemon also reads `document.instructions`, `review.conversation`, `review.path_instructions`, `review.agent_timeout`, `review.max_fix_rounds`, `review.prepare`, `gates`, `auto_fix.gates`, `protected_paths`, `disable_project_settings`, `no_ci`, `ci.rerun_transient`, `ci.revalidate_repairs`, `ci.required_reviews`, `ci.review_bot_comments`, `ci.rebase_behind`, `ci.carry_review_on_replay`, `ci.release_after_checks_pass`, `ci.instructions`, `ci.report_only_checks`, `ci.remote_only_verification`, `rebase.strategy`, `rebase.signoff`, `test.prepare`, `test.base_attribution`, `test.instructions`, `test.instructions_file`, `test.path_instructions`, `test.allow_approve_over_failure`, `test.evidence.branch`, `intent.check`, `pr.template`, `pr.publish_intent`, `pr.intent`, `pr.appendix`, `pr.title_check`, and `pr.title_check_attempts` only from that trusted copy.
 `pr.base_branch` is trusted-default-branch-only as well, but unlike those fields it follows the same `allow_repo_commands: true` opt-in exception as `commands`/`agent` (see [`pr.base_branch`](#prbase_branch) below).
 If the default branch cannot be fetched and resolved to a readable commit, or its present `.no-mistakes.yaml` cannot be read and parsed, the run aborts before launching an agent. The pre-admission `intent.check` fetch is the exception: if that fetch fails, intent checks are unavailable/off for that launch, a warning is logged, and the same failed result is reused by trusted-config loading without retrying.
 A readable default-branch tree with no `.no-mistakes.yaml` is valid and uses defaults.
@@ -115,6 +115,7 @@ ci:
   rebase_behind: false
   carry_review_on_replay: false
   required_reviews: [] # opt in with: [coderabbit], [copilot], or both
+  report_only_checks: [] # non-required checks that park without a fix round
   # instructions: |
   #   Regenerate golden files with `make fixtures`; never hand-edit them.
 
@@ -859,7 +860,7 @@ The document step attempts documentation fixes during its initial pass, so unres
 For empty `commands.lint`, the document step's combined housekeeping pass also attempts safe lint fixes, and the lint step consumes its result; unresolved blocking lint findings pause for approval instead of starting another automatic fix loop.
 
 `auto_fix.ci` covers the CI step's CI failure and merge-conflict auto-fix attempts.
-The CI step reports each settled failure as an `auto-fix` finding and the shared auto-fix loop drives its fix rounds, exactly as for review; `ask-user` findings (a supported review bot's red check, a provider-attributed check no rerun will replace) never consume an attempt.
+The CI step reports each settled failure, except a [report-only](#cireport_only_checks) one, as an `auto-fix` finding and the shared auto-fix loop drives its fix rounds, exactly as for review; `ask-user` findings (a supported review bot's red check, a provider-attributed check no rerun will replace, a report-only check) never consume an attempt on their own.
 
 For an extra gate, use its declared `name`, not its full step name:
 
@@ -1234,6 +1235,37 @@ ci:
 
 When set, the [CI step](/no-mistakes/reference/pipeline-steps/#ci) adds the text to every CI repair prompt, in a labeled section after the built-in rules. It adds to those rules and never relaxes them: the fixer must still fix a failing check the change caused.
 Like the rest of the `ci` block, it is read only from the trusted default-branch copy of this file, so a pushed branch cannot steer the agent that repairs it. It is not accepted in the global config, since the guidance describes one repository.
+
+### ci.report_only_checks
+
+Checks whose failure you want to see, but never want the pipeline to repair on its own.
+
+| | |
+|---|---|
+| Type | `string[]` (exact check-run names or status contexts) |
+| Default | `[]` (off) |
+| Trust | Read only from the trusted default branch |
+| Providers | GitHub |
+
+```yaml
+ci:
+  report_only_checks:
+    - preview-deploy
+```
+
+A listed check that fails, including during GitHub's job setup, and that the pull request can merge without, is reported by the [CI step](/no-mistakes/reference/pipeline-steps/#ci) as an `ask-user` warning. It gets no fix round, spends no `auto_fix.ci` attempt, and triggers no failed-log lookup. The step still parks for a person and does not report `checks-passed`.
+
+The setting never covers a required check. A listed check keeps normal handling, and the step logs a warning, unless GitHub positively reports it as not required for this pull request. Other providers do not report that, so the list has no effect on them.
+
+`axi run --yes` and yolo mode never send a report-only failure to the fixer, and never approve a gate that holds one. While other findings still need their one unattended fix, they send that fix and leave the report-only failure open. Then the gate waits for your response, at a fix review and after that fix too. You can choose the finding and answer `fix`, or approve.
+
+The list covers review-bot checks too. The findings of a listed bot check that is not required keep their comment details and are report-only.
+
+Before a repair that nobody chose is recorded, the pipeline checks GitHub again. A listed check that is no longer required is left out and stays reported. So is a listed check whose job was replaced, or whose pull request head moved. With the list set, the same check also leaves out any selected failing check that stopped failing or sits on a moved head. A choice you made before a daemon restart is checked in the same read. The list never applies to it: it is left out of the repair only when it, or another selected check, is no longer failing, and it stays recorded as your choice. A request `--yes` or yolo made before a restart is not your choice, and the list applies to it again. A repair that leaves out everything does not count as an `auto_fix.ci` attempt or as the one `--yes` or yolo fix. The step then observes the checks once more, and waits for a person if it still has nothing to send.
+
+[`ci.rerun_transient`](#cirerun_transient) still reruns a listed setup failure. If that failure was not required and its rerun never appears, the gate reports the missing rerun as report-only.
+
+It is not accepted in the global config, since check names belong to one repository.
 
 ### ci.remote_only_verification
 

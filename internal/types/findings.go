@@ -102,7 +102,32 @@ const (
 	FindingCategoryCIBehindBase    = "ci-behind-base"
 	FindingCategoryCITransient     = "ci-transient"
 	FindingCategoryCIReviewBot     = "ci-review-bot"
+	// FindingCategoryCIReportOnly is a failing check that trusted
+	// ci.report_only_checks keeps out of automatic repair.
+	FindingCategoryCIReportOnly = "ci-report-only"
+	// FindingCategoryCITransientReportOnly is the same exemption for a setup
+	// failure. It is a separate category because no code change clears it, so
+	// it must never count as a defect Review missed.
+	FindingCategoryCITransientReportOnly = "ci-transient-report-only"
+	// FindingCategoryCIReviewBotReportOnly is the same exemption for a review
+	// bot's check. It keeps its comment details and their untrusted framing.
+	FindingCategoryCIReviewBotReportOnly = "ci-review-bot-report-only"
 )
+
+// IsReportOnlyCategory reports whether only a person may send a finding of
+// this category to the fixer.
+func IsReportOnlyCategory(category string) bool {
+	switch category {
+	case FindingCategoryCIReportOnly, FindingCategoryCITransientReportOnly, FindingCategoryCIReviewBotReportOnly:
+		return true
+	}
+	return false
+}
+
+// IsReviewBotCategory reports whether a finding carries review-bot text.
+func IsReviewBotCategory(category string) bool {
+	return category == FindingCategoryCIReviewBot || category == FindingCategoryCIReviewBotReportOnly
+}
 
 // FindingCategoryReviewQuestion marks the synthetic finding the review step
 // emits for each question its reviewer asked and nobody has answered yet. It
@@ -223,6 +248,10 @@ type Finding struct {
 	// every non-CI finding.
 	Check   string `json:"check,omitempty"`
 	CheckID string `json:"check_id,omitempty"`
+	// Withheld marks, in a round's recorded response, a finding an unattended
+	// response did not send to the repair. It stays open: nobody declined it,
+	// and one the round also records as selected was not repaired.
+	Withheld bool `json:"withheld,omitempty"`
 }
 
 // TestScenario is one named end-to-end scenario the test step derived from the
@@ -294,6 +323,7 @@ type findingWire struct {
 	Category            string `json:"category,omitempty"`
 	Check               string `json:"check,omitempty"`
 	CheckID             string `json:"check_id,omitempty"`
+	Withheld            bool   `json:"withheld,omitempty"`
 	RequiresHumanReview *bool  `json:"requires_human_review,omitempty"`
 }
 
@@ -579,6 +609,23 @@ func HasActionableFindings(findings Findings) bool {
 	return false
 }
 
+// ForUnattendedFix drops the report-only check findings. An unattended
+// resolver (axi --yes, TUI yolo) decides and selects from what is left, so only
+// a person can send one of those checks to the fixer.
+func ForUnattendedFix(findings Findings) Findings {
+	findings.Items = slices.DeleteFunc(slices.Clone(findings.Items), func(item Finding) bool {
+		return IsReportOnlyCategory(item.Category)
+	})
+	return findings
+}
+
+// HasReportOnly reports whether a gate holds a report-only check. An unattended
+// resolver must never approve such a gate: approving would accept that failure
+// on nobody's word.
+func HasReportOnly(findings Findings) bool {
+	return slices.ContainsFunc(findings.Items, func(item Finding) bool { return IsReportOnlyCategory(item.Category) })
+}
+
 // HasReviewQuestion reports whether a gate is parked on a question its
 // reviewer asked and nobody has answered.
 //
@@ -682,6 +729,7 @@ func (f *Finding) UnmarshalJSON(data []byte) error {
 	f.Category = wire.Category
 	f.Check = wire.Check
 	f.CheckID = wire.CheckID
+	f.Withheld = wire.Withheld
 	if f.Action == "" && wire.RequiresHumanReview != nil {
 		if *wire.RequiresHumanReview {
 			f.Action = ActionAskUser

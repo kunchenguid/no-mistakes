@@ -78,6 +78,9 @@ type StepContext struct {
 	CarriedFindings  string
 	PreviousFindings string // JSON findings selected for the current fix round
 	DeferredFindings string // JSON findings left unselected when the current fix round began
+	// RepairDecided marks a repair whose selected checks a DispatchResolver
+	// already judged.
+	RepairDecided bool
 	// DeliveryRetry is true when this run continues a run that already pushed,
 	// so no step may publish new commits.
 	DeliveryRetry bool

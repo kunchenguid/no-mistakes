@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -71,6 +72,13 @@ type approvalResponse struct {
 	addedFindings      []types.Finding
 	approvalReason     string
 	coverageRound      *db.StepRound
+	// withheld is what the step kept out of a fix request: part of an unattended
+	// selection, or a person's recorded choice that no longer applies.
+	// nothingDispatched marks an unattended request it kept out whole.
+	withheld          Withheld
+	nothingDispatched bool
+	// keptOpen is the report-only checks an unattended request left open.
+	keptOpen []string
 	// approvalOverride is the unresolved condition an accepted approval
 	// records, verified while the gate was still parked.
 	approvalOverride string
@@ -116,11 +124,13 @@ type Executor struct {
 	crashRetryRecovered bool
 
 	mu                     sync.Mutex
-	approvalCh             chan approvalResponse  // buffered channel for approval responses
-	waiting                bool                   // true when blocked on approval
-	waitingStep            types.StepName         // which step is currently awaiting approval
-	waitingApprovalRefusal string                 // non-empty: why Approve is rejected at the waiting gate
-	waitingApprovalVerify  func() (string, error) // the parked step's ApprovalOverrideVerifier, nil when it has none
+	approvalCh             chan approvalResponse                  // buffered channel for approval responses
+	waiting                bool                                   // true when blocked on approval
+	waitingStep            types.StepName                         // which step is currently awaiting approval
+	waitingApprovalRefusal string                                 // non-empty: why Approve is rejected at the waiting gate
+	waitingApprovalVerify  func() (string, error)                 // the parked step's ApprovalOverrideVerifier, nil when it has none
+	waitingDispatch        func(string, string) (Withheld, error) // the parked step's DispatchResolver, nil when it has none
+	waitingRedispatched    bool                                   // the last repair was withheld whole and the step observed again
 	// waitingFindings and waitingStepResultID describe the parked gate: the
 	// findings payload it showed and the step result whose rounds record what
 	// earlier rounds of this step decided. A fix response is validated against
@@ -314,6 +324,8 @@ func (e *Executor) Respond(step types.StepName, action types.ApprovalAction, fin
 type ResponseOptions struct {
 	Origin   types.ResponseOrigin
 	Coverage *ipc.CoverageBinding
+	// Unattended marks a response no person made, such as --yes or TUI yolo.
+	Unattended bool
 }
 
 // RespondWithOverrides is like Respond but also carries explicit declines,
@@ -455,7 +467,7 @@ func (e *Executor) RespondWithOverrides(step types.StepName, action types.Approv
 		// the round would record the real finding as declined.
 		response.findingIDs = split.Fixed
 		response.ignoreFindingIDs = split.Ignored
-		previous := ""
+		previous, recordedUnattended := "", false
 		for _, round := range rounds {
 			if round.ID != e.waitingRoundID || !humanDecidedRound(round) || round.SelectedFindingIDs == nil {
 				continue
@@ -468,7 +480,23 @@ func (e *Executor) RespondWithOverrides(step types.StepName, action types.Approv
 				raw = *round.UserFindingsJSON
 			}
 			previous = filterFindingsJSON(raw, findingIDsFromSelectionJSON(*round.SelectedFindingIDs))
+			recordedUnattended = round.ResponseOrigin == types.ResponseOriginAutoYes
 		}
+		// Recovery has to tell a recorded unattended request from a person's
+		// choice, and the saved origin is where the round keeps that.
+		if option.Unattended && e.waitingDispatch != nil && e.config != nil && len(e.config.CI.ReportOnlyChecks) > 0 {
+			response.origin = types.ResponseOriginAutoYes
+		}
+		// A person chose what they name now and what they recorded earlier. The
+		// step decides the rest, a recorded unattended request included.
+		var chosen []string
+		if !recordedUnattended {
+			chosen = findingIDsInPayloadOrder(previous)
+		}
+		if !option.Unattended {
+			chosen = combineFindingIDLists(chosen, response.findingIDs)
+		}
+		undecided := excludeFindingIDs(combineFindingIDLists(findingIDsInPayloadOrder(previous), response.findingIDs), chosen)
 		response.addedFindings = resolveAddedFindingIDs(response.addedFindings, e.waitingFindings, previous)
 		// A nonempty previous means recovery parked a round that already
 		// recorded a decision, and that round's dispatch is the one that never
@@ -480,15 +508,66 @@ func (e *Executor) RespondWithOverrides(step types.StepName, action types.Approv
 		// under fixed and not also under kept.
 		var restoredGateIDs []string
 		response, restoredGateIDs = restorePendingDecision(response, previous, e.waitingFindings)
-		if err := e.persistResponseDecision(step, response, previous); err != nil {
-			e.mu.Unlock()
-			return RespondDispositions{}, err
+		// An unattended request has the choice read as well: a repair of checks
+		// that no longer fail would spend the client's one fix.
+		if e.waitingDispatch != nil && (len(undecided) > 0 || option.Unattended && len(chosen) > 0) {
+			// An empty list would name no findings yet still be a payload.
+			chosenJSON := ""
+			if len(chosen) > 0 || len(response.addedFindings) > 0 {
+				// A person's addition can name a check, so the same read covers it.
+				chosenJSON = mergeUserOverridesJSON(filterFindingsJSON(e.waitingFindings, chosen), nil, nil, response.addedFindings)
+			}
+			withheld, err := e.waitingDispatch(filterFindingsJSON(e.waitingFindings, undecided), chosenJSON)
+			if err != nil {
+				e.mu.Unlock()
+				return RespondDispositions{}, &RespondRefusal{
+					Message: fmt.Sprintf("cannot tell what may be repaired: %v", err),
+					Help:    "The gate is still parked: choose the findings yourself, or approve, skip, or abort.",
+				}
+			}
+			response.withheld = withheld
+			refused := excludeFindingIDs(withheld.IDs, chosen)
+			response.findingIDs = excludeFindingIDs(response.findingIDs, refused)
+			previous = excludeFindingsJSON(previous, refused)
 		}
-		_, _, _, normalized := normalizeFixSelection(e.waitingFindings, response, step == types.StepReview)
-		// Fixed keeps gate order: a restored finding takes its place in the
-		// gate's own order rather than ahead of the ones the response named.
-		dispositions.Fixed = combineSelectedFindingIDs(idsInPayloadOrder(response.findingIDs, findingIDsInPayloadOrder(e.waitingFindings)), normalized)
-		dispositions.Kept = excludeFindingIDs(split.Kept, restoredGateIDs)
+		// An unattended client has to account for a report-only check it may not
+		// send. Leaving it open is nobody's decline.
+		if option.Unattended {
+			response.keptOpen = reportOnlyIDs(e.waitingFindings, response.ignoreFindingIDs)
+			response.ignoreFindingIDs = excludeFindingIDs(response.ignoreFindingIDs, response.keptOpen)
+			dispositions.Ignored = excludeFindingIDs(dispositions.Ignored, response.keptOpen)
+			dispositions.Kept = combineFindingIDLists(dispositions.Kept, response.keptOpen)
+		}
+		// A recorded choice the step refused stays in the record, not in the work.
+		dispatched := excludeFindingIDs(response.findingIDs, response.withheld.IDs)
+		added := slices.DeleteFunc(slices.Clone(response.addedFindings), func(finding types.Finding) bool {
+			return slices.Contains(response.withheld.IDs, finding.ID)
+		})
+		response.nothingDispatched = option.Unattended && len(response.withheld.IDs) > 0 && len(dispatched) == 0 && len(added) == 0
+		if response.nothingDispatched {
+			// A monitoring step that restarts has a new idle clock, so a
+			// second empty request in a row would repeat for as long as the
+			// client keeps asking.
+			if e.waitingRedispatched {
+				e.mu.Unlock()
+				return RespondDispositions{}, &RespondRefusal{
+					Message: "nothing in this selection may be repaired without a person, also after a fresh observation",
+					Help:    "The gate is still parked: choose the findings yourself, or approve, skip, or abort.",
+				}
+			}
+			dispositions = RespondDispositions{NothingDispatched: true}
+		} else {
+			if err := e.persistResponseDecision(step, response, previous); err != nil {
+				e.mu.Unlock()
+				return RespondDispositions{}, err
+			}
+			response.findingIDs, response.addedFindings = dispatched, added
+			_, _, _, normalized := normalizeFixSelection(e.waitingFindings, response, step == types.StepReview)
+			// Fixed keeps gate order: a restored finding takes its place in the
+			// gate's own order rather than ahead of the ones the response named.
+			dispositions.Fixed = combineSelectedFindingIDs(idsInPayloadOrder(response.findingIDs, findingIDsInPayloadOrder(e.waitingFindings)), normalized)
+			dispositions.Kept = excludeFindingIDs(dispositions.Kept, excludeFindingIDs(restoredGateIDs, response.withheld.IDs))
+		}
 	}
 	if action != types.ActionFix && e.db != nil && e.waitingStepResultID != "" {
 		if err := e.db.SetStepResponseOrigin(e.waitingStepResultID, option.Origin); err != nil {
@@ -819,11 +898,14 @@ type stepExecutionState struct {
 	answering bool
 	// monitoring re-enters a step whose parked gate was answered with approve
 	// or skip while the step is still observing (ApprovalContinuer).
-	monitoring             bool
+	monitoring bool
+	// redispatched is set while the last repair was withheld whole.
+	redispatched           bool
 	completingCoverage     bool
 	coverageRound          *db.StepRound
 	previousFindings       string
 	deferredFindings       string
+	repairDecided          bool
 	roundNum               int
 	autoFixAttempts        int
 	executionMS            int64
@@ -990,6 +1072,8 @@ func (e *Executor) Resume(ctx context.Context, run *db.Run, repo *db.Repo, workD
 	e.waitingStep = gate.step.Name()
 	e.waitingApprovalRefusal = approvalRefusal(gate.step.Name(), gate.findings)
 	e.waitingApprovalVerify = e.approvalVerifier(gate.step, reconcileCtx)
+	e.waitingDispatch = e.dispatchResolver(gate.step, reconcileCtx)
+	e.waitingRedispatched = false
 	e.waitingFindings = gate.findings
 	e.waitingStepResultID = gate.stepResult.ID
 	e.waitingRoundID = gate.lastRoundID
@@ -1035,11 +1119,14 @@ func (e *Executor) Resume(ctx context.Context, run *db.Run, repo *db.Repo, workD
 		approvalFields["selected_findings_count"] = selectedCount
 	}
 	telemetry.Track("approval", approvalFields)
-	if (response.action == types.ActionApprove || response.action == types.ActionSkip) && continuesAfterApproval(gate.step, reconcileCtx, gate.findings) {
+	keepsMonitoring := (response.action == types.ActionApprove || response.action == types.ActionSkip) && continuesAfterApproval(gate.step, reconcileCtx, gate.findings)
+	if keepsMonitoring {
 		e.recordDeclinedRound(gate.lastRoundID, gate.findings, gate.step.Name(), gate.round)
 		if err := e.applyApprovalOverride(gate.step, gate.stepResult.ID, response); err != nil {
 			return e.failRun(run, repo, err, ctx)
 		}
+	}
+	if keepsMonitoring || response.nothingDispatched {
 		if dbErr := e.db.UpdateStepStatus(gate.stepResult.ID, types.StepStatusRunning); dbErr != nil {
 			return e.failRun(run, repo, fmt.Errorf("return recovered step %s to running: %w", gate.step.Name(), dbErr), ctx)
 		}
@@ -1050,6 +1137,7 @@ func (e *Executor) Resume(ctx context.Context, run *db.Run, repo *db.Repo, workD
 			executionMS:     duration,
 			currentRoundID:  gate.lastRoundID,
 			monitoring:      true,
+			redispatched:    response.nothingDispatched,
 		})
 		if err != nil {
 			return e.failRun(run, repo, err, ctx)
@@ -1176,7 +1264,8 @@ func (e *Executor) Resume(ctx context.Context, run *db.Run, repo *db.Repo, workD
 			e.emitStepEventWithFindingsAndError(ipc.EventStepCompleted, run, repo, gate.step.Name(), string(types.StepStatusFixing), "", "", nil)
 			state.fixing = true
 			state.previousFindings = merged
-			state.deferredFindings = excludeFindingsJSON(gate.findings, findingIDList(selected))
+			state.deferredFindings = response.withheld.deferred(excludeFindingsJSON(gate.findings, findingIDList(selected)))
+			state.repairDecided = response.withheld.Decided
 			state.outstandingFindings = outstandingFindings
 			state.selectedOutstandingIDs = selectedOutstandingIDs
 		}
@@ -1659,6 +1748,7 @@ func (e *Executor) executeStep(ctx context.Context, step Step, sr *db.StepResult
 		CarriedFindings:      answerRoundCarriedFindings(state.answering, outstandingFindings),
 		PreviousFindings:     state.previousFindings,
 		DeferredFindings:     state.deferredFindings,
+		RepairDecided:        state.repairDecided,
 		Log:                  writeLog,
 		LogChunk:             writeLogChunk,
 		LogFile: func(text string) {
@@ -1758,6 +1848,19 @@ func (e *Executor) executeStep(ctx context.Context, step Step, sr *db.StepResult
 		crashRetriesRemaining = min(max(e.config.AgentCrashRetries, 0), 3)
 	}
 	// Execute with possible fix loop
+	redispatched := state.redispatched
+	// monitorAgain drops a fix round's state so the step only observes.
+	monitorAgain := func() {
+		sctx.Fixing = false
+		sctx.AutoFixRound = false
+		sctx.FinalizingAnswers = false
+		sctx.SkipFixExecution = false
+		sctx.PreviousFindings = ""
+		sctx.DeferredFindings = ""
+		sctx.RepairDecided = false
+		nextTrigger = "monitor"
+	}
+
 rounds:
 	for {
 		if stepName == types.StepCI && e.ciMonitorLifecycle != nil {
@@ -1952,7 +2055,35 @@ rounds:
 			if carryFindings {
 				fixableFindings = remapFindingIDsJSON(effectiveFindings, fixableFindings)
 			}
+			var withheld Withheld
+			if resolve := e.dispatchResolver(step, sctx); resolve != nil && fixableFindings != "" {
+				var err error
+				withheld, err = resolve(fixableFindings, "")
+				if err != nil {
+					writeLog(fmt.Sprintf("not auto-fixing: cannot tell what may be repaired: %v", err))
+					outcome.NeedsApproval = true
+					fixableFindings = ""
+				} else {
+					fixableFindings = excludeFindingsJSON(fixableFindings, withheld.IDs)
+				}
+				if fixableFindings == "" && len(withheld.IDs) > 0 {
+					if !redispatched {
+						redispatched = true
+						executionMS += time.Since(phaseStart).Milliseconds()
+						phaseStart = time.Now()
+						writeLog(fmt.Sprintf("nothing to repair after round %d without a person; observing again", roundNum))
+						if dbErr := markRunning(); dbErr != nil {
+							slog.Warn("failed to return step status to running", "step", stepName, "error", dbErr)
+						}
+						monitorAgain()
+						continue rounds
+					}
+					// Park instead of observing without end.
+					outcome.NeedsApproval = true
+				}
+			}
 			if fixableFindings != "" {
+				redispatched = false
 				autoFixAttempts++
 				telemetry.Track("fix", e.fixTelemetryFields("auto", stepName, findingsCount(fixableFindings), autoFixAttempts))
 				slog.Info("auto-fixing step", "step", stepName, "attempt", autoFixAttempts, "max", autoFixLimit)
@@ -1976,7 +2107,8 @@ rounds:
 				sctx.FinalizingAnswers = false
 				sctx.SkipFixExecution = false
 				sctx.PreviousFindings = fixableFindings
-				sctx.DeferredFindings = excludeFindingsJSON(effectiveFindings, findingIDList(fixableFindings))
+				sctx.DeferredFindings = withheld.deferred(excludeFindingsJSON(effectiveFindings, findingIDList(fixableFindings)))
+				sctx.RepairDecided = withheld.Decided
 				if carryFindings {
 					pendingVerificationIDs = combineFindingIDLists(pendingVerificationIDs, findingIDList(fixableFindings))
 					selectedOutstandingIDs = combineFindingIDLists(selectedOutstandingIDs, findingIDList(fixableFindings))
@@ -2020,6 +2152,8 @@ rounds:
 			e.waitingStep = stepName
 			e.waitingApprovalRefusal = approvalRefusal(stepName, effectiveFindings)
 			e.waitingApprovalVerify = e.approvalVerifier(step, sctx)
+			e.waitingDispatch = e.dispatchResolver(step, sctx)
+			e.waitingRedispatched = redispatched
 			e.waitingFindings = effectiveFindings
 			e.waitingStepResultID = sr.ID
 			e.waitingRoundID = currentRoundID
@@ -2077,6 +2211,16 @@ rounds:
 			}
 			telemetry.Track("approval", approvalFields)
 
+			if response.nothingDispatched {
+				redispatched = true
+				phaseStart = time.Now()
+				writeLog(fmt.Sprintf("nothing to repair after round %d without a person; observing again", roundNum))
+				if dbErr := markRunning(); dbErr != nil {
+					slog.Warn("failed to return step status to running", "step", stepName, "error", dbErr)
+				}
+				monitorAgain()
+				continue rounds
+			}
 			if (response.action == types.ActionApprove || response.action == types.ActionSkip) && continuesAfterApproval(step, sctx, effectiveFindings) {
 				e.recordDeclinedRound(currentRoundID, effectiveFindings, stepName, roundNum)
 				if err := e.applyApprovalOverride(step, sr.ID, response); err != nil {
@@ -2087,13 +2231,7 @@ rounds:
 				if dbErr := markRunning(); dbErr != nil {
 					slog.Warn("failed to return step status to running", "step", stepName, "error", dbErr)
 				}
-				sctx.Fixing = false
-				sctx.AutoFixRound = false
-				sctx.FinalizingAnswers = false
-				sctx.SkipFixExecution = false
-				sctx.PreviousFindings = ""
-				sctx.DeferredFindings = ""
-				nextTrigger = "monitor"
+				monitorAgain()
 				continue rounds
 			}
 
@@ -2143,7 +2281,9 @@ rounds:
 				sctx.SkipFixExecution = false
 				selectedFindings, mergedFindings, normalizedOutstanding, selectedForPersistence := normalizeFixSelection(effectiveFindings, response, carryFindings)
 				sctx.PreviousFindings = mergedFindings
-				sctx.DeferredFindings = excludeFindingsJSON(effectiveFindings, findingIDList(selectedFindings))
+				sctx.DeferredFindings = response.withheld.deferred(excludeFindingsJSON(effectiveFindings, findingIDList(selectedFindings)))
+				sctx.RepairDecided = response.withheld.Decided
+				redispatched = false
 				if carryFindings {
 					// APPEND-ONLY: the selection is additionally handed to the fixer
 					// but is NOT subtracted from the outstanding set. It leaves only
@@ -2354,10 +2494,58 @@ func (e *Executor) persistResponseDecision(step types.StepName, response approva
 		// A fix response with nothing to select still has caller provenance.
 		return e.db.SetStepResponseOrigin(e.waitingStepResultID, response.origin)
 	}
+	persisted = markWithheld(persisted, e.waitingFindings, combineFindingIDLists(response.withheld.IDs, response.keptOpen))
 	if err := e.db.SetStepRoundUserDecision(e.waitingRoundID, &idsJSON, db.RoundSelectionSourceUser, &persisted, response.origin); err != nil {
 		return fmt.Errorf("record the response's selection: %w", err)
 	}
 	return nil
+}
+
+// markWithheld marks, in a response's recorded payload, the findings dispatch
+// kept back, adding the gate's copy of one the payload lacks. An unselected one
+// is then nobody's decline, and a selected one was never repaired.
+func markWithheld(persisted, gate string, withheld []string) string {
+	if len(withheld) == 0 {
+		return persisted
+	}
+	findings, err := types.ParseFindingsJSON(persisted)
+	if err != nil {
+		return persisted
+	}
+	kept, err := types.ParseFindingsJSON(filterFindingsJSON(gate, withheld))
+	if err != nil {
+		return persisted
+	}
+	for _, item := range kept.Items {
+		if !slices.ContainsFunc(findings.Items, func(recorded types.Finding) bool { return recorded.ID == item.ID }) {
+			findings.Items = append(findings.Items, item)
+		}
+	}
+	for i := range findings.Items {
+		if slices.Contains(withheld, findings.Items[i].ID) {
+			findings.Items[i].Withheld = true
+		}
+	}
+	encoded, err := types.MarshalFindingsJSON(findings)
+	if err != nil {
+		return persisted
+	}
+	return encoded
+}
+
+// reportOnlyIDs returns those of ids the gate shows as a report-only check.
+func reportOnlyIDs(gate string, ids []string) []string {
+	findings, err := types.ParseFindingsJSON(gate)
+	if err != nil {
+		return nil
+	}
+	var reportOnly []string
+	for _, item := range findings.Items {
+		if types.IsReportOnlyCategory(item.Category) && slices.Contains(ids, item.ID) {
+			reportOnly = append(reportOnly, item.ID)
+		}
+	}
+	return reportOnly
 }
 
 // restorePendingDecision folds the decision a re-parked round already recorded

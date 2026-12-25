@@ -34,6 +34,7 @@ type Host struct {
 	forkRepo            string // exact source repository for live-head proof
 	requiredReviews     []string
 	requiredReviewAppID int64
+	requiredStatus      bool
 	draft               bool // open created PRs as drafts (gh pr create --draft)
 	// assetHTTP and assetUploadPrefix override the unofficial user-attachments
 	// upload transport in tests. Production leaves both nil/empty and uses
@@ -59,6 +60,13 @@ func New(cmd CmdFactory, cliAvailable func() bool, host, repo string) *Host {
 		host:         strings.TrimSpace(host),
 		repo:         strings.TrimSpace(repo),
 	}
+}
+
+// WithRequiredStatus makes GetChecks ask GitHub whether the pull request needs
+// each check, which is the only way a check is reported as scm.Check.Optional.
+func (h *Host) WithRequiredStatus(ask bool) *Host {
+	h.requiredStatus = ask
+	return h
 }
 
 // WithRequiredReviews opts the existing check adapter into strict completion
@@ -513,7 +521,16 @@ func (h *Host) GetChecks(ctx context.Context, pr *scm.PR) ([]scm.Check, error) {
 	}
 	var checks []scm.Check
 	if headSHA != "" {
-		checks, err = h.getCommitChecks(ctx, headSHA)
+		number := ""
+		if h.requiredStatus {
+			number = selector
+			if _, convErr := strconv.Atoi(number); convErr != nil {
+				if number, err = scm.ExtractPRNumber(selector); err != nil {
+					return nil, err
+				}
+			}
+		}
+		checks, err = h.getCommitChecks(ctx, number, headSHA)
 	} else {
 		checks, err = h.getPRChecks(ctx, selector)
 	}
@@ -598,7 +615,15 @@ func (h *Host) getPRChecks(ctx context.Context, selector string) ([]scm.Check, e
 // carries its check suite's app slug: that is the structural identity the CI
 // step uses to tell a third-party review bot's check (scm.ReviewBots) from the
 // repository's own Actions jobs, without matching check names.
-const commitChecksQuery = `query($owner:String!,$name:String!,$oid:String!,$cursor:String){repository(owner:$owner,name:$name){object(expression:$oid){... on Commit{statusCheckRollup{contexts(first:100,after:$cursor){nodes{__typename ... on CheckRun{databaseId name status conclusion completedAt startedAt detailsUrl checkSuite{app{slug databaseId}}} ... on StatusContext{id context state targetUrl}} pageInfo{hasNextPage endCursor}}}}}}}`
+const (
+	commitChecksQueryStart = `query($owner:String!,$name:String!,`
+	commitChecksQueryNodes = `$oid:String!,$cursor:String){repository(owner:$owner,name:$name){object(expression:$oid){... on Commit{statusCheckRollup{contexts(first:100,after:$cursor){nodes{__typename `
+	commitChecksQueryEnd   = `... on CheckRun{databaseId name status conclusion completedAt startedAt detailsUrl checkSuite{app{slug databaseId}}} ... on StatusContext{id context state targetUrl}} pageInfo{hasNextPage endCursor}}}}}}}`
+
+	commitChecksQuery = commitChecksQueryStart + commitChecksQueryNodes + commitChecksQueryEnd
+	// requiredChecksQuery also asks whether the pull request needs each check.
+	requiredChecksQuery = commitChecksQueryStart + `$number:Int!,` + commitChecksQueryNodes + `... on RequirableByPullRequest{isRequired(pullRequestNumber:$number)} ` + commitChecksQueryEnd
+)
 
 const reviewThreadsQuery = `query($owner:String!,$name:String!,$number:Int!,$cursor:String){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100,after:$cursor){nodes{id isResolved comments(first:100){` + reviewCommentsSelection + `}} pageInfo{hasNextPage endCursor}}}}}`
 
@@ -627,7 +652,7 @@ type reviewCommentConnection struct {
 	} `json:"pageInfo"`
 }
 
-func (h *Host) getCommitChecks(ctx context.Context, headSHA string) ([]scm.Check, error) {
+func (h *Host) getCommitChecks(ctx context.Context, prNumber, headSHA string) ([]scm.Check, error) {
 	repo := h.repoSlug()
 	parts := strings.Split(repo, "/")
 	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
@@ -640,8 +665,15 @@ func (h *Host) getCommitChecks(ctx context.Context, headSHA string) ([]scm.Check
 		if h.host != "" {
 			args = append(args, "--hostname", h.host)
 		}
-		args = append(args, "graphql", "-f", "query="+commitChecksQuery,
+		query := commitChecksQuery
+		if prNumber != "" {
+			query = requiredChecksQuery
+		}
+		args = append(args, "graphql", "-f", "query="+query,
 			"-F", "owner="+parts[0], "-F", "name="+parts[1], "-F", "oid="+strings.TrimSpace(headSHA))
+		if prNumber != "" {
+			args = append(args, "-F", "number="+prNumber)
+		}
 		if cursor != "" {
 			args = append(args, "-F", "cursor="+cursor)
 		}
@@ -657,6 +689,7 @@ func (h *Host) getCommitChecks(ctx context.Context, headSHA string) ([]scm.Check
 							Contexts struct {
 								Nodes []struct {
 									Type        string `json:"__typename"`
+									IsRequired  *bool  `json:"isRequired"`
 									DatabaseID  int64  `json:"databaseId"`
 									ID          string `json:"id"`
 									Name        string `json:"name"`
@@ -740,6 +773,7 @@ func (h *Host) getCommitChecks(ctx context.Context, headSHA string) ([]scm.Check
 			if check.Name == "" || check.Bucket == "" {
 				return nil, errors.New("head commit check discovery returned an incomplete context")
 			}
+			check.Optional = node.IsRequired != nil && !*node.IsRequired
 			checks = append(checks, check)
 		}
 		if !contexts.PageInfo.HasNextPage {

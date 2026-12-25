@@ -1090,6 +1090,10 @@ func fakeCIGHSequenceHandler(args []string) {
 	if strings.Contains(joined, "run rerun") {
 		fakeCIGHRerun()
 	}
+	if runs := os.Getenv("FAKE_CLI_RUN_LIST"); runs != "" && strings.Contains(joined, "run list") {
+		fmt.Println(runs)
+		os.Exit(0)
+	}
 	if strings.Contains(joined, "run view") && strings.Contains(joined, "--json jobs") {
 		printFakeRunJobs()
 		os.Exit(0)
@@ -1494,6 +1498,8 @@ func printFakeCommitChecks(raw string, args []string) {
 		// GraphQL rollup reports it (checkSuite.app.slug). Empty omits it.
 		App   string `json:"app"`
 		AppID int64  `json:"app_id"`
+		// Required is GitHub's isRequired; omitted leaves it unanswered.
+		Required *bool `json:"required"`
 	}
 	if err := json.Unmarshal([]byte(raw), &checks); err != nil {
 		fmt.Println(raw)
@@ -1535,6 +1541,9 @@ func printFakeCommitChecks(raw string, args []string) {
 		}
 		if check.App != "" {
 			node["checkSuite"] = map[string]any{"app": map[string]any{"slug": check.App, "databaseId": check.AppID}}
+		}
+		if check.Required != nil && strings.Contains(strings.Join(args, " "), "isRequired(") {
+			node["isRequired"] = *check.Required
 		}
 		nodes = append(nodes, node)
 	}
