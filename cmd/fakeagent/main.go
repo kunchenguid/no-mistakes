@@ -49,7 +49,7 @@ func run(argv []string) int {
 	case "pi":
 		return runPi(args, os.Stdin, scenario)
 	case "antigravity", "agy":
-		return runAgy(args, scenario)
+		return runAgy(args, os.Stdin, scenario)
 	case "opencode":
 		return runOpencode(args, scenario)
 	case "gh":
