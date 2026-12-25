@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kunchenguid/no-mistakes/internal/db"
+	"github.com/kunchenguid/no-mistakes/internal/db/dbtest"
 	"github.com/kunchenguid/no-mistakes/internal/git"
 	"github.com/kunchenguid/no-mistakes/internal/paths"
 	"github.com/kunchenguid/no-mistakes/internal/testgit"
@@ -51,7 +51,7 @@ func startColdDetachedFixture(t *testing.T, gateCount int, delayedGit bool) time
 		t.Fatal(err)
 	}
 
-	database, err := db.Open(p.DB())
+	database, err := dbtest.Open(p.DB())
 	if err != nil {
 		t.Fatal(err)
 	}

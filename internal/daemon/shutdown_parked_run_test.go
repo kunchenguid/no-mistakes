@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/kunchenguid/no-mistakes/internal/db"
+	"github.com/kunchenguid/no-mistakes/internal/db/dbtest"
 	gitpkg "github.com/kunchenguid/no-mistakes/internal/git"
 	"github.com/kunchenguid/no-mistakes/internal/ipc"
 	"github.com/kunchenguid/no-mistakes/internal/paths"
@@ -58,7 +59,7 @@ func newParkedRunEnv(t *testing.T) (*paths.Paths, *db.DB) {
 	if err := os.WriteFile(p.ConfigFile(), []byte("agent: claude\nagent_path_override:\n  claude: "+mockClaude+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	d, err := db.Open(p.DB())
+	d, err := dbtest.Open(p.DB())
 	if err != nil {
 		t.Fatal(err)
 	}

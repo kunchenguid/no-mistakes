@@ -8,11 +8,13 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/kunchenguid/no-mistakes/internal/db"
+	"github.com/kunchenguid/no-mistakes/internal/db/dbtest"
 	"github.com/kunchenguid/no-mistakes/internal/ipc"
 	"github.com/kunchenguid/no-mistakes/internal/logstore"
 	"github.com/kunchenguid/no-mistakes/internal/paths"
@@ -20,6 +22,8 @@ import (
 	"github.com/kunchenguid/no-mistakes/internal/types"
 	"github.com/kunchenguid/no-mistakes/internal/winproc"
 )
+
+var testProcessDir string
 
 func TestMain(m *testing.M) {
 	switch os.Getenv("NM_DAEMON_HELPER_PROCESS") {
@@ -135,19 +139,24 @@ func TestMain(m *testing.M) {
 	os.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	// Fixtures must not inherit the developer's global git config: a
 	// commit.gpgsign=true there makes every fixture commit ask gpg to sign.
-	globalConfigDir, err := os.MkdirTemp("", "no-mistakes-daemon-tests-")
+	var err error
+	testProcessDir, err = os.MkdirTemp("", "no-mistakes-daemon-tests-")
 	if err != nil {
 		panic(err)
 	}
-	globalConfig := filepath.Join(globalConfigDir, "gitconfig")
+	globalConfig := filepath.Join(testProcessDir, "gitconfig")
 	os.Setenv("GIT_CONFIG_GLOBAL", globalConfig)
 	code := m.Run()
 	if integrationCLI.dir != "" {
 		os.RemoveAll(integrationCLI.dir)
 	}
-	os.RemoveAll(globalConfigDir)
+	os.RemoveAll(testProcessDir)
 	os.Exit(code)
 }
+
+// raceExitNow is for a child process that runs one small check in this test
+// binary: a race-instrumented process otherwise sleeps 1s before it exits.
+const raceExitNow = "GORACE=atexit_sleep_ms=0"
 
 // startTestDaemon starts a daemon with a temp root and registers shutdown cleanup.
 func startTestDaemon(t *testing.T) (*paths.Paths, *db.DB) {
@@ -165,7 +174,7 @@ func startTestDaemon(t *testing.T) (*paths.Paths, *db.DB) {
 		t.Fatal(err)
 	}
 
-	d, err := db.Open(p.DB())
+	d, err := dbtest.Open(p.DB())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -316,7 +325,7 @@ func startTestDaemonWithSteps(t *testing.T, sf StepFactory) (*paths.Paths, *db.D
 		t.Fatal(err)
 	}
 
-	d, err := db.Open(p.DB())
+	d, err := dbtest.Open(p.DB())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -329,19 +338,28 @@ func startTestDaemonWithSteps(t *testing.T, sf StepFactory) (*paths.Paths, *db.D
 	return p, d
 }
 
-// setupTestGitRepo creates a git repo with one commit, pushes to a bare repo
-// under p.RepoDir(repoID), and registers the repo in the DB.
-// Returns the repo record and the head SHA.
-func setupTestGitRepo(t *testing.T, p *paths.Paths, d *db.DB, repoID string) (*db.Repo, string) {
-	t.Helper()
-	ctx := context.Background()
+// gitRepoTemplate is the repository pair setupTestGitRepo copies: building one
+// for each test costs several git processes every time.
+var gitRepoTemplate struct {
+	sync.Once
+	dir     string
+	headSHA string
+}
 
-	// Create a work repo with an initial commit.
-	workDir := filepath.Join(t.TempDir(), "work")
+func buildGitRepoTemplate(t *testing.T) {
+	t.Helper()
+	dir := filepath.Join(testProcessDir, "git-repo-template")
+	gitRepoTemplate.dir = dir
+	workDir := filepath.Join(dir, "work")
+	bareDir := filepath.Join(dir, "gate.git")
 	if err := os.MkdirAll(workDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	gitCmd(t, workDir, "init")
+	// A detached maintenance process could still hold a lock file in the
+	// template while the first test copies it.
+	gitCmd(t, workDir, "config", "maintenance.auto", "false")
+	gitCmd(t, workDir, "config", "gc.auto", "0")
 	gitCmd(t, workDir, "config", "user.email", "test@test.com")
 	gitCmd(t, workDir, "config", "user.name", "Test")
 	if err := os.WriteFile(filepath.Join(workDir, "test.txt"), []byte("hello"), 0o644); err != nil {
@@ -353,16 +371,34 @@ func setupTestGitRepo(t *testing.T, p *paths.Paths, d *db.DB, repoID string) (*d
 	}
 	gitCmd(t, workDir, "add", ".")
 	gitCmd(t, workDir, "commit", "-m", "initial")
-
-	headSHA := gitOutput(t, workDir, "rev-parse", "HEAD")
-
-	// Create bare repo at the expected gate path.
-	bareDir := p.RepoDir(repoID)
 	gitCmd(t, "", "init", "--bare", bareDir)
-
-	// Push from work to bare so it has refs.
+	gitCmd(t, bareDir, "config", "maintenance.auto", "false")
+	gitCmd(t, bareDir, "config", "gc.auto", "0")
 	gitCmd(t, workDir, "remote", "add", "gate", bareDir)
 	gitCmd(t, workDir, "push", "gate", "HEAD:refs/heads/main")
+	gitRepoTemplate.headSHA = gitOutput(t, workDir, "rev-parse", "HEAD")
+}
+
+// setupTestGitRepo gives the test its own git repo with one commit, pushed to
+// a bare repo under p.RepoDir(repoID), and registers the repo in the DB.
+// Returns the repo record and the head SHA, which every caller shares.
+func setupTestGitRepo(t *testing.T, p *paths.Paths, d *db.DB, repoID string) (*db.Repo, string) {
+	t.Helper()
+
+	gitRepoTemplate.Do(func() { buildGitRepoTemplate(t) })
+	// A t.Fatal inside Do still marks it done, so later tests land here.
+	if gitRepoTemplate.headSHA == "" {
+		t.Fatal("an earlier test failed to build the git repo template")
+	}
+
+	workDir := filepath.Join(t.TempDir(), "work")
+	bareDir := p.RepoDir(repoID)
+	for dst, src := range map[string]string{workDir: "work", bareDir: "gate.git"} {
+		if err := os.CopyFS(dst, os.DirFS(filepath.Join(gitRepoTemplate.dir, src))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gitCmd(t, workDir, "remote", "set-url", "gate", bareDir)
 
 	// Point the gate bare repo's origin at itself so a run worktree can fetch
 	// and resolve the trusted default branch (as a real init-configured gate
@@ -370,14 +406,11 @@ func setupTestGitRepo(t *testing.T, p *paths.Paths, d *db.DB, repoID string) (*d
 	// run (the disable_project_settings security boundary).
 	gitCmd(t, bareDir, "remote", "add", "origin", bareDir)
 
-	// Register repo in DB.
 	repo, err := d.InsertRepoWithID(repoID, workDir, "https://github.com/test/repo", "main")
 	if err != nil {
 		t.Fatal(err)
 	}
-	_ = ctx
-
-	return repo, headSHA
+	return repo, gitRepoTemplate.headSHA
 }
 
 func commitTrustedRepoConfig(t *testing.T, repo *db.Repo, contents string) string {

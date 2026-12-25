@@ -91,6 +91,7 @@ func TestPrepareDaemonEnvironment_PathAugmentationOptOut(t *testing.T) {
 				"NM_PATH_POLICY_HELPER=1", "NM_FIXTURE_CHOSEN=" + chosen,
 				"NM_FIXTURE_SHELL_CONTROL=" + tc.shellControl,
 				"NM_FIXTURE_WANT_PATH=" + wantPath, "NM_FIXTURE_OPT_OUT=" + optOut,
+				raceExitNow,
 			}
 			if out, err := cmd.CombinedOutput(); err != nil {
 				t.Fatalf("private daemon environment: %v\n%s", err, out)
