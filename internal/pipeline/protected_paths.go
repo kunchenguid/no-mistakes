@@ -98,20 +98,18 @@ func HasUnreadableReviewQuestionHistory(findingsJSON string) bool {
 }
 
 // HasErrorAfterFix identifies gates an automatic resolver must leave alone
-// because the step was already fixed and an unresolved error finding remains.
+// because the step was already fixed and an error finding remains.
 // A step counts as fixed when its gate is a fix_review, which is all a
 // reattached resolver has to go on, or when the resolver fixed it earlier in the
 // run: a validation restart re-parks such a step at an ordinary approval gate.
-// The CI step is held to its fix_review only. Its ordinary gate reports a new
-// observation of an already open PR, and approving it is a recorded override.
 //
 // Automatic resolvers fix a step at most once and then accept the result so
 // the run converges. That is standing consent for leftover warnings, not for
-// publishing past an error the rereview still reports. An error whose action is
-// no-op needs no fix, so it does not count, matching types.HasActionableFindings.
-// A human's own approve, fix or skip stays allowed.
-func HasErrorAfterFix(step types.StepName, status types.StepStatus, alreadyFixed bool, findingsJSON string) bool {
-	if status != types.StepStatusFixReview && (!alreadyFixed || step == types.StepCI) {
+// publishing past an error the step still reports. Severity alone decides: the
+// finding's action does not matter. A human's own approve, fix or skip stays
+// allowed.
+func HasErrorAfterFix(status types.StepStatus, alreadyFixed bool, findingsJSON string) bool {
+	if status != types.StepStatusFixReview && !alreadyFixed {
 		return false
 	}
 	findings, err := types.ParseFindingsJSON(findingsJSON)
@@ -119,7 +117,7 @@ func HasErrorAfterFix(step types.StepName, status types.StepStatus, alreadyFixed
 		return false
 	}
 	for _, finding := range findings.Items {
-		if finding.Severity == "error" && finding.ActionOrDefault() != types.ActionNoOp {
+		if finding.Severity == types.FindingSeverityError {
 			return true
 		}
 	}

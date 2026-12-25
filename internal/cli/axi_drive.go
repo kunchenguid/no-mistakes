@@ -1427,7 +1427,7 @@ func driveRunScoped(ctx context.Context, progress io.Writer, client *ipc.Client,
 			// Checked after the pendingGate guard: a stale read of the gate
 			// --yes just sent to the fixer still lists its original errors and
 			// must be waited out, not returned as the result of that fix.
-			if pipeline.HasErrorAfterFix(types.StepName(gate.Name), types.StepStatus(gate.Status), fixedSteps[gate.Name], gate.FindingsJSON) {
+			if pipeline.HasErrorAfterFix(types.StepStatus(gate.Status), fixedSteps[gate.Name], gate.FindingsJSON) {
 				fmt.Fprintf(progress, "%s: error findings remain after a fix round; --yes leaves this gate awaiting an explicit response\n", gate.Name)
 				return run, false, nil
 			}

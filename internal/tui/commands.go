@@ -155,7 +155,7 @@ func (m Model) maybeAutoApproveCmd() tea.Cmd {
 		return nil
 	}
 	// Accepting a fixed step is consent for leftover warnings, not for errors.
-	if pipeline.HasErrorAfterFix(step.StepName, step.Status, m.yoloFixed[step.StepName], m.stepFindings[step.StepName]) {
+	if pipeline.HasErrorAfterFix(step.Status, m.yoloFixed[step.StepName], m.stepFindings[step.StepName]) {
 		return nil
 	}
 	if !m.approvalReady(step) {

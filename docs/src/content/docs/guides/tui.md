@@ -219,7 +219,7 @@ Press `y` to toggle yolo mode when you want paused approval gates to resolve aut
 Yolo fixes gates with `auto-fix` and `ask-user` findings by selecting every finding except a report-only one, then approves the resulting fix-review gate unless it holds a report-only finding.
 It never selects a failure reported as report-only: a check in [`ci.report_only_checks`](/no-mistakes/reference/repo-config/#cireport_only_checks) that GitHub does not require. Yolo never approves a gate that holds one: it waits for your response, after its fix too.
 It approves gates with no findings or only `action: no-op` findings as-is, and fixes each step at most once so unresolved findings do not loop forever.
-If an `error` finding with an action other than `no-op` remains after a step's fix, yolo leaves the gate for your explicit decision; remaining `warning` and `info` findings are still accepted. The CI step is held to this at its fix review only: a new CI failure at a later ordinary gate is still accepted after that one fix.
+If an `error` finding remains after a step's fix, whatever its action, yolo leaves the gate for your explicit decision; remaining `warning` and `info` findings are still accepted.
 The [`protected_paths` refusal rules](/no-mistakes/reference/repo-config/#protected_paths) are an exception to this automatic handling.
 So is a Test budget-cut gate that reports `test-agent-unvalidated-work`: approval is refused there, so yolo stops at it and leaves the choice between fix and abort to you (see [`test_agent_timeout`](/no-mistakes/reference/global-config/#test_agent_timeout)).
 

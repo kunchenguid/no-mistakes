@@ -135,8 +135,8 @@ Exhausting the bound fails the step with `validate review analyzer findings afte
 
 **Automatic Resolvers Never Approve Past an Error (`pipeline.HasErrorAfterFix`)**
 
-- `axi --yes` and TUI yolo fix a step at most once, then accept leftover warning/info findings. An `error` finding that is not `no-op` leaves the gate parked with no response sent (issue #1879). Both read the one predicate. It covers every step's `fix_review`, plus an ordinary gate a validation restart re-parks after the resolver's fix, except CI's (a new observation of an open PR, where approval is a recorded override; pinned by `TestDriveRun_YesAroundReportOnlyChecks`). In `driveRunScoped` it must stay AFTER the `pendingGate` check: a stale read of the gate just sent to the fixer still lists its original errors, and returning there would report a fix that has not run yet.
-- Tests: `TestHasErrorAfterFix`, `TestDriveRun_YesParksWhenErrorsRemainAfterFix`, `TestModel_Yolo_ParksWhenErrorsRemainAfterFix`.
+- `axi --yes` and TUI yolo fix a step at most once, then accept leftover warning/info findings. An `error` finding, whatever its action, leaves the gate parked with no response sent (issue #1879). Both read the one predicate. It covers every step's `fix_review`, plus an ordinary gate a validation restart re-parks after the resolver's fix; CI is no exception. In `driveRunScoped` it must stay AFTER the `pendingGate` check: a stale read of the gate just sent to the fixer still lists its original errors, and returning there would report a fix that has not run yet.
+- Tests: `TestHasErrorAfterFix`, `TestDriveRun_YesParksWhenErrorsRemainAfterFix`, `TestModel_Yolo_ParksWhenErrorsRemainAfterFix`; for CI gates, `TestDriveRun_YesAroundReportOnlyChecks` and `TestModel_Yolo_WaitsForTheReplyAndANewerGate`.
 
 **Approval Override Is Never a Silent Clean Pass (`pipeline.ApprovalOverrideVerifier`)**
 
