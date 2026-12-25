@@ -35,7 +35,13 @@ type Agent interface {
 
 // RunOpts configures a single agent invocation.
 type RunOpts struct {
+	// Prompt is always the complete prompt, Instructions included.
 	Prompt string
+	// Instructions optionally repeats the part of Prompt that is the same in
+	// every run, so an adapter can move it to where its agent caches it. It must
+	// be tool-authored text, never a value from the branch under validation. An
+	// adapter that ignores it loses nothing, because Prompt still carries it.
+	Instructions string
 	// RequireCompletedChildren refuses a successful native agent exit if its
 	// owned process group or job still has children after the bounded settle
 	// window, or completion cannot be verified.
@@ -336,6 +342,11 @@ type Options struct {
 	// suppression knob ignore it and are refused separately by
 	// EnsureGateNeutralized when the opt-out is on.
 	DisableProjectSettings bool
+	// SystemPromptInstructions lets a supported adapter (claude) deliver
+	// RunOpts.Instructions in the agent's system prompt instead of the user
+	// message. It is the operator's opt-in from config.Config; other adapters
+	// ignore it and send the complete prompt.
+	SystemPromptInstructions bool
 	// Profile is the harness-neutral model/effort selection (see
 	// internal/agentcfg). NewWithOptions maps it down to whatever mechanism the
 	// named harness actually uses - injected argv flags for most CLIs, the
@@ -1373,7 +1384,7 @@ func NewWithOptions(name types.AgentName, bin string, extraArgs []string, opts O
 	}
 	switch name {
 	case types.AgentClaude:
-		return &claudeAgent{bin: bin, extraArgs: extraArgs, disableProjectSettings: opts.DisableProjectSettings, subprocessContext: newSubprocessContext(opts.Environment)}, nil
+		return &claudeAgent{bin: bin, extraArgs: extraArgs, disableProjectSettings: opts.DisableProjectSettings, systemPromptInstructions: opts.SystemPromptInstructions, subprocessContext: newSubprocessContext(opts.Environment)}, nil
 	case types.AgentCodex:
 		return &codexAgent{bin: bin, extraArgs: extraArgs, disableProjectSettings: opts.DisableProjectSettings, subprocessContext: newSubprocessContext(opts.Environment)}, nil
 	case types.AgentGrok:

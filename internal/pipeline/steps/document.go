@@ -145,11 +145,12 @@ func (s *DocumentStep) Execute(sctx *pipeline.StepContext) (*pipeline.StepOutcom
 	headBefore := sctx.Run.HeadSHA
 
 	result, err := sctx.RunAgentContext(ctx, agent.RunOpts{
-		Prompt:     prompt,
-		CWD:        sctx.WorkDir,
-		JSONSchema: schema,
-		OnChunk:    sctx.LogChunk,
-		Purpose:    purpose,
+		Prompt:       prompt,
+		Instructions: documentInstructions(combinedLint),
+		CWD:          sctx.WorkDir,
+		JSONSchema:   schema,
+		OnChunk:      sctx.LogChunk,
+		Purpose:      purpose,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("agent document: %w", err)
@@ -223,12 +224,10 @@ func validateDocumentAnalyzerFindings(raw []byte, findings *Findings, changesCom
 	return nil
 }
 
-// buildPrompt assembles the document (or combined document+lint) prompt: the
-// placement policy, scope discipline, trusted repository-specific policy,
-// the task, and - in combined mode - the lint duty.
-func (s *DocumentStep) buildPrompt(sctx *pipeline.StepContext, baseSHA, ignorePatterns string, combinedLint bool) string {
-	historySection := executionContextPromptSection(sctx.WorkDir) + roundHistoryPromptSection(sctx) + userIntentPromptSection(sctx)
-
+// documentInstructions is the part of the document prompt that is the same in
+// every run of a mode; see reviewInstructions. The repository's and the
+// operator's documentation policies are not part of it.
+func documentInstructions(combinedLint bool) string {
 	intro := "Keep the project documentation accurate for this change."
 	if combinedLint {
 		intro = "Perform the combined documentation and lint housekeeping pass for this change."
@@ -239,19 +238,9 @@ func (s *DocumentStep) buildPrompt(sctx *pipeline.StepContext, baseSHA, ignorePa
 		editRule = "- Documentation edits must only touch documentation files or doc comments. Lint fixes must be safe, mechanical, and behavior-preserving. Never change functional behavior or tests."
 	}
 
-	prompt := fmt.Sprintf(
-		`%s Analyze what the change made stale, fix each stale fact in its one authoritative location, and report only what you could not resolve.
+	return intro + ` Analyze what the change made stale, fix each stale fact in its one authoritative location, and report only what you could not resolve.
 
-Context:
-- branch: %s
-- base commit: %s
-- target commit: %s
-- base branch: %s
-- ignore patterns: %s
-
-%s
-
-%s%s%s
+` + documentPlacementPolicy + "\n\n" + documentScopeDiscipline + `
 
 Task:
 
@@ -270,23 +259,35 @@ Task:
 4. Report only what remains
    - Return a finding only for gaps you could not resolve, judgment calls (e.g. ambiguous intent or conflicting docs), or an out-of-scope consolidation worth a follow-up.
    - Do not report gaps you already fixed.
-   - If nothing remains, return an empty findings array.%s
+   - If nothing remains, return an empty findings array.` + lintDutySection(combinedLint) + "\n\nRules:\n" + editRule
+}
 
-Rules:
-%s
+// buildPrompt assembles the document (or combined document+lint) prompt: the
+// fixed instructions first, then the run's values, the repository-specific
+// policies, and the run's history.
+func (s *DocumentStep) buildPrompt(sctx *pipeline.StepContext, baseSHA, ignorePatterns string, combinedLint bool) string {
+	historySection := executionContextPromptSection(sctx.WorkDir) + roundHistoryPromptSection(sctx) + userIntentPromptSection(sctx)
+
+	prompt := fmt.Sprintf(
+		`%s
+
+Context:
+- branch: %s
+- base commit: %s
+- target commit: %s
+- base branch: %s
+- ignore patterns: %s%s%s
+
+Summary format:
 %s%s`,
-		intro,
+		documentInstructions(combinedLint),
 		sctx.Run.Branch,
 		baseSHA,
 		sctx.Run.HeadSHA,
 		effectivePRBaseBranch(sctx),
 		ignorePatterns,
-		documentPlacementPolicy,
-		documentScopeDiscipline,
 		repositoryDocumentPolicySection(sctx),
 		trustedDocumentPolicySection(sctx),
-		lintDutySection(combinedLint),
-		editRule,
 		fixSummaryRules(sctx, s.Name()),
 		historySection,
 	)

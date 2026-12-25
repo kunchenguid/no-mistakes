@@ -18,7 +18,7 @@ import (
 // resolve" instruction immediately followed by the Context block's branch
 // line. Review, test, and intent turns carry the branch line too but never
 // this instruction, so the marker cannot alias another step's turn.
-const documentTurnMarker = "report only what you could not resolve.\n\nContext:\n- branch: "
+const documentTurnMarker = "behavior or tests.\n\nContext:\n- branch: "
 
 // documentSummaryContractScenario scripts the fake agent with one document
 // response per scenario branch plus a clean catch-all for every other turn
@@ -40,7 +40,7 @@ func documentSummaryContractScenario(t *testing.T) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "document-summary-contract-scenario.yaml")
 	content := `actions:
-  - match: "report only what you could not resolve.\n\nContext:\n- branch: document-self-commit-empty-summary"
+  - match: "behavior or tests.\n\nContext:\n- branch: document-self-commit-empty-summary"
     text: "self-committed a documentation edit"
     edits:
       - path: "README.md"
@@ -52,7 +52,7 @@ func documentSummaryContractScenario(t *testing.T) string {
     structured:
       findings: []
       summary: ""
-  - match: "report only what you could not resolve.\n\nContext:\n- branch: document-edits-empty-summary"
+  - match: "behavior or tests.\n\nContext:\n- branch: document-edits-empty-summary"
     text: "edited documentation without a summary"
     edits:
       - path: "README.md"
@@ -61,7 +61,7 @@ func documentSummaryContractScenario(t *testing.T) string {
     structured:
       findings: []
       summary: ""
-  - match: "report only what you could not resolve.\n\nContext:\n- branch: document-findings-empty-summary"
+  - match: "behavior or tests.\n\nContext:\n- branch: document-findings-empty-summary"
     text: "one unresolved documentation gap"
     structured:
       findings:
@@ -70,11 +70,11 @@ func documentSummaryContractScenario(t *testing.T) string {
           action: ask-user
           category: documentation
       summary: ""
-  - match: "report only what you could not resolve.\n\nContext:\n- branch: document-absent-summary-key"
+  - match: "behavior or tests.\n\nContext:\n- branch: document-absent-summary-key"
     text: " "
     structured:
       findings: []
-  - match: "report only what you could not resolve.\n\nContext:\n- branch: document-noop-empty-summary"
+  - match: "behavior or tests.\n\nContext:\n- branch: document-noop-empty-summary"
     text: " "
     structured:
       findings: []
