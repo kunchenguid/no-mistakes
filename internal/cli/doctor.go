@@ -134,6 +134,12 @@ func newDoctorCmd() *cobra.Command {
 							found = append(found, path)
 						}
 					}
+					// Without acli, Rovo Dev runs through the Rovo CLI.
+					if a.name == string(types.AgentRovoDev) && len(missing) > 0 {
+						if path, err := exec.LookPath(types.RovoCLIBinary); err == nil {
+							found, missing = []string{path}, nil
+						}
+					}
 					switch {
 					case len(missing) == 0:
 						ok(label, strings.Join(found, ", "))
