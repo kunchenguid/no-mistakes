@@ -93,7 +93,7 @@ See the [quick start](https://kunchenguid.github.io/no-mistakes/start-here/quick
 
 ```sh
 make build   # Build bin/no-mistakes with version info
-make test    # Run go test -race ./... (excludes the e2e suite)
+make test    # Run go test -race -timeout=15m ./... (excludes the e2e suite)
 make e2e     # Run the tagged end-to-end agent journey suite
 make e2e-record # Re-record e2e fixtures when agent wire formats change
 make lint    # Check generated skill and Windows resource drift, run go vet ./...
