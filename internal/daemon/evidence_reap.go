@@ -188,7 +188,8 @@ func (m *RunManager) recordedRunEvidenceDir(cfg *config.Config, runID string) st
 	return m.paths.RunEvidenceDir(configured, runID)
 }
 
-// pipelineEvidenceRoot is the one out-of-worktree location steering permits.
+// pipelineEvidenceRoot is the out-of-worktree location steering permits for
+// test evidence.
 // A pinned run names its own directory so a later evidence_dir change cannot
 // point the agent at a different tree. An unpinned run keeps the configured root.
 func pipelineEvidenceRoot(p *paths.Paths, cfg *config.Config, run *db.Run) string {

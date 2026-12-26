@@ -33,8 +33,8 @@ import (
 // pipeline agent is steered; the one exception is a rebase or merge that the
 // step's own prompt asks for (the Rebase step and CI's base-branch repair).
 //
-// evidenceRoot is the one out-of-worktree location the preamble permits, and it
-// is supplied by the caller rather than computed here. This used to be a
+// evidenceRoot is the out-of-worktree location the preamble permits for test
+// evidence, and it is supplied by the caller rather than computed here. This used to be a
 // package-level string that rebuilt the evidence path from os.TempDir()
 // independently of the test step - two copies of one fact, either of which
 // could move without the other. The caller owns the path; this owns the wording.

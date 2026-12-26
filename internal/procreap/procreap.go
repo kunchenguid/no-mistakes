@@ -34,7 +34,7 @@
 //   - SIGTERM first; SIGKILL only for what is still alive after Options.Grace.
 //
 // A process whose cwd is outside <NM_HOME>/worktrees and outside the run
-// worktrees the caller names explicitly (Options.Worktrees) can never match,
+// directories the caller names explicitly (Options.Worktrees) can never match,
 // which is what keeps long-lived unrelated daemons (a user's LaunchAgent
 // worker, an editor, another tool's background job) out of reach by
 // construction rather than by name-based allowlisting.
@@ -80,7 +80,9 @@ type Victim struct {
 	Killed   bool // true when SIGTERM was not enough and SIGKILL was needed
 }
 
-// Worktree is one run worktree named by the record of the run that created it.
+// Worktree is one directory a run owned, named explicitly by the caller: a run
+// worktree from the record of the run that created it, or a run's scratch
+// directory (paths.RunScratchDir).
 type Worktree struct {
 	Dir    string
 	RepoID string
@@ -94,9 +96,10 @@ type Options struct {
 
 	// Worktrees are run worktrees that do not live under WorktreesRoot,
 	// because the operator placed that repository's runs in a directory of
-	// their own (worktree_roots in the global config). Each entry must come
-	// from the record of the run that created it, and only that directory and
-	// its subdirectories are then in reach.
+	// their own (worktree_roots in the global config). Each such entry must
+	// come from the record of the run that created it, and only that directory
+	// and its subdirectories are then in reach. A run's scratch directory,
+	// which no-mistakes owns outright, is named here too.
 	//
 	// Reach there cannot be a path shape the way it is under WorktreesRoot,
 	// which this process owns outright: the operator keeps their own files,
