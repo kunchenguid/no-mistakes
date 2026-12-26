@@ -69,8 +69,13 @@ func run(argv []string) int {
 // runGhStub shadows any system-installed gh during e2e so a stray PR/CI
 // step can never reach github.com. It fails closed: `gh auth status`
 // returns non-zero (so SCM detection treats GitHub as unauthenticated)
-// and any other subcommand prints a clear error.
+// and any other subcommand prints a clear error. Like a current real gh, it
+// accepts doctor's local `api --paginate --slurp --help` capability probe,
+// which makes no request.
 func runGhStub(args []string) int {
+	if strings.Join(args, " ") == "api --paginate --slurp --help" {
+		return 0
+	}
 	switch os.Getenv("FAKEAGENT_GH_MODE") {
 	case "fork-pr":
 		return runGhForkPRStub(args)
