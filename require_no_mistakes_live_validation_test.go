@@ -20,15 +20,19 @@ import (
 // and rejected on the other would break every PR, and the parser accepting
 // unknown keys is exactly the property that has to stay true.
 
-func liveValidatedPipelineBody(t *testing.T, scenarios []types.TestScenario, verdict string) string {
+func liveValidatedPipelineBody(t *testing.T, scenarios []types.TestScenario, verdict string, noSurfacePolicy ...string) string {
 	t.Helper()
-	raw, err := json.Marshal(types.Findings{
+	findings := types.Findings{
 		Tested:         []string{"`npm run e2e -- checkout`"},
 		TestingSummary: "drove the checkout scenarios against a running app",
 		Scenarios:      scenarios,
 		Verdict:        verdict,
 		TestedHeadSHA:  requiredWorkflowTestHeadSHA,
-	})
+	}
+	if len(noSurfacePolicy) > 0 {
+		findings.NoSurfacePolicy = noSurfacePolicy[0]
+	}
+	raw, err := json.Marshal(findings)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,5 +149,49 @@ func TestRequireActionAcceptsAttestationCarryingNoSurface(t *testing.T) {
 	result := runRequireAction(t, actionRun{body: body, headSHA: requiredWorkflowTestHeadSHA, number: "1568"})
 	if result.conclusion != "success" {
 		t.Fatalf("gate must certify a no-surface attestation: %s", result.output)
+	}
+}
+
+// A no-surface verdict the operator's test.no_surface policy concluded is
+// told apart from one a human approved at its park, without changing whether
+// the gate passes.
+func TestRequireActionReportsHowANoSurfaceVerdictConcluded(t *testing.T) {
+	noSurface := []types.TestScenario{
+		{Name: "Windows git-heavy shard runs the git-backed packages", Result: types.ScenarioResultUntested, Reason: "CI workflow YAML has no running product no-mistakes can drive"},
+	}
+	for name, tc := range map[string]struct {
+		body string
+		want string
+	}{
+		"operator policy": {
+			body: liveValidatedPipelineBody(t, noSurface, types.TestVerdictNoSurface, types.TestNoSurfacePolicyProceed),
+			want: "policy",
+		},
+		"approved park": {
+			body: liveValidatedPipelineBody(t, noSurface, types.TestVerdictNoSurface),
+			want: "approval",
+		},
+		"live validated": {
+			body: liveValidatedPipelineBody(t, []types.TestScenario{
+				{Name: "user reaches the success screen", Result: types.ScenarioResultPass, Live: true, Evidence: "checkout.png"},
+			}, types.TestVerdictGo),
+			want: "",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if tc.want == "policy" {
+				live, _ := attestationPayload(t, tc.body)["live_validation"].(map[string]any)
+				if live["no_surface_policy"] != types.TestNoSurfacePolicyProceed {
+					t.Fatalf("live_validation = %v, want no_surface_policy proceed", live)
+				}
+			}
+			result := runRequireAction(t, actionRun{body: tc.body, headSHA: requiredWorkflowTestHeadSHA, number: "1849"})
+			if result.conclusion != "success" || result.outputs["compliant"] != "true" {
+				t.Fatalf("gate must certify the step lifecycle whatever concluded the verdict: %s", result.output)
+			}
+			if got := result.outputs["no-surface-conclusion"]; got != tc.want {
+				t.Fatalf("no-surface-conclusion = %q, want %q\n%s", got, tc.want, result.output)
+			}
+		})
 	}
 }

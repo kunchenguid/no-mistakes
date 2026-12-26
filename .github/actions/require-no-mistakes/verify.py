@@ -22,6 +22,12 @@ The verdict is a pure function of the pull request body plus the PR head SHA:
      attestations without override_reason are unchanged: they are not
      approved-over-failure.
 
+A no-surface live_validation verdict does not change that verdict. The
+no-surface-conclusion output reports how it was concluded: "policy" when the
+attestation carries live_validation.no_surface_policy == "proceed" (the
+operator's test.no_surface policy concluded it without a park), "approval"
+when the park was approved, and empty for every other attestation.
+
 Nothing here reads the repository contents, so a fork's code is never executed.
 
 The PR body and head SHA compared in step 3 are read live from the GitHub API
@@ -378,6 +384,22 @@ def check_test_command_override(facts: Facts, payload: dict) -> None:
     )
 
 
+def no_surface_conclusion(payload: dict) -> str:
+    """Report how a no-surface Test verdict was concluded, or "" for none.
+
+    A no-surface verdict parks the Test step for an approval unless the
+    operator's test.no_surface policy concluded it, which the attestation
+    records as live_validation.no_surface_policy == "proceed". The verdict of
+    this gate never depends on the answer.
+    """
+    live = payload.get("live_validation")
+    if not isinstance(live, dict) or live.get("verdict") != "no-surface":
+        return ""
+    if live.get("no_surface_policy") == "proceed":
+        return "policy"
+    return "approval"
+
+
 def main() -> int:
     facts = Facts()
 
@@ -430,6 +452,13 @@ def main() -> int:
     check_head_bind(facts, payload["head_sha"])
     check_required_steps(facts, payload["steps"])
     check_test_command_override(facts, payload)
+
+    conclusion = no_surface_conclusion(payload)
+    emit_output("no-surface-conclusion", conclusion)
+    if conclusion == "policy":
+        print("Test had no live surface and proceeded by the operator's test.no_surface policy, not by an approval.")
+    elif conclusion == "approval":
+        print("Test had no live surface and its park was approved.")
 
     print("Found structurally compliant pipeline step attestation.")
     print(

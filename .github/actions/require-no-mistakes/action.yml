@@ -83,6 +83,9 @@ outputs:
   exempt-reason:
     description: "Human-readable reason the PR was exempt; empty when it was judged."
     value: ${{ steps.verify.outputs.exempt-reason }}
+  no-surface-conclusion:
+    description: "How a no-surface Test verdict was concluded: policy (the operator's test.no_surface policy), approval (its park was approved), or empty when the attestation carries no no-surface verdict."
+    value: ${{ steps.verify.outputs.no-surface-conclusion }}
 
 runs:
   using: composite
