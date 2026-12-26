@@ -62,10 +62,10 @@ type Request struct {
 	// RunWorktree is the run's worktree. Its absolute path names the local
 	// checkout (the repo id is a hash of it), so published text never keeps it.
 	RunWorktree string
-	// WorktreesRoot is the NM_HOME worktrees directory, the fallback for paths
-	// into any run worktree. NM_HOME may sit outside the home directory, where
-	// home redaction never reaches.
-	WorktreesRoot string
+	// NMHome is the NM_HOME whose run worktree and scratch directories are
+	// rewritten in published text. It may sit outside the home directory,
+	// where home redaction never reaches.
+	NMHome string
 	// Message is the evidence commit message.
 	Message string
 	// ForbiddenBranches names branches that must never receive evidence (the
@@ -208,8 +208,8 @@ func publishOnce(ctx context.Context, req Request, branch, dir string, files []c
 // hashEvidenceFile writes one evidence file into the object store and returns
 // its blob id. A readable UTF-8 text file first gets the same home-directory
 // redaction the PR title and body get, because captured command output carries
-// absolute paths under the operator's home, after the run worktree paths are
-// rewritten. Binary and visual artifacts, and the local file itself, are left
+// absolute paths under the operator's home, after the run worktree and scratch
+// paths are rewritten. Binary and visual artifacts, and the local file itself, are left
 // untouched.
 func hashEvidenceFile(ctx context.Context, req Request, env []string, abs string) (string, error) {
 	content, err := os.ReadFile(abs)
@@ -217,7 +217,7 @@ func hashEvidenceFile(ctx context.Context, req Request, env []string, abs string
 		return "", err
 	}
 	if utf8.Valid(content) && !bytes.Contains(content, []byte{0}) {
-		redacted := safepath.RedactText(safepath.RedactWorktrees(string(content), req.RunWorktree, req.WorktreesRoot))
+		redacted := safepath.RedactText(safepath.RedactRunPaths(string(content), req.RunWorktree, req.NMHome))
 		if redacted != string(content) {
 			return git.RunWithInput(ctx, req.RepoDir, redacted, "hash-object", "-w", "--stdin")
 		}

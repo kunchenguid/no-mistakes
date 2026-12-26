@@ -4,42 +4,57 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/kunchenguid/no-mistakes/internal/paths"
 )
 
-// Run worktree placeholders. A run worktree lives at
+// Run directory placeholders. A run worktree lives at
 // <NM_HOME>/worktrees/<repo-id>/<run-id>, where <repo-id> is a short hash of
 // the absolute local checkout path: published, it lets anyone confirm a guessed
-// account name and layout offline, and an NM_HOME outside the home directory
-// publishes whole. Like Placeholder, neither token is angle-bracketed, because
+// account name and layout offline. A run's scratch directory lives at
+// <NM_HOME>/scratch/<run-id>. An NM_HOME outside the home directory publishes
+// whole through either. Like Placeholder, no token is angle-bracketed, because
 // GitHub renders published .md evidence and drops unknown tags.
 const (
 	WorktreePlaceholder  = "{run-worktree}"
 	WorktreesPlaceholder = "{worktrees}"
+	ScratchPlaceholder   = "{run-scratch}"
+	ScratchesPlaceholder = "{scratch}"
 )
 
-// RedactWorktrees rewrites the run's worktree root, and as a fallback any path
-// into worktreesRoot, to the worktree placeholders. Call it before RedactText:
-// once the home prefix is "~", these roots no longer match. Either argument
-// may be empty.
-func RedactWorktrees(text, runWorktree, worktreesRoot string) string {
+// RedactRunPaths rewrites the run's worktree root, and any path into the
+// worktrees and scratch trees under nmHome, to the run directory placeholders.
+// Callers pass NM_HOME rather than each tree, so a publication boundary cannot
+// cover one and miss another. Call it before RedactText: once the home prefix
+// is "~", these roots no longer match. Either argument may be empty.
+func RedactRunPaths(text, runWorktree, nmHome string) string {
 	for _, root := range pathSpellings(runWorktree) {
 		text = replacePathPrefix(text, root, func(string) (int, string) { return 0, WorktreePlaceholder })
 	}
-	for _, root := range pathSpellings(worktreesRoot) {
+	home := paths.WithRoot(nmHome)
+	text = redactRunTree(text, home.WorktreesDir(), 2, WorktreePlaceholder, WorktreesPlaceholder)
+	return redactRunTree(text, home.ScratchDir(), 1, ScratchPlaceholder, ScratchesPlaceholder)
+}
+
+// redactRunTree rewrites every path into tree, whose run directories sit depth
+// segments below it. A path that names a whole run directory becomes
+// runPlaceholder; anything shorter becomes treePlaceholder, dropping the
+// segments it did name.
+func redactRunTree(text, tree string, depth int, runPlaceholder, treePlaceholder string) string {
+	for _, root := range pathSpellings(tree) {
 		// A single backslash separates only in text that spells the root
 		// with single backslashes; after "/" or "\\" it starts a JSON escape.
 		single := strings.Contains(root, `\`) && !strings.Contains(root, `\\`)
 		text = replacePathPrefix(text, root, func(rest string) (int, string) {
-			// <repo-id>/<run-id> names one run worktree; anything shorter
-			// still drops the repo id.
-			repoID := pathSegment(rest, single)
-			if repoID == 0 {
-				return 0, WorktreesPlaceholder
+			consumed := 0
+			for range depth {
+				n := pathSegment(rest[consumed:], single)
+				if n == 0 {
+					return consumed, treePlaceholder
+				}
+				consumed += n
 			}
-			if runID := pathSegment(rest[repoID:], single); runID > 0 {
-				return repoID + runID, WorktreePlaceholder
-			}
-			return repoID, WorktreesPlaceholder
+			return consumed, runPlaceholder
 		})
 	}
 	return text

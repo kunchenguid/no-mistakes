@@ -228,20 +228,21 @@ func TestPROwnershipRestampPreservesAuthorsAndConsumerContract(t *testing.T) {
 	}
 }
 
-func TestPROwnershipRedactsRunWorktreePaths(t *testing.T) {
+func TestPROwnershipRedactsRunPaths(t *testing.T) {
 	t.Parallel()
 	_, appendix := ownedFixture(t)
-	worktrees := filepath.Join(t.TempDir(), "nm-home", "worktrees")
+	nmHome := filepath.Join(t.TempDir(), "nm-home")
+	worktrees := filepath.Join(nmHome, "worktrees")
 	runWorktree := filepath.Join(worktrees, "ab12cd34ef56", "run-1")
-	appendix += "\n\nran " + filepath.Join(runWorktree, "bin", "tool")
-	got, err := composeOwnedPRContent(prOwnedBody{before: "saw " + filepath.Join(worktrees, "0f0f0f0f0f0f", "run-0", "out.log")}, scm.ProviderGitHub, "feat: "+runWorktree, appendix, 0, runWorktree, worktrees)
+	appendix += "\n\nran " + filepath.Join(runWorktree, "bin", "tool") + "\n\nbuilt " + filepath.Join(nmHome, "scratch", "run-1", "bin", "app")
+	got, err := composeOwnedPRContent(prOwnedBody{before: "saw " + filepath.Join(worktrees, "0f0f0f0f0f0f", "run-0", "out.log")}, scm.ProviderGitHub, "feat: "+runWorktree, appendix, 0, runWorktree, nmHome)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(got.Title+got.Body, worktrees) {
-		t.Fatalf("published worktree path:\n%s\n%s", got.Title, got.Body)
+	if strings.Contains(got.Title+got.Body, nmHome) {
+		t.Fatalf("published run path:\n%s\n%s", got.Title, got.Body)
 	}
-	for _, want := range []string{"ran " + filepath.Join("{run-worktree}", "bin", "tool"), "saw " + filepath.Join("{run-worktree}", "out.log")} {
+	for _, want := range []string{"ran " + filepath.Join("{run-worktree}", "bin", "tool"), "saw " + filepath.Join("{run-worktree}", "out.log"), "built " + filepath.Join("{run-scratch}", "bin", "app")} {
 		if !strings.Contains(got.Body, want) {
 			t.Errorf("expected %q in body:\n%s", want, got.Body)
 		}

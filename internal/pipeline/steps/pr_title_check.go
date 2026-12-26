@@ -74,7 +74,7 @@ func (s *PRStep) enforcePRTitleCheck(sctx *pipeline.StepContext, title string, s
 }
 
 func redactPRTitle(sctx *pipeline.StepContext, title string) string {
-	return redactPRContent(prContent{Title: title}, resolvedProviderForBody(sctx), sctx.WorkDir, nmWorktreesRoot()).Title
+	return redactPRContent(prContent{Title: title}, resolvedProviderForBody(sctx), sctx.WorkDir, publicationNMHome()).Title
 }
 
 // runPRTitleCheck runs command in the run worktree with title on stdin. It

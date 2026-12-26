@@ -599,10 +599,11 @@ func TestTestFindingsSchema_KeepsEvidenceDirectoryPathsReportable(t *testing.T) 
 	})
 }
 
-// TestPRStep_BuildPRContentRedactsRunWorktreePaths covers evidence text inlined
-// into the PR body: the run worktree and any run worktree under an NM_HOME
-// outside the home directory, which home redaction never sees (#1611).
-func TestPRStep_BuildPRContentRedactsRunWorktreePaths(t *testing.T) {
+// TestPRStep_BuildPRContentRedactsRunPaths covers evidence text inlined
+// into the PR body and agent prose: the run worktree, and any run worktree or
+// scratch directory under an NM_HOME outside the home directory, which home
+// redaction never sees (#1611).
+func TestPRStep_BuildPRContentRedactsRunPaths(t *testing.T) {
 	nmHome := t.TempDir()
 	t.Setenv("NM_HOME", nmHome)
 	dir, baseSHA, headSHA := setupGitRepo(t)
@@ -618,12 +619,13 @@ func TestPRStep_BuildPRContentRedactsRunWorktreePaths(t *testing.T) {
 	}
 	evidenceFile := filepath.Join(sctx.EvidenceDir, "run.log")
 	other := filepath.Join(nmHome, "worktrees", "ab12cd34ef56", "run-0", "out.log")
-	if err := os.WriteFile(evidenceFile, []byte("ran "+filepath.Join(dir, "bin", "tool")+"\nsaw "+other+"\n"), 0o644); err != nil {
+	app := filepath.Join(nmHome, "scratch", "run-1", "bin", "app")
+	if err := os.WriteFile(evidenceFile, []byte("ran "+filepath.Join(dir, "bin", "tool")+"\nsaw "+other+"\nstarted "+app+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	assertFixturePathIsRenderable(t, evidenceFile)
 	insertCompletedStep(t, sctx, types.StepTest, findingsJSON(t, types.Findings{
-		TestingSummary: "Ran the tool.",
+		TestingSummary: "Built " + app + " and ran the tool.",
 		Artifacts:      []types.TestArtifact{{Kind: "log", Label: "run log", Path: evidenceFile}},
 	}), "")
 
@@ -636,7 +638,7 @@ func TestPRStep_BuildPRContentRedactsRunWorktreePaths(t *testing.T) {
 			t.Errorf("PR body leaked %q:\n%s", leak, content.Body)
 		}
 	}
-	for _, want := range []string{"ran " + filepath.Join("{run-worktree}", "bin", "tool"), "saw " + filepath.Join("{run-worktree}", "out.log")} {
+	for _, want := range []string{"ran " + filepath.Join("{run-worktree}", "bin", "tool"), "saw " + filepath.Join("{run-worktree}", "out.log"), "started " + filepath.Join("{run-scratch}", "bin", "app"), "Built " + filepath.Join("{run-scratch}", "bin", "app")} {
 		if !strings.Contains(content.Body, want) {
 			t.Errorf("expected %q in PR body:\n%s", want, content.Body)
 		}
