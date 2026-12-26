@@ -1214,6 +1214,27 @@ func TestClaudeStdinHelper(t *testing.T) {
 	case "unstructured-result-then-fail":
 		_, _ = io.WriteString(os.Stdout, `{"type":"result","subtype":"success","session_id":"helper-session"}`+"\n")
 		os.Exit(1)
+	case "instructions":
+		stdin, err := io.ReadAll(os.Stdin)
+		if err != nil {
+			os.Exit(3)
+		}
+		observation := claudeInstructionsObservation{Args: args, Stdin: string(stdin)}
+		for i, arg := range args {
+			if arg == "--append-system-prompt-file" && i+1 < len(args) {
+				content, err := os.ReadFile(args[i+1])
+				if err != nil {
+					os.Exit(6)
+				}
+				observation.Path, observation.Instructions = args[i+1], string(content)
+			}
+		}
+		data, _ := json.Marshal(observation)
+		if err := os.WriteFile(os.Getenv("NM_CLAUDE_STDIN_OBSERVATION"), data, 0o644); err != nil {
+			os.Exit(4)
+		}
+		emitClaudeHelperResult()
+		return
 	case "read":
 		prompt, err := io.ReadAll(os.Stdin)
 		if err != nil {

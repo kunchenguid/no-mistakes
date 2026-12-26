@@ -23,6 +23,7 @@ type fixExecutionOptions struct {
 	MissingFindingsError    string
 	LogMessage              string
 	Prompt                  string
+	Instructions            string
 	ErrorPrefix             string
 	FallbackSummary         string
 	AfterAgentRun           func(*agent.Result) error
@@ -623,12 +624,13 @@ func executeFixMode(sctx *pipeline.StepContext, stepName types.StepName, opts fi
 		schema = fixSummarySchema
 	}
 	runOpts := agent.RunOpts{
-		Prompt:     fixerPrompt(opts.Prompt),
-		CWD:        sctx.WorkDir,
-		JSONSchema: schema,
-		OnChunk:    sctx.LogChunk,
-		Purpose:    purpose,
-		Workload:   opts.Workload,
+		Prompt:       fixerPrompt(opts.Prompt),
+		Instructions: opts.Instructions,
+		CWD:          sctx.WorkDir,
+		JSONSchema:   schema,
+		OnChunk:      sctx.LogChunk,
+		Purpose:      purpose,
+		Workload:     opts.Workload,
 	}
 	// The fixer may commit its own work and leave a clean worktree, which
 	// commitAgentFixesWithResult reports as "not committed". HEAD movement is

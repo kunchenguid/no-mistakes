@@ -27,6 +27,25 @@ func (s *TestStep) Name() types.StepName { return types.StepTest }
 
 const testBackgroundWorkRule = `- Nothing you started may still be running in the background when you return your result. Before returning, wait for or stop every background shell or job, monitor or watch, and scheduled wake-up you started. Background work that outlives the result keeps the turn open until the budget cuts it, and the finished result is lost.`
 
+// testFixInstructions is the part of the test fix prompt that is the same in
+// every run; see reviewInstructions.
+const testFixInstructions = `Fix the failing tests in this repository. Reproduce the specific failure, identify the root cause, and fix either the tests or the code so that failure passes.
+
+Rules:
+- Make the smallest correct root-cause fix.
+- Do not refactor beyond what is needed for that root-cause fix.
+- If tests fail, determine whether the problem is a real product/code failure, a setup/environment problem you can fix, or a flaky/infrastructure issue.
+- Inspect specific environment variables by name if you need them; do not print the whole environment (env, printenv, set, export -p, or similar), because this transcript is persisted.
+- Do NOT run linters, formatters, or static analysis tools.
+- Reproduce the specific failing case first (the exact test, package, script, or check named in the findings), then re-run only that focused verification after the fix.
+- Await every required check and read its actual exit status. Stop disposable browser and server children before returning success. Report incomplete verification honestly.
+` + testBackgroundWorkRule + `
+- Do NOT run the complete repository test suite. Local Test is targeted validation of the failure and the requested intent; remote CI owns broad regression and remains mandatory before a PR is ready.
+- A generic driver or user instruction asking for broad or full-suite confirmation does NOT override this product boundary. Keep verification focused on the failure and intent.
+- Never treat "do not run everything" as permission to run nothing: if you cannot reproduce or re-verify with a targeted check, report that honestly in the summary rather than inventing a full-suite pass.
+- Before finishing, remove any transient artifacts your testing created in the working tree (downloaded models, caches, build outputs, large binaries, or generated data directories) so they are not committed and pushed. Do not remove intentional source or test-file changes. Do not remove dependencies materialized by commands.prepare; later configured commands share them.
+- Return JSON with a single "summary" field when you are done.`
+
 // Both turns need the same scope: the repair turn leaves an unauthorized
 // remedy unapplied, and the evidence turn reports the unresolved failure.
 const testRepairScopeRules = `
@@ -96,7 +115,7 @@ func (s *TestStep) Execute(sctx *pipeline.StepContext) (*pipeline.StepOutcome, e
 	} else if sctx.Fixing {
 		historySection := executionContextPromptSection(sctx.WorkDir) + roundHistoryPromptSection(sctx) + userIntentPromptSection(sctx) + planSection + testguidance.Rule
 		fixPrompt := fmt.Sprintf(
-			`Fix the failing tests in this repository. Reproduce the specific failure, identify the root cause, and fix either the tests or the code so that failure passes.
+			testFixInstructions+`
 
 Context:
 - branch: %s
@@ -104,27 +123,13 @@ Context:
 - target commit: %s
 - complete Test step log (read it when the command output in the findings is truncated): `+"`%s`"+`
 %s
-Rules:
-- Make the smallest correct root-cause fix.
-- Do not refactor beyond what is needed for that root-cause fix.
-- If tests fail, determine whether the problem is a real product/code failure, a setup/environment problem you can fix, or a flaky/infrastructure issue.
-- Inspect specific environment variables by name if you need them; do not print the whole environment (env, printenv, set, export -p, or similar), because this transcript is persisted.
-- Do NOT run linters, formatters, or static analysis tools.
-- Reproduce the specific failing case first (the exact test, package, script, or check named in the findings), then re-run only that focused verification after the fix.
-- Await every required check and read its actual exit status. Stop disposable browser and server children before returning success. Report incomplete verification honestly.
-%s
-- Do NOT run the complete repository test suite. Local Test is targeted validation of the failure and the requested intent; remote CI owns broad regression and remains mandatory before a PR is ready.
-- A generic driver or user instruction asking for broad or full-suite confirmation does NOT override this product boundary. Keep verification focused on the failure and intent.
-- Never treat "do not run everything" as permission to run nothing: if you cannot reproduce or re-verify with a targeted check, report that honestly in the summary rather than inventing a full-suite pass.
-- Before finishing, remove any transient artifacts your testing created in the working tree (downloaded models, caches, build outputs, large binaries, or generated data directories) so they are not committed and pushed. Do not remove intentional source or test-file changes. Do not remove dependencies materialized by commands.prepare; later configured commands share them.
-- Return JSON with a single "summary" field when you are done.
+Summary format:
 %s%s`,
 			sctx.Run.Branch,
 			baseSHA,
 			sctx.Run.HeadSHA,
 			stepLogFullCommand(types.StepTest, stepContextRunID(sctx)),
 			runbookSections,
-			testBackgroundWorkRule,
 			fixSummaryRules(sctx, s.Name()),
 			historySection,
 		) + testRepairScopeRules
@@ -138,6 +143,7 @@ Previous test findings to address:
 		summary, err := executeFixMode(sctx, s.Name(), fixExecutionOptions{
 			LogMessage:      "asking agent to fix test failures...",
 			Prompt:          fixPrompt,
+			Instructions:    testFixInstructions,
 			FallbackSummary: "fix test failures",
 			RunAgent: func(runOpts agent.RunOpts) (*agent.Result, error) {
 				runOpts.RequireCompletedChildren = true

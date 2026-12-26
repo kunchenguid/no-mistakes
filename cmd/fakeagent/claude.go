@@ -241,5 +241,16 @@ func extractClaudePrompt(args []string, promptReader io.Reader) (string, error) 
 	if err != nil {
 		return "", fmt.Errorf("read stdin: %w", err)
 	}
+	// The model reads an appended system prompt file as well, so scenarios
+	// match on both.
+	for i, arg := range args {
+		if arg == "--append-system-prompt-file" && i+1 < len(args) {
+			instructions, err := os.ReadFile(args[i+1])
+			if err != nil {
+				return "", fmt.Errorf("read system prompt file: %w", err)
+			}
+			return string(instructions) + "\n" + string(prompt), nil
+		}
+	}
 	return string(prompt), nil
 }

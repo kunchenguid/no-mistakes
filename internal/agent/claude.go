@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -93,6 +94,9 @@ type claudeAgent struct {
 	// disableProjectSettings is the resolved, trusted-only opt-out. When true,
 	// buildArgs suppresses claude's project-level settings/memory surface.
 	disableProjectSettings bool
+	// systemPromptInstructions delivers RunOpts.Instructions in the system
+	// prompt (see config.SystemPromptInstructions).
+	systemPromptInstructions bool
 }
 
 func (a *claudeAgent) Name() string { return "claude" }
@@ -132,13 +136,25 @@ func (a *claudeAgent) runOnce(ctx context.Context, opts RunOpts) (*Result, error
 		resumeID = opts.Session.ID
 	}
 	args := a.buildArgs(opts.JSONSchema, resumeID)
+	prompt := opts.Prompt
+	if message, ok := a.splitInstructions(opts, resumeID); ok {
+		path, err := writeClaudeInstructions(opts.Instructions)
+		if err != nil {
+			return nil, err
+		}
+		defer os.Remove(path)
+		prompt = message
+		// The default system prompt names the working directory, which differs
+		// per run and would keep the instructions behind it out of the cache.
+		args = append(args, "--append-system-prompt-file", path, "--exclude-dynamic-system-prompt-sections")
+	}
 	cmd := exec.CommandContext(ctx, a.bin, args...)
 	cmd.Dir = opts.CWD
 	// Claude Code print mode documents text stdin as its non-interactive
 	// prompt transport. Giving os/exec an in-memory reader keeps user prompt
 	// bytes out of argv and lets Cmd own the bounded concurrent copy, including
 	// EOF, early-child-exit, cancellation, and WaitDelay cleanup paths.
-	cmd.Stdin = strings.NewReader(opts.Prompt)
+	cmd.Stdin = strings.NewReader(prompt)
 	cmd.Env = a.gitSafeEnv(opts.CWD, opts.Env)
 	shellenv.ConfigureShellCommand(cmd)
 
@@ -419,6 +435,61 @@ func (a *claudeAgent) buildArgs(schema json.RawMessage, resumeID string) []strin
 		args = append(args, "--dangerously-skip-permissions")
 	}
 	return args
+}
+
+// claudeInstructionsPointer stands in the user message where the instructions
+// were, so the turn still names what it has to follow.
+const claudeInstructionsPointer = "Carry out the pipeline task instructions at the end of your system prompt."
+
+// splitInstructions returns the user message without opts.Instructions when the
+// instructions can go to the system prompt instead. Otherwise the caller sends
+// the complete prompt, which is the case when:
+//   - the turn resumes a session: Claude Code replays the system prompt it
+//     recorded on the session's first turn, so instructions passed now could be
+//     dropped without an error;
+//   - the operator appends a system prompt file of their own, because the CLI
+//     takes only one, or appends text, which not every CLI version accepts next
+//     to a file.
+func (a *claudeAgent) splitInstructions(opts RunOpts, resumeID string) (string, bool) {
+	if !a.systemPromptInstructions || opts.Instructions == "" || resumeID != "" || claudeUserAppendsSystemPrompt(a.extraArgs) {
+		return "", false
+	}
+	before, after, found := strings.Cut(opts.Prompt, opts.Instructions)
+	if !found {
+		return "", false
+	}
+	return before + claudeInstructionsPointer + after, true
+}
+
+// writeClaudeInstructions writes the instructions to a private temporary file,
+// which keeps them out of the process arguments and their length limit. The
+// caller removes it.
+func writeClaudeInstructions(instructions string) (string, error) {
+	file, err := os.CreateTemp("", "no-mistakes-claude-instructions-*.txt")
+	if err != nil {
+		return "", fmt.Errorf("claude instructions temp file: %w", err)
+	}
+	_, err = file.WriteString("Pipeline task instructions:\n\n" + instructions + "\n")
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		_ = os.Remove(file.Name())
+		return "", fmt.Errorf("claude instructions temp file write: %w", err)
+	}
+	return file.Name(), nil
+}
+
+// claudeUserAppendsSystemPrompt reports whether extraArgs append to the system
+// prompt, as text or as a file.
+func claudeUserAppendsSystemPrompt(extraArgs []string) bool {
+	for _, arg := range extraArgs {
+		name, _, _ := strings.Cut(arg, "=")
+		if name == "--append-system-prompt" || name == "--append-system-prompt-file" {
+			return true
+		}
+	}
+	return false
 }
 
 // claudeUserSetSettingSources reports whether extraArgs pin --setting-sources at

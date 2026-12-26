@@ -469,10 +469,11 @@ func newConfiguredAgent(ctx context.Context, cfg *config.Config, evidenceRoot st
 	created := make([]agent.Agent, 0, len(agents))
 	for _, name := range agents {
 		next, err := agent.NewWithOptions(name, cfg.AgentPathFor(name), cfg.AgentArgsFor(name), agent.Options{
-			ACPRegistryOverrides:   cfg.ACPRegistryOverrides,
-			DisableProjectSettings: cfg.DisableProjectSettings,
-			Profile:                cfg.AgentProfileFor(name),
-			Environment:            environment,
+			ACPRegistryOverrides:     cfg.ACPRegistryOverrides,
+			DisableProjectSettings:   cfg.DisableProjectSettings,
+			SystemPromptInstructions: cfg.SystemPromptInstructions,
+			Profile:                  cfg.AgentProfileFor(name),
+			Environment:              environment,
 		})
 		if err != nil {
 			for _, existing := range created {

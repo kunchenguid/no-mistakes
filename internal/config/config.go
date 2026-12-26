@@ -271,8 +271,13 @@ type GlobalConfig struct {
 	// run session-free so the rereview never resumes the session whose
 	// findings prescribed the fixes it certifies. Default true; set
 	// session_reuse: false to force every invocation cold.
-	SessionReuse  bool          `yaml:"-"`
-	ForgeProfiles ForgeProfiles `yaml:"forge_profiles"`
+	SessionReuse bool `yaml:"-"`
+	// SystemPromptInstructions delivers a step's fixed instructions in the
+	// agent's system prompt where the adapter supports it (claude), so later
+	// turns read them from the prompt cache. Off by default, because an
+	// instruction can weigh differently there. Global-only.
+	SystemPromptInstructions bool          `yaml:"system_prompt_instructions"`
+	ForgeProfiles            ForgeProfiles `yaml:"forge_profiles"`
 	// ProviderPlugins are operator-installed PR/CI provider executables keyed
 	// by plugin name. Global-only: see ProviderPlugin.
 	ProviderPlugins ProviderPlugins `yaml:"-"`
@@ -340,6 +345,7 @@ type globalConfigRaw struct {
 	LogLevel                  string                     `yaml:"log_level"`
 	EvidenceDir               string                     `yaml:"evidence_dir"`
 	SessionReuse              *bool                      `yaml:"session_reuse"`
+	SystemPromptInstructions  bool                       `yaml:"system_prompt_instructions"`
 	AutoFix                   AutoFixRaw                 `yaml:"auto_fix"`
 	CI                        CIRaw                      `yaml:"ci"`
 	Rebase                    RebaseRaw                  `yaml:"rebase"`
@@ -1071,6 +1077,7 @@ type Config struct {
 	GateReconcileTimeout      time.Duration
 	LogLevel                  string
 	SessionReuse              bool
+	SystemPromptInstructions  bool
 	Eval                      Eval
 	Worktree                  Worktree
 	Commands                  Commands
@@ -1841,6 +1848,13 @@ gate_reconcile_timeout: "30s"
 # its fixes. Supported for claude, codex, grok, and pi; other agents run cold.
 # Set false to force every agent invocation cold.
 session_reuse: true
+
+# Send the fixed instructions of the review, review fix, document, and test fix
+# prompts in the agent's system prompt, so later turns can read them from the
+# prompt cache. Only claude supports it; other agents get the complete prompt
+# either way. Off by default, because an instruction can weigh differently in a
+# system prompt.
+# system_prompt_instructions: true
 
 # Quota-aware agent routing (optional, global only, off by default). When
 # enabled, no-mistakes reads one snapshot from the local quota-axi tool at the
@@ -3201,6 +3215,7 @@ func LoadGlobalFromBytes(data []byte) (*GlobalConfig, error) {
 	if raw.SessionReuse != nil {
 		cfg.SessionReuse = *raw.SessionReuse
 	}
+	cfg.SystemPromptInstructions = raw.SystemPromptInstructions
 	if err := applyQuotaRoutingOverrides(&cfg.QuotaRouting, raw.QuotaRouting); err != nil {
 		return nil, err
 	}
@@ -4602,6 +4617,7 @@ func merge(global *GlobalConfig, repo *RepoConfig, override *RepositoryOverride)
 		GateReconcileTimeout:      global.GateReconcileTimeout,
 		LogLevel:                  global.LogLevel,
 		SessionReuse:              global.SessionReuse,
+		SystemPromptInstructions:  global.SystemPromptInstructions,
 		// Eval is global-only by design (see GlobalConfig.Eval), so it is
 		// copied straight through with no repository override step. Worktree
 		// is global-only for the same reason (see GlobalConfig.Worktree).
