@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -13,6 +14,11 @@ import (
 func TestWorktreeAddChecksOutInParallel(t *testing.T) {
 	if runtime.NumCPU() == 1 {
 		t.Skip("git uses one checkout worker per core")
+	}
+	// -h exits non-zero even when supported, so check the usage text.
+	usage, _ := exec.Command("git", "checkout--worker", "-h").CombinedOutput()
+	if !strings.Contains(string(usage), "git checkout--worker") {
+		t.Skipf("git does not support parallel checkout: %s", usage)
 	}
 	src := initTestRepo(t)
 	// checkout.thresholdForParallelism defaults to 100 files.
