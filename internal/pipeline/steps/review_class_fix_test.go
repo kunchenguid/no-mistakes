@@ -51,6 +51,7 @@ var (
 		"another axis, direction, or representation; a sibling call path, command, action, or state transition; another consumer of the same input, field, or record",
 		"each as file:line with a few words",
 		"Report the class once, anchored at the primary site, instead of one site now and its siblings after the next fix",
+		"Emit at most one finding per underlying root cause or broken invariant across the changed files",
 		"When the defect is incomplete validation of an input, response, or record, list every consumed field that is still unvalidated in that one finding",
 	}
 	rereviewFollowOnContract = []string{
