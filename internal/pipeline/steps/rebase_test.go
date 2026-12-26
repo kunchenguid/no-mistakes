@@ -520,7 +520,6 @@ func TestRebaseStep_RemapsUncertifiedRangeWhenHeadRewritten(t *testing.T) {
 	gitCmd(t, dir, "add", "-A")
 	gitCmd(t, dir, "commit", "-m", "fixer")
 	toSHA := gitCmd(t, dir, "rev-parse", "HEAD")
-	gitCmd(t, dir, "push", "origin", "feature")
 
 	gitCmd(t, dir, "checkout", "main")
 	os.WriteFile(filepath.Join(dir, "other.txt"), []byte("main update\n"), 0o644)
