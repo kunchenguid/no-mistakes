@@ -3,7 +3,9 @@ package git
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/kunchenguid/no-mistakes/internal/runenv"
@@ -97,8 +99,29 @@ func TestCommitIdentityUsesWorktreeConfiguration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if identity.AuthorName != "Worktree Submitter" || identity.CommitterEmail != "worktree@example.test" {
-		t.Fatalf("lost worktree identity: %+v", identity)
+	want := CommitIdentity{
+		AuthorName: "Worktree Submitter", AuthorEmail: "worktree@example.test",
+		CommitterName: "Worktree Submitter", CommitterEmail: "worktree@example.test",
+	}
+	if identity != want {
+		t.Fatalf("worktree identity = %+v, want %+v", identity, want)
+	}
+}
+
+func TestCommitIdentityFixturesIgnoreAmbientGitIdentity(t *testing.T) {
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestCommitIdentityUsesWorktreeConfiguration$", "-test.count=1", "-test.v")
+	cmd.Env = append(os.Environ(),
+		"GIT_AUTHOR_NAME=Ambient", "GIT_AUTHOR_EMAIL=ambient@example.test",
+		"GIT_COMMITTER_NAME=Ambient", "GIT_COMMITTER_EMAIL=ambient@example.test",
+		"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=user.name", "GIT_CONFIG_VALUE_0=Ambient",
+		"GIT_CONFIG_PARAMETERS='user.name=Ambient'",
+	)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("fixture took the ambient identity: %v\n%s", err, out)
+	}
+	if !strings.Contains(string(out), "--- PASS: TestCommitIdentityUsesWorktreeConfiguration") {
+		t.Fatalf("identity test did not run:\n%s", out)
 	}
 }
 
