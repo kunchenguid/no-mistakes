@@ -33,6 +33,17 @@ func pollInterval(elapsed time.Duration) time.Duration {
 	}
 }
 
+// A forge computes mergeability on request: the first read after a push or a
+// base advance answers "pending" and starts the computation, which usually
+// finishes within seconds. When that is all a green or trusted no_ci PR waits
+// for, the monitor reads again after 2s, 4s and 8s before it returns to the
+// ordinary interval. Green checks qualify only once the first ordinary interval
+// has passed, so late-registering checks keep the time they had to appear.
+const (
+	mergeabilityRecheckInterval = 2 * time.Second
+	mergeabilityRecheckLimit    = 3
+)
+
 // hasFailingChecks returns true if any CI check is in the fail bucket.
 func hasFailingChecks(checks []scm.Check) bool {
 	for _, c := range checks {

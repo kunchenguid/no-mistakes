@@ -591,10 +591,17 @@ func (s *CIStep) Execute(sctx *pipeline.StepContext) (outcome *pipeline.StepOutc
 		lastMonitorLog, err = logCIMonitorStatus(sctx, message, lastMonitorLog)
 		return err
 	}
-	waitForPoll := func() (bool, error) {
+	mergeabilityRechecks := 0
+	waitForPoll := func(recheckMergeability bool) (bool, error) {
 		interval := s.pollIntervalOverride
 		if interval == 0 {
 			interval = pollInterval(now().Sub(started))
+		}
+		if !recheckMergeability {
+			mergeabilityRechecks = 0
+		} else if mergeabilityRechecks < mergeabilityRecheckLimit {
+			interval = min(interval, mergeabilityRecheckInterval<<mergeabilityRechecks)
+			mergeabilityRechecks++
 		}
 		if !unlimited {
 			remaining := timeout - now().Sub(timeoutAnchor)
@@ -624,6 +631,7 @@ func (s *CIStep) Execute(sctx *pipeline.StepContext) (outcome *pipeline.StepOutc
 		pollBaseTip := ""
 		botCommentReadFailed := false
 		behindObserved := false
+		onlyMergeabilityPending := false
 
 		if !unlimited && now().Sub(timeoutAnchor) >= timeout {
 			return timeoutOutcome()
@@ -1000,6 +1008,9 @@ func (s *CIStep) Execute(sctx *pipeline.StepContext) (outcome *pipeline.StepOutc
 				s.lastFixedCompletedAt = nil
 				switch {
 				case !prStateKnown || !mergeabilityKnown:
+					onlyMergeabilityPending = prStateKnown && mergeErr == nil &&
+						(allChecksPassed(checks) && now().Sub(started) >= pollInterval(0) ||
+							len(checks) == 0 && sctx.Config != nil && sctx.Config.NoCI)
 					if err := clearCIMonitorReady(sctx); err != nil {
 						return nil, err
 					}
@@ -1131,7 +1142,7 @@ func (s *CIStep) Execute(sctx *pipeline.StepContext) (outcome *pipeline.StepOutc
 		if !behindObserved {
 			behindBaseTip = ""
 		}
-		woken, err := waitForPoll()
+		woken, err := waitForPoll(onlyMergeabilityPending)
 		if err != nil {
 			return nil, err
 		}

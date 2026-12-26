@@ -800,7 +800,8 @@ func CopyLocalUserIdentity(ctx context.Context, dstDir string, identity CommitId
 
 // WorktreeAdd creates a detached worktree at wtPath checked out to the given SHA.
 func WorktreeAdd(ctx context.Context, repoDir, wtPath, sha string) error {
-	_, err := Run(ctx, repoDir, "worktree", "add", "--detach", wtPath, sha)
+	// Git writes a checkout one file at a time by default; 0 is one worker per core.
+	_, err := Run(ctx, repoDir, "-c", "checkout.workers=0", "worktree", "add", "--detach", wtPath, sha)
 	return err
 }
 
