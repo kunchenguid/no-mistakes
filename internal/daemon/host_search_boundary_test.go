@@ -74,7 +74,7 @@ func TestNewPipelineAgent_SteersHostSearchBoundary(t *testing.T) {
 	// CRLF, so compare the preamble after newline normalization rather than as
 	// raw capture bytes. The host-search wording and the evidence path still
 	// have to match exactly.
-	if !strings.Contains(prompt, agent.WorktreeSteering(evidenceRoot)) {
+	if !strings.Contains(prompt, agent.WorktreeSteering(evidenceRoot, "")) {
 		t.Fatalf("production pipeline agent did not deliver the workspace-boundary preamble from agent.WorktreeSteering:\n%s", prompt)
 	}
 	for _, want := range []string{
@@ -97,7 +97,7 @@ func TestNewPipelineAgent_SteersHostSearchBoundary(t *testing.T) {
 // to match the caller-supplied root.
 func TestReadCapturedPrompt_NormalizesWindowsNewlines(t *testing.T) {
 	evidenceRoot := filepath.Join(t.TempDir(), "evidence")
-	preamble := agent.WorktreeSteering(evidenceRoot)
+	preamble := agent.WorktreeSteering(evidenceRoot, "")
 	path := filepath.Join(t.TempDir(), "prompt.txt")
 	if err := os.WriteFile(path, []byte(strings.ReplaceAll(preamble, "\n", "\r\n")+"hello"), 0o644); err != nil {
 		t.Fatal(err)

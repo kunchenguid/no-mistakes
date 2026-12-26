@@ -42,7 +42,7 @@ func TestWithSteering_PrependsPreamble(t *testing.T) {
 		t.Fatalf("Run: %v", err)
 	}
 
-	if !strings.HasPrefix(inner.gotOpts.Prompt, WorktreeSteering(evidenceRoot)) {
+	if !strings.HasPrefix(inner.gotOpts.Prompt, WorktreeSteering(evidenceRoot, "")) {
 		t.Errorf("prompt did not start with steering preamble:\n%q", inner.gotOpts.Prompt)
 	}
 	if !strings.HasSuffix(inner.gotOpts.Prompt, userPrompt) {
@@ -73,6 +73,52 @@ func TestWithSteering_UsesTheCurrentEvidenceRoot(t *testing.T) {
 	}
 }
 
+// TestWithSteering_PermitsDisposableWritesInTheRunScratchDir covers issue #1874:
+// the Test prompts ask for disposable setups, and while evidence was the only
+// permitted out-of-worktree write the agent had to build them in the worktree,
+// where they were staged and committed.
+func TestWithSteering_PermitsDisposableWritesInTheRunScratchDir(t *testing.T) {
+	inner := &recordingAgent{name: "claude"}
+	evidenceRoot, scratch := filepath.Join(t.TempDir(), "evidence"), filepath.Join(t.TempDir(), "scratch", "run-1")
+	steered := WithSteering(inner, evidenceRoot)
+
+	ctx := WithScratchDir(context.Background(), scratch)
+	if _, err := steered.Run(ctx, RunOpts{Prompt: "test"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"The only allowed out-of-worktree writes are test evidence files under " + evidenceRoot,
+		"disposable files under this run's scratch directory " + scratch,
+		"Put every intentional disposable write your task needs in that scratch directory, never in the worktree",
+		"Changes that belong in the branch, including source and test files, still go in the worktree",
+	} {
+		if !strings.Contains(inner.gotOpts.Prompt, want) {
+			t.Errorf("steered prompt missing %q:\n%s", want, inner.gotOpts.Prompt)
+		}
+	}
+	// The scratch rule reaches every role, and only Test has scenarios.
+	if strings.Contains(inner.gotOpts.Prompt, "scenario") {
+		t.Errorf("scratch rule is not role-neutral:\n%s", inner.gotOpts.Prompt)
+	}
+
+	// A per-run evidence override must not drop the scratch permission.
+	other := filepath.Join(t.TempDir(), "other-evidence")
+	if _, err := steered.Run(WithEvidenceRoot(ctx, other), RunOpts{Prompt: "test"}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(inner.gotOpts.Prompt, other) || !strings.Contains(inner.gotOpts.Prompt, scratch) {
+		t.Errorf("evidence override and scratch permission do not combine:\n%s", inner.gotOpts.Prompt)
+	}
+
+	// Without a run-owned directory there is no such permission to hand out.
+	if _, err := steered.Run(context.Background(), RunOpts{Prompt: "test"}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(inner.gotOpts.Prompt, "scratch directory") {
+		t.Errorf("preamble permits scratch writes with no scratch directory:\n%s", inner.gotOpts.Prompt)
+	}
+}
+
 func TestWithSteering_PassesThroughNameAndClose(t *testing.T) {
 	inner := &recordingAgent{name: "codex"}
 	steered := WithSteering(inner, t.TempDir())
@@ -99,7 +145,7 @@ func TestWithSteering_DoesNotDoubleWrap(t *testing.T) {
 		t.Fatalf("Run: %v", err)
 	}
 
-	if got := strings.Count(inner.gotOpts.Prompt, WorktreeSteering(evidenceRoot)); got != 1 {
+	if got := strings.Count(inner.gotOpts.Prompt, WorktreeSteering(evidenceRoot, "")); got != 1 {
 		t.Errorf("steering preamble appeared %d times, want 1:\n%q", got, inner.gotOpts.Prompt)
 	}
 }
@@ -121,7 +167,7 @@ func TestSteeringNamesTheConfiguredEvidenceRoot(t *testing.T) {
 	first := filepath.Join(t.TempDir(), "evidence")
 	second := filepath.Join(t.TempDir(), "elsewhere")
 
-	firstPreamble := WorktreeSteering(first)
+	firstPreamble := WorktreeSteering(first, "")
 	if !strings.Contains(firstPreamble, first) {
 		t.Fatalf("steering preamble does not allow the configured evidence directory %q:\n%s", first, firstPreamble)
 	}
@@ -129,7 +175,7 @@ func TestSteeringNamesTheConfiguredEvidenceRoot(t *testing.T) {
 		t.Fatalf("steering preamble still names the legacy shared temp directory:\n%s", firstPreamble)
 	}
 
-	secondPreamble := WorktreeSteering(second)
+	secondPreamble := WorktreeSteering(second, "")
 	if !strings.Contains(secondPreamble, second) {
 		t.Fatalf("steering preamble ignored the second evidence directory %q:\n%s", second, secondPreamble)
 	}
@@ -161,7 +207,7 @@ func TestSteeringPromptsAgentsWithTheSameRootTheRunWritesTo(t *testing.T) {
 }
 
 func TestWorktreeSteering_AllowsEphemeralToolchainWrites(t *testing.T) {
-	preamble := WorktreeSteering(t.TempDir())
+	preamble := WorktreeSteering(t.TempDir(), "")
 	prompt := strings.ToLower(preamble)
 	for _, want := range []string{"ephemeral", "toolchain", "temp", "cache"} {
 		if !strings.Contains(prompt, want) {
@@ -171,7 +217,7 @@ func TestWorktreeSteering_AllowsEphemeralToolchainWrites(t *testing.T) {
 }
 
 func TestWorktreeSteering_DescribesSoftBoundary(t *testing.T) {
-	preamble := WorktreeSteering(t.TempDir())
+	preamble := WorktreeSteering(t.TempDir(), "")
 	prompt := strings.ToLower(preamble)
 	for _, want := range []string{"soft boundary", "prompt steering", "not true enforcement"} {
 		if !strings.Contains(prompt, want) {
@@ -190,7 +236,7 @@ func TestWorktreeSteering_DescribesSoftBoundary(t *testing.T) {
 // the Test step has scenarios and an "untested" state, so the shared preamble
 // asks the role to report the missing tool in its own normal result.
 func TestWorktreeSteering_BoundsHostFilesystemSearch(t *testing.T) {
-	preamble := WorktreeSteering(filepath.Join(t.TempDir(), "evidence"))
+	preamble := WorktreeSteering(filepath.Join(t.TempDir(), "evidence"), "")
 	normalized := strings.Join(strings.Fields(preamble), " ")
 	for _, want := range []string{
 		"Do not search the host filesystem",

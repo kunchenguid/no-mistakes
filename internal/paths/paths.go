@@ -211,6 +211,18 @@ func writableEvidenceDir(path string) error {
 	return os.Remove(name)
 }
 
+// ScratchDir holds each run's disposable setups, keyed by run ID underneath it.
+// It sits under the app root for the same reason EvidenceDir does, and outside
+// every worktree so nothing in it can be staged. EnsureDirs leaves creation to
+// the step that needs it.
+func (p *Paths) ScratchDir() string { return filepath.Join(p.root, "scratch") }
+
+// RunScratchDir is the scratch directory of a single run. The daemon deletes it
+// when the run ends.
+func (p *Paths) RunScratchDir(runID string) string {
+	return filepath.Join(p.ScratchDir(), runID)
+}
+
 func (p *Paths) ReposDir() string { return filepath.Join(p.root, "repos") }
 func (p *Paths) RepoDir(repoID string) string {
 	return filepath.Join(p.root, "repos", repoID+".git")

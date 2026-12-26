@@ -66,9 +66,23 @@ func TestTestEvidenceLivesUnderAppRootNotSharedTemp(t *testing.T) {
 		t.Fatalf("test step still points the agent at the shared temp directory %s:\n%s", legacyRoot, testPrompt)
 	}
 
-	// Every pipeline agent carries the steering preamble, which permits exactly
-	// one out-of-worktree destination. It must name the same root - these two
-	// used to be independent copies of the path.
+	// The same prompt asks for disposable setups, so it must name the run's own
+	// scratch directory, and the run must not leave that directory behind.
+	wantScratchDir := filepath.Join(h.NMHome, "scratch", run.ID)
+	if !strings.Contains(testPrompt, wantScratchDir) {
+		t.Fatalf("test step did not point disposable setups at %s:\n%s", wantScratchDir, testPrompt)
+	}
+	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		if _, err := os.Stat(wantScratchDir); os.IsNotExist(err) {
+			break
+		} else if time.Now().After(deadline) {
+			t.Fatalf("finished run left its scratch directory %s behind (stat err = %v)", wantScratchDir, err)
+		}
+	}
+
+	// Every pipeline agent carries the steering preamble, which permits evidence
+	// and scratch writes outside the worktree. It must name the same paths the
+	// steps do - the evidence path used to be two independent copies.
 	invocations := h.AgentInvocations()
 	if len(invocations) == 0 {
 		t.Fatal("no agent invocations recorded")
@@ -79,6 +93,9 @@ func TestTestEvidenceLivesUnderAppRootNotSharedTemp(t *testing.T) {
 		}
 		if !strings.Contains(inv.Prompt, appEvidenceRoot) {
 			t.Fatalf("steering preamble does not name the app-root evidence directory %s:\n%s", appEvidenceRoot, inv.Prompt)
+		}
+		if !strings.Contains(inv.Prompt, "disposable files under this run's scratch directory "+wantScratchDir) {
+			t.Fatalf("steering preamble does not permit disposable writes under %s:\n%s", wantScratchDir, inv.Prompt)
 		}
 		if strings.Contains(inv.Prompt, legacyRoot) {
 			t.Fatalf("steering preamble still names the shared temp directory %s:\n%s", legacyRoot, inv.Prompt)

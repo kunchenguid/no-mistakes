@@ -759,8 +759,15 @@ func (m *RunManager) broadcast(event ipc.Event) {
 // by a worktree_roots edit made while the run was executing. The ordering rule
 // and its rationale live on procreap.SweepRunWorktree, which every removal site
 // in every package goes through.
+//
+// The run's scratch directory is swept in the same process snapshot: a server
+// or build an agent started from a disposable setup stands there, not in the
+// worktree.
 func (m *RunManager) sweepRunWorktreeProcesses(repoID, runID, wtDir string) {
-	procreap.SweepRunWorktree(m.paths.WorktreesDir(), repoID, runID, wtDir, "run_cleanup")
+	procreap.SweepRunWorktrees(m.paths.WorktreesDir(), []procreap.Worktree{
+		{Dir: wtDir, RepoID: repoID, RunID: runID},
+		{Dir: m.paths.RunScratchDir(runID), RepoID: repoID, RunID: runID},
+	}, "run_cleanup")
 }
 
 // cleanupRunEvidence tidies up after one finished run, then bounds the whole
@@ -818,7 +825,9 @@ func (m *RunManager) cleanupRunEvidence(cfg *config.Config, runID string) {
 }
 
 // removeRunWorktree sweeps processes before deciding whether to remove the
-// directory, so refusal retention cannot keep escaped workers alive.
+// directory, so refusal retention cannot keep escaped workers alive. The run's
+// scratch directory goes with the sweep for the same reason: retention protects
+// the index and working files, never disposable setups.
 //
 // Every removal of a run worktree this package performs goes through here, and
 // none calls git.WorktreeRemove directly, because the ordering is easy to forget
@@ -827,6 +836,7 @@ func (m *RunManager) cleanupRunEvidence(cfg *config.Config, runID string) {
 // different routes. reason distinguishes the routes in the log.
 func (m *RunManager) removeRunWorktree(repoID, runID, gateDir, wtDir, reason string) {
 	m.sweepRunWorktreeProcesses(repoID, runID, wtDir)
+	removeRunScratch(m.paths.RunScratchDir(runID), runID)
 	run, err := m.db.GetRun(runID)
 	if err != nil {
 		slog.Warn("preserving run worktree: cannot read run", "run_id", runID, "error", err)

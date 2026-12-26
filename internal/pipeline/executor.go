@@ -1041,6 +1041,7 @@ func (e *Executor) Resume(ctx context.Context, run *db.Run, repo *db.Repo, workD
 		// conversation directory from it - would otherwise decline on every tick
 		// of a RECOVERED park, which is the daemon-restart window it exists for.
 		EvidenceDir: e.runEvidenceDir(run.ID),
+		ScratchDir:  e.paths.RunScratchDir(run.ID),
 		Log: func(message string) {
 			slog.Info("recovered approval gate reconciliation", "run_id", run.ID, "step", gate.step.Name(), "message", message)
 		},
@@ -1740,6 +1741,7 @@ func (e *Executor) executeStep(ctx context.Context, step Step, sr *db.StepResult
 		Sessions:             e.sessions,
 		Shared:               e.shared,
 		EvidenceDir:          e.runEvidenceDir(run.ID),
+		ScratchDir:           e.paths.RunScratchDir(run.ID),
 		DeliveryRetry:        e.deliveryRetry,
 		Fixing:               state.fixing,
 		SkipFixExecution:     state.skipFixExecution,

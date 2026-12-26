@@ -96,6 +96,9 @@ func (sctx *StepContext) runAgent(parent context.Context, opts agent.RunOpts, se
 	}
 	if sctx != nil {
 		ag = bindCallerRestrictions(sctx.Agent, sctx.Run)
+		if sctx.ScratchDir != "" {
+			parent = agent.WithScratchDir(parent, sctx.ScratchDir)
+		}
 	}
 	activity := observeAgentActivity(&opts)
 	return invokeAgent(parent, timeout, working, cause, activity, func(ctx context.Context) (*agent.Result, error) {

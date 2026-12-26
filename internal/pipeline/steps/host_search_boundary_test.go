@@ -55,8 +55,8 @@ func assertTestScenarioUntestedFallback(t *testing.T, prompt string) {
 	for _, want := range []string{
 		"not on PATH and has no repository-local path",
 		"do not search the host machine for it or install it system-wide or globally",
-		"Try another available route or obtain, install, or build the tool inside the disposable workspace and use it there",
-		`Only if no workspace-local route can drive the scenario live, report the affected scenario as "untested"`,
+		"Try another available route or obtain, install, or build the tool inside this run's scratch directory and use it there",
+		`Only if no route inside the worktree or that scratch directory can drive the scenario live, report the affected scenario as "untested"`,
 		"with what you tried and why it could not work",
 	} {
 		if !strings.Contains(normalized, want) {
@@ -94,13 +94,13 @@ func TestReviewPromptCarriesBoundedHostSearchBoundary(t *testing.T) {
 		t.Fatalf("expected 1 review call, got %d", len(inner.calls))
 	}
 	prompt := inner.calls[0].Prompt
-	if !strings.HasPrefix(prompt, agent.WorktreeSteering(sctx.EvidenceDir)) {
+	if !strings.HasPrefix(prompt, agent.WorktreeSteering(sctx.EvidenceDir, sctx.ScratchDir)) {
 		t.Fatalf("review prompt does not lead with the workspace-boundary preamble from agent.WorktreeSteering:\n%s", prompt)
 	}
 	assertRoleNeutralHostSearchBoundary(t, prompt)
 	// Review has no scenarios or disposable-tool cleanup duty. The Test-only
 	// permission to install a tool must not leak into its delivered prompt.
-	if strings.Contains(prompt, "obtain, install, or build the tool inside the disposable workspace") {
+	if strings.Contains(prompt, "obtain, install, or build the tool inside this run's scratch directory") {
 		t.Errorf("review prompt carries the Test-only tool setup permission:\n%s", prompt)
 	}
 	if strings.Contains(prompt, `report the affected scenario as "untested"`) {
@@ -132,7 +132,7 @@ func TestTestPromptCarriesBoundedHostSearchBoundary(t *testing.T) {
 		t.Fatalf("expected 1 evidence call, got %d", len(inner.calls))
 	}
 	prompt := inner.calls[0].Prompt
-	if !strings.HasPrefix(prompt, agent.WorktreeSteering(sctx.EvidenceDir)) {
+	if !strings.HasPrefix(prompt, agent.WorktreeSteering(sctx.EvidenceDir, sctx.ScratchDir)) {
 		t.Fatalf("test prompt does not lead with the workspace-boundary preamble from agent.WorktreeSteering:\n%s", prompt)
 	}
 	assertRoleNeutralHostSearchBoundary(t, prompt)

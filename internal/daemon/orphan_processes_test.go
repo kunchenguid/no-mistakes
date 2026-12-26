@@ -121,6 +121,49 @@ func TestProtectedPathRefusalRetainsWorktreeButReapsProcessesAndEvidence(t *test
 	}
 }
 
+// TestRemoveRunWorktreeReapsAndRemovesRunScratch covers a server an agent
+// started from a disposable setup. It stands in the run's scratch directory, so
+// a sweep of the worktree alone would leave it running over a deleted cwd.
+func TestRemoveRunWorktreeReapsAndRemovesRunScratch(t *testing.T) {
+	p := paths.WithRoot(t.TempDir())
+	if err := p.EnsureDirs(); err != nil {
+		t.Fatal(err)
+	}
+	d, err := db.Open(p.DB())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	repo, head := setupTestGitRepo(t, p, d, "scratch-reaping")
+	run, err := d.InsertRun(repo.ID, "main", head, head)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := d.InsertRun(repo.ID, "other", head, head)
+	if err != nil {
+		t.Fatal(err)
+	}
+	workDir := p.WorktreeDir(repo.ID, run.ID)
+	if err := git.WorktreeAdd(context.Background(), p.RepoDir(repo.ID), workDir, head); err != nil {
+		t.Fatal(err)
+	}
+	leaked := startOrphanInWorktree(t, filepath.Join(p.RunScratchDir(run.ID), "home"))
+	spared := startOrphanInWorktree(t, p.RunScratchDir(other.ID))
+
+	mgr := NewRunManager(d, p, func() []pipeline.Step { return nil })
+	mgr.removeRunWorktree(repo.ID, run.ID, p.RepoDir(repo.ID), workDir, "run_finished")
+
+	if !pidGoneWithin(leaked, 10*time.Second) {
+		t.Errorf("process %d in the finished run's scratch directory survived", leaked)
+	}
+	if _, err := os.Stat(p.RunScratchDir(run.ID)); !os.IsNotExist(err) {
+		t.Errorf("finished run's scratch directory survived (stat err = %v)", err)
+	}
+	if _, err := os.Stat(p.RunScratchDir(other.ID)); err != nil || !processIsAlive(spared) {
+		t.Errorf("another run's scratch was disturbed: err = %v, process alive = %t", err, processIsAlive(spared))
+	}
+}
+
 // TestSweepOrphanRunProcessesReapsFinishedRunAndSparesActiveOne is the daemon
 // wiring for the leaked-process class: a predecessor daemon that died mid-run
 // never got to tear anything down, so its children are still standing in
