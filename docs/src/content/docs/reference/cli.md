@@ -1062,7 +1062,7 @@ no-mistakes doctor
 Checks:
 
 - `git` binary
-- `gh` CLI (optional, needed for GitHub PR and CI steps)
+- `gh` CLI (optional, needed for GitHub PR and CI steps). When installed, `doctor` reports the path and runs `gh api --paginate --slurp --help` locally to check that the CI flags are accepted. If this fails, upgrade GitHub CLI or move a compatible binary earlier on `PATH`.
 - `az` CLI (optional, needed for Azure DevOps PR and CI steps)
 - Data directory (`~/.no-mistakes/`)
 - SQLite database
