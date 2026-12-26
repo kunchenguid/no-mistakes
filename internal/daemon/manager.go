@@ -836,7 +836,7 @@ func (m *RunManager) cleanupRunEvidence(cfg *config.Config, runID string) {
 // different routes. reason distinguishes the routes in the log.
 func (m *RunManager) removeRunWorktree(repoID, runID, gateDir, wtDir, reason string) {
 	m.sweepRunWorktreeProcesses(repoID, runID, wtDir)
-	removeRunScratch(m.paths.RunScratchDir(runID), runID)
+	m.removeUnclaimedRunScratch(runID)
 	run, err := m.db.GetRun(runID)
 	if err != nil {
 		slog.Warn("preserving run worktree: cannot read run", "run_id", runID, "error", err)
@@ -2293,7 +2293,7 @@ func (m *RunManager) startRunWithIntentSourceLocked(ctx context.Context, repo *d
 				return "", err
 			}
 			slog.Info("resume refused; validating from the start", "run_id", run.ID, "error", err)
-			dir := filepath.Join(filepath.Dir(run.EvidencePath()), run.ID)
+			dir := pipeline.RefusedResumeEvidenceDir(m.paths, run.EvidencePath(), run.ID)
 			if err := m.db.ClearRunResume(run.ID, dir); err != nil {
 				return "", err
 			}

@@ -704,6 +704,8 @@ func TestMaxConcurrentRuns_CancelRecoveredRunPreservesUnpublishedHead(t *testing
 			if err := m.HandleRespond(run.ID, types.StepDocument, types.ActionApprove, nil); err == nil {
 				t.Fatal("second recovered run executed instead of queuing")
 			}
+			scratch := p.RunScratchDir(run.ID)
+			seedRunScratch(t, scratch)
 			// Ensure closing the park must retain positive elapsed time, rather
 			// than only clearing its awaiting-agent marker.
 			time.Sleep(10 * time.Millisecond)
@@ -728,6 +730,7 @@ func TestMaxConcurrentRuns_CancelRecoveredRunPreservesUnpublishedHead(t *testing
 			if terminal.Status != types.RunCancelled || terminal.Error == nil || *terminal.Error != wantCause {
 				t.Fatalf("cancelled run = %#v, want cancelled with cause %s", terminal, wantCause)
 			}
+			mustNotExist(t, scratch, "cancelled queued run's scratch directory survived")
 			// A terminal run no longer awaits an operator. Queued recovery must
 			// close the park even though no executor ran its normal gate cleanup.
 			if terminal.AwaitingAgentSince != nil {

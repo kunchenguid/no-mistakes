@@ -29,6 +29,7 @@ import (
 	"github.com/kunchenguid/no-mistakes/internal/safeurl"
 	"github.com/kunchenguid/no-mistakes/internal/telemetry"
 	"github.com/kunchenguid/no-mistakes/internal/types"
+	"github.com/kunchenguid/no-mistakes/internal/worktrees"
 )
 
 // EventFunc is called when a pipeline event occurs, for streaming to subscribers.
@@ -288,6 +289,18 @@ func (e *Executor) runEvidenceDir(runID string) string {
 		configured = e.config.Test.Evidence.LocalRoot
 	}
 	return e.paths.RunEvidenceDir(configured, runID)
+}
+
+// RefusedResumeEvidenceDir is where a refused resume that validates from the
+// start writes its own evidence: beside the evidence it was going to share,
+// unless an earlier version placed that under run scratch, which is deleted
+// with the run.
+func RefusedResumeEvidenceDir(p *paths.Paths, shared, runID string) string {
+	root := filepath.Dir(shared)
+	if worktrees.Contains(p.ScratchDir(), root) {
+		root = p.EvidenceDir()
+	}
+	return filepath.Join(root, runID)
 }
 
 // SetGateReconcileTimings overrides the interval between approval-gate
@@ -654,7 +667,7 @@ func (e *Executor) Execute(ctx context.Context, run *db.Run, repo *db.Repo, work
 				return e.failRun(run, repo, err, ctx)
 			}
 			slog.Info("resume checkpoint refused; validating from the start", "run_id", run.ID, "error", err)
-			dir := filepath.Join(filepath.Dir(e.runEvidenceDir(run.ID)), run.ID)
+			dir := RefusedResumeEvidenceDir(e.paths, e.runEvidenceDir(run.ID), run.ID)
 			if clearErr := e.db.ClearRunResume(run.ID, dir); clearErr != nil {
 				return e.failRun(run, repo, clearErr, ctx)
 			}

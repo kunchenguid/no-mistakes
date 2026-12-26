@@ -78,6 +78,14 @@ func TestResolveEvidenceRootUsesAUsableSettingAndFallsBack(t *testing.T) {
 	if got != p.EvidenceDir() || !strings.Contains(warning, "worktrees") {
 		t.Fatalf("worktree evidence_dir = %q warning %q, want the default", got, warning)
 	}
+
+	if err := os.MkdirAll(p.ScratchDir(), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	got, warning = p.ResolveEvidenceRoot(p.ScratchDir(), other)
+	if got != p.EvidenceDir() || !strings.Contains(warning, "scratch") {
+		t.Fatalf("scratch evidence_dir = %q warning %q, want the default", got, warning)
+	}
 }
 
 func TestResolveEvidenceRootDoesNotMoveAnExistingDirectory(t *testing.T) {

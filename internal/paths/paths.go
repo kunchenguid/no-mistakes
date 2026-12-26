@@ -124,13 +124,12 @@ func (p *Paths) EvidenceRoot(configured string) string {
 	return p.EvidenceDir()
 }
 
-// ValidateEvidenceRoot rejects configured evidence roots inside managed worktrees.
+// ValidateEvidenceRoot rejects configured evidence roots inside the managed
+// worktrees or run scratch, both of which are deleted with their run.
 func (p *Paths) ValidateEvidenceRoot(configured string) error {
 	root := p.EvidenceRoot(configured)
-	worktrees := filepath.Clean(p.WorktreesDir())
-	rel, err := filepath.Rel(worktrees, root)
-	if err == nil && (rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))) {
-		return fmt.Errorf("test.evidence.local_root %q must not be inside managed worktrees %q", root, worktrees)
+	if reserved := p.reservedEvidenceParent(root); reserved != "" {
+		return fmt.Errorf("test.evidence.local_root %q must not be inside managed directory %q", root, reserved)
 	}
 	return nil
 }
@@ -164,19 +163,22 @@ func (p *Paths) ResolveEvidenceRoot(evidenceDir, localRoot string) (root, warnin
 	if resolved, err := filepath.EvalSymlinks(clean); err == nil {
 		clean = resolved
 	}
-	if p.evidenceRootInsideWorktrees(clean) {
-		return defaultRoot, fmt.Sprintf("evidence_dir %q is inside managed worktrees %q; using %s", clean, p.WorktreesDir(), defaultRoot)
+	if reserved := p.reservedEvidenceParent(clean); reserved != "" {
+		return defaultRoot, fmt.Sprintf("evidence_dir %q is inside managed directory %q; using %s", clean, reserved, defaultRoot)
 	}
 	return clean, ""
 }
 
-func (p *Paths) evidenceRootInsideWorktrees(root string) bool {
-	worktrees := filepath.Clean(p.WorktreesDir())
-	rel, err := filepath.Rel(worktrees, filepath.Clean(root))
-	if err != nil {
-		return false
+// reservedEvidenceParent returns the managed directory that is or holds root,
+// or "" when evidence may live there.
+func (p *Paths) reservedEvidenceParent(root string) string {
+	for _, dir := range []string{p.WorktreesDir(), p.ScratchDir()} {
+		rel, err := filepath.Rel(dir, filepath.Clean(root))
+		if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return dir
+		}
 	}
-	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
+	return ""
 }
 
 func expandEvidenceHome(path string) string {
