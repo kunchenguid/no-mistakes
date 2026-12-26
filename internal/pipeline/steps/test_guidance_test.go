@@ -36,11 +36,16 @@ func runTestStepPrompts(t *testing.T, dir, baseSHA, headSHA string, fixing bool,
 		configure(sctx)
 	}
 	_, err := (&TestStep{}).Execute(sctx)
-	// Each context gets its own temporary evidence directory and run ID; mask
-	// them so two runs' prompts compare on everything else.
+	// Each context gets its own temporary evidence and scratch directories and
+	// run ID; mask them so two runs' prompts compare on everything else.
 	if evidenceDir := testEvidenceDir(sctx); evidenceDir != "" {
 		for i := range prompts {
 			prompts[i] = strings.ReplaceAll(prompts[i], evidenceDir, "<evidence-dir>")
+		}
+	}
+	if sctx.ScratchDir != "" {
+		for i := range prompts {
+			prompts[i] = strings.ReplaceAll(prompts[i], sctx.ScratchDir, "<scratch-dir>")
 		}
 	}
 	if runID := stepContextRunID(sctx); runID != "" {

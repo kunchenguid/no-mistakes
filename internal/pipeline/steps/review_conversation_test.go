@@ -1248,9 +1248,9 @@ func TestSupersededSectionDoesNotClaimThePreviousRunParked(t *testing.T) {
 // TestReviewPromptNamesTheConversationDirectoryAsABoundaryException covers the
 // conflict inside the emitted prompt, which is the generated interface the
 // reviewer actually receives. agent.WithSteering prepends a workspace boundary
-// to every prompt whose only out-of-worktree allowance is test evidence files
-// asked for by a testing prompt - neither qualifier holds for an ndjson
-// question log in a review turn - and the protocol section then tells the
+// to every prompt whose only out-of-worktree allowances are test evidence files
+// asked for by a testing prompt and disposable scratch - neither holds for an
+// ndjson question log in a review turn - and the protocol section then tells the
 // reviewer to create that directory and append to it.
 //
 // A reviewer resolving that toward the boundary creates nothing, and a missing

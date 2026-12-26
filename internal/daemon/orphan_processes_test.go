@@ -4,6 +4,7 @@ package daemon
 
 import (
 	"context"
+	"database/sql"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -117,6 +118,109 @@ func TestProtectedPathRefusalRetainsWorktreeButReapsProcessesAndEvidence(t *test
 			}
 			_, evidenceErr := os.Stat(evidenceDir)
 			t.Logf("after failed trusted-config recovery: run=%s executors=%d orphan_alive=%t evidence_exists=%t", run.Status, len(mgr.executors), processIsAlive(leakedPID), !os.IsNotExist(evidenceErr))
+		})
+	}
+}
+
+// TestRemoveRunWorktreeReapsAndRemovesRunScratch covers a server an agent
+// started from a disposable setup. It stands in the run's scratch directory, so
+// a sweep of the worktree alone would leave it running over a deleted cwd.
+func TestRemoveRunWorktreeReapsAndRemovesRunScratch(t *testing.T) {
+	p := paths.WithRoot(t.TempDir())
+	if err := p.EnsureDirs(); err != nil {
+		t.Fatal(err)
+	}
+	d, err := db.Open(p.DB())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	repo, head := setupTestGitRepo(t, p, d, "scratch-reaping")
+	run, err := d.InsertRun(repo.ID, "main", head, head)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := d.InsertRun(repo.ID, "other", head, head)
+	if err != nil {
+		t.Fatal(err)
+	}
+	workDir := p.WorktreeDir(repo.ID, run.ID)
+	if err := git.WorktreeAdd(context.Background(), p.RepoDir(repo.ID), workDir, head); err != nil {
+		t.Fatal(err)
+	}
+	leaked := startOrphanInWorktree(t, filepath.Join(p.RunScratchDir(run.ID), "home"))
+	spared := startOrphanInWorktree(t, p.RunScratchDir(other.ID))
+
+	mgr := NewRunManager(d, p, func() []pipeline.Step { return nil })
+	mgr.removeRunWorktree(repo.ID, run.ID, p.RepoDir(repo.ID), workDir, "run_finished")
+
+	if !pidGoneWithin(leaked, 10*time.Second) {
+		t.Errorf("process %d in the finished run's scratch directory survived", leaked)
+	}
+	if _, err := os.Stat(p.RunScratchDir(run.ID)); !os.IsNotExist(err) {
+		t.Errorf("finished run's scratch directory survived (stat err = %v)", err)
+	}
+	if _, err := os.Stat(p.RunScratchDir(other.ID)); err != nil || !processIsAlive(spared) {
+		t.Errorf("another run's scratch was disturbed: err = %v, process alive = %t", err, processIsAlive(spared))
+	}
+}
+
+// TestCancelQueuedRunCleansScratchWhenItKeepsTheWorktree covers a recovered run
+// cancelled while queued whose head cannot be verified. Its worktree may hold
+// the only copy of that head; its scratch holds nothing worth keeping. A run
+// the database could not mark terminal keeps both.
+func TestCancelQueuedRunCleansScratchWhenItKeepsTheWorktree(t *testing.T) {
+	for _, recorded := range []bool{true, false} {
+		t.Run("terminal="+strconv.FormatBool(recorded), func(t *testing.T) {
+			f := newEvidenceFixture(t)
+			run, err := f.db.InsertRun(f.repo.ID, "feature", "head", "base")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !recorded {
+				raw, err := sql.Open("sqlite", f.p.DB())
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer raw.Close()
+				if _, err := raw.Exec(`CREATE TRIGGER refuse_cancel BEFORE UPDATE OF status ON runs BEGIN SELECT RAISE(ABORT, 'refused'); END`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// Not a Git worktree, so reading the head fails.
+			workDir := f.p.WorktreeDir(f.repo.ID, run.ID)
+			scratch := f.p.RunScratchDir(run.ID)
+			inWorktree := startOrphanInWorktree(t, workDir)
+			inScratch := startOrphanInWorktree(t, filepath.Join(scratch, "home"))
+
+			m := NewRunManager(f.db, f.p, func() []pipeline.Step { return nil })
+			m.cancelQueuedRun(queuedRun{
+				recovered: run, runID: run.ID, repoID: f.repo.ID, branch: run.Branch,
+				gateDir: f.p.RepoDir(f.repo.ID), wtDir: workDir,
+				cancel: func(error) {}, agent: recoveredRunTestAgent{},
+			}, types.RunCancelReasonAbortedByUser)
+
+			got, err := f.db.GetRun(run.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if (got.Status == types.RunCancelled) != recorded {
+				t.Fatalf("run status = %s, want cancelled %t", got.Status, recorded)
+			}
+			if _, err := os.Stat(workDir); err != nil || !processIsAlive(inWorktree) {
+				t.Errorf("kept worktree was disturbed: err = %v, process alive = %t", err, processIsAlive(inWorktree))
+			}
+			if recorded {
+				if !pidGoneWithin(inScratch, 10*time.Second) {
+					t.Errorf("process %d in the cancelled run's scratch directory survived", inScratch)
+				}
+				mustNotExist(t, scratch, "cancelled run's scratch directory survived")
+			} else {
+				mustExist(t, scratch, "scratch of a run that is not terminal was removed")
+				if !processIsAlive(inScratch) {
+					t.Error("process of a run that is not terminal was killed")
+				}
+			}
 		})
 	}
 }

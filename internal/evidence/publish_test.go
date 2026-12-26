@@ -492,7 +492,8 @@ func TestPublish_RedactsHomePathsInTextEvidence(t *testing.T) {
 func TestPublish_RedactsRunWorktreePathsInTextEvidence(t *testing.T) {
 	remote, work := newRepoWithRemote(t)
 	// An NM_HOME outside the home directory, which home redaction never sees.
-	worktrees := filepath.Join(t.TempDir(), "nm-home", "worktrees")
+	nmHome := filepath.Join(t.TempDir(), "nm-home")
+	worktrees := filepath.Join(nmHome, "worktrees")
 	runWorktree := filepath.Join(worktrees, "ab12cd34ef56", "run-1")
 	text := "ran " + runWorktree + "/bin/tool\n" +
 		"cd " + runWorktree + "\n" +
@@ -503,7 +504,7 @@ func TestPublish_RedactsRunWorktreePathsInTextEvidence(t *testing.T) {
 
 	req := baseRequest(remote, work, source)
 	req.RunWorktree = runWorktree
-	req.WorktreesRoot = worktrees
+	req.NMHome = nmHome
 	result, err := Publish(context.Background(), req)
 	if err != nil {
 		t.Fatalf("Publish: %v", err)
@@ -519,6 +520,25 @@ func TestPublish_RedactsRunWorktreePathsInTextEvidence(t *testing.T) {
 	}
 	if local, err := os.ReadFile(filepath.Join(source, "logs", "run.txt")); err != nil || string(local) != text {
 		t.Errorf("local evidence = %q (%v), want it untouched", local, err)
+	}
+}
+
+func TestPublish_RedactsRunScratchPathsInTextEvidence(t *testing.T) {
+	remote, work := newRepoWithRemote(t)
+	// An NM_HOME outside the home directory, which home redaction never sees.
+	nmHome := filepath.Join(t.TempDir(), "nm-home")
+	app := filepath.Join(nmHome, "scratch", "run-1", "bin", "app")
+	source := writeEvidence(t, t.TempDir(), map[string]string{"logs/run.txt": "ran " + app + " --version\n"})
+
+	req := baseRequest(remote, work, source)
+	req.NMHome = nmHome
+	result, err := Publish(context.Background(), req)
+	if err != nil {
+		t.Fatalf("Publish: %v", err)
+	}
+	got := runGit(t, remote, "cat-file", "-p", result.CommitSHA+":.no-mistakes/evidence/fm/add-login/logs/run.txt")
+	if want := "ran " + filepath.Join("{run-scratch}", "bin", "app") + " --version"; got != want {
+		t.Errorf("published text = %q, want %q", got, want)
 	}
 }
 

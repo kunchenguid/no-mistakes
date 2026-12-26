@@ -169,8 +169,8 @@ func (m *RunManager) extractQueuedForBranchLocked(repoID, branch string) []queue
 
 // cancelQueuedRun records a queued run terminal without starting or resuming
 // its executor and releases its setup resources. A recovered run's head must
-// be preserved before its worktree is removed. It frees no execution slot in
-// this daemon lifetime, so no pump follows.
+// be preserved before its worktree is removed; its scratch goes either way. It
+// frees no execution slot in this daemon lifetime, so no pump follows.
 func (m *RunManager) cancelQueuedRun(qe queuedRun, cause string) {
 	var head string
 	var verified bool
@@ -203,8 +203,12 @@ func (m *RunManager) cancelQueuedRun(qe queuedRun, cause string) {
 		}
 		m.broadcast(event)
 	}
-	if err == nil && (qe.recovered == nil || verified) {
-		m.removeRunWorktree(qe.repoID, qe.runID, qe.gateDir, qe.wtDir, "queued_run_cancelled")
+	if err == nil {
+		if qe.recovered == nil || verified {
+			m.removeRunWorktree(qe.repoID, qe.runID, qe.gateDir, qe.wtDir, "queued_run_cancelled")
+		} else {
+			m.cleanupRunScratch(qe.repoID, qe.runID)
+		}
 	}
 	qe.cancel(nil)
 	qe.agent.Close()

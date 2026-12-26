@@ -295,9 +295,17 @@ func TestExecutor_RetryCarriesTheStepsBeforeTheFailedOneAndRestartsIt(t *testing
 }
 
 func TestExecutor_ResumeFallsBackWhenTheCheckpointChanges(t *testing.T) {
+	for _, placement := range []string{"evidence", "scratch"} {
+		t.Run("source evidence under "+placement, func(t *testing.T) {
+			testResumeFallsBackWhenTheCheckpointChanges(t, placement)
+		})
+	}
+}
+
+func testResumeFallsBackWhenTheCheckpointChanges(t *testing.T, placement string) {
 	database, p, run, repo := setupTest(t)
 	source := failedSourceRun(t, database, repo, []types.StepName{types.StepReview, types.StepTest}, types.StepTest)
-	shared := filepath.Join(p.EvidenceDir(), source.ID)
+	shared := filepath.Join(p.Root(), placement, source.ID)
 	if err := os.MkdirAll(shared, 0o755); err != nil {
 		t.Fatal(err)
 	}

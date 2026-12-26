@@ -135,18 +135,18 @@ func wrapPRAppendix(appendix string) string {
 // escaped before the actual delimiters are inserted, like foreign attestations.
 // provider is the forge the body is written to: the stamped bytes must be the
 // bytes it reads back.
-func composeOwnedPRContent(parts prOwnedBody, provider scm.Provider, title, appendix string, bodyLimit int, runWorktree, worktreesRoot string) (prContent, error) {
-	before := redactPRContent(prContent{Body: parts.before}, provider, runWorktree, worktreesRoot).Body
-	after := redactPRContent(prContent{Body: parts.after}, provider, runWorktree, worktreesRoot).Body
+func composeOwnedPRContent(parts prOwnedBody, provider scm.Provider, title, appendix string, bodyLimit int, runWorktree, nmHome string) (prContent, error) {
+	before := redactPRContent(prContent{Body: parts.before}, provider, runWorktree, nmHome).Body
+	after := redactPRContent(prContent{Body: parts.after}, provider, runWorktree, nmHome).Body
 	// Before the marker escape: removing a control byte must not be able to
 	// splice a marker together after the escape has looked for one.
 	appendix = normalizePRNewlines(provider, neutralizePRControls(appendix))
 	appendix = escapePRAppendixMarkers(appendix)
-	appendix = redactPRContent(prContent{Body: appendix}, provider, runWorktree, worktreesRoot).Body
+	appendix = redactPRContent(prContent{Body: appendix}, provider, runWorktree, nmHome).Body
 	if !parts.managed && before != "" {
 		before += "\n\n"
 	}
-	content := prContent{Title: redactPRContent(prContent{Title: title}, provider, runWorktree, worktreesRoot).Title, Body: before + wrapPRAppendix(appendix) + after}
+	content := prContent{Title: redactPRContent(prContent{Title: title}, provider, runWorktree, nmHome).Title, Body: before + wrapPRAppendix(appendix) + after}
 	if err := validateOwnedPRBudget(content.Body, bodyLimit); err != nil {
 		return prContent{}, err
 	}
@@ -199,7 +199,7 @@ func updateOwnedPRWithNarrative(sctx *pipeline.StepContext, host scm.Host, pr *s
 		// The author text around the appendix is kept verbatim, so only
 		// references it does not already close are added.
 		authorText := parts.before + "\n" + parts.after
-		content, err := composeOwnedPRContent(parts, resolvedProviderForBody(sctx), title, appendIssuesSection(appendix, issuesSection(sctx, authorText)), bodyLimit, sctx.WorkDir, nmWorktreesRoot())
+		content, err := composeOwnedPRContent(parts, resolvedProviderForBody(sctx), title, appendIssuesSection(appendix, issuesSection(sctx, authorText)), bodyLimit, sctx.WorkDir, publicationNMHome())
 		if err != nil {
 			return err
 		}

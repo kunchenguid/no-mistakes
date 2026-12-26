@@ -312,6 +312,7 @@ func replayOne(ctx context.Context, store *Store, c Case, session Session, candi
 		Fixing:                fixing,
 		SkipFixExecution:      fixing,
 		EvalReplay:            true,
+		ScratchDir:            isolatedPaths.RunScratchDir(replayRun.ID),
 		ReviewStartingHeadSHA: startingHeadSHA,
 		PreviousFindings:      previousFindings,
 		// Keep NM_HOME on the nested sandbox so replay cannot see or mutate

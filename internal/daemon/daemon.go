@@ -499,6 +499,7 @@ func recoverOnStartup(d *db.DB, p *paths.Paths, mgr *RunManager, layout *worktre
 	worktreeStarted := time.Now()
 	reapWorktrees(d, p, wtPolicy, now)
 	cleanupOrphanWorktrees(d, p, leftover)
+	cleanupOrphanRunScratch(d, p)
 	mgr.cleanupTerminalIntegrationRefs(context.Background())
 	logStartupPhase("worktree_cleanup", worktreeStarted)
 

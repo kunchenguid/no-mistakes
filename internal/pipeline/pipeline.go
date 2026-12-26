@@ -98,7 +98,13 @@ type StepContext struct {
 	// prompt and the PR step's publisher - names the same directory. Empty only
 	// in embeddings that never gather evidence.
 	EvidenceDir string
-	Env         []string // extra environment variables for subprocesses (used in tests)
+	// ScratchDir is this run's own directory for intentional disposable writes
+	// (isolated homes, data directories, built tools), always outside the
+	// worktree so nothing in it can be staged. The steering preamble and the
+	// Test prompts both name this value. The daemon deletes it when the run
+	// ends; whoever needs it creates it. Empty grants no scratch writes.
+	ScratchDir string
+	Env        []string // extra environment variables for subprocesses (used in tests)
 	// UserIntent is a short, possibly-empty summary of what the change author
 	// was trying to accomplish. It's surfaced in step prompts so agents have
 	// context beyond the diff. Its authority depends on IntentSource: an

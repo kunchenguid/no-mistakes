@@ -160,6 +160,7 @@ This reduces macOS App Management prompts from agent-invoked commands, but it is
 
 If you still see prompts, check the step log for commands that intentionally write outside the worktree and move that setup into your normal development environment or an explicit repo-local command.
 Requested test evidence may still be written outside the worktree under the [managed evidence directory](/no-mistakes/reference/global-config/#testevidence), even when you [opt out of publication](/no-mistakes/reference/global-config/#keeping-evidence-on-this-machine).
+Disposable setups an agent builds, such as an isolated home or a downloaded tool, go under `<NM_HOME>/scratch/<run-id>`, which is deleted when the run ends.
 Normal tool temp or cache writes can still happen outside the worktree.
 Testing prompts ask agents to remove transient working-tree artifacts they created, such as downloaded models, caches, build outputs, large binaries, or generated data directories, before completion.
 
@@ -385,7 +386,7 @@ When state is genuinely wedged:
 
 ```sh
 no-mistakes daemon stop --force
-rm -rf ~/.no-mistakes/worktrees ~/.no-mistakes/servers ~/.no-mistakes/socket ~/.no-mistakes/daemon.pid ~/.no-mistakes/daemon.lock
+rm -rf ~/.no-mistakes/worktrees ~/.no-mistakes/scratch ~/.no-mistakes/servers ~/.no-mistakes/socket ~/.no-mistakes/daemon.pid ~/.no-mistakes/daemon.lock
 no-mistakes daemon start
 ```
 

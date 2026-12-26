@@ -152,15 +152,18 @@ func (m *RunManager) pinRunEvidenceDir(run *db.Run, global *config.GlobalConfig)
 	if err != nil {
 		return fmt.Errorf("read worktree placements: %w", err)
 	}
-	if conflict := evidencePlacementConflict(root, worktreePaths); conflict != "" {
-		warning = fmt.Sprintf("evidence directory %q overlaps worktree placement %q; using %s", root, conflict, m.paths.EvidenceDir())
+	// Reserved here and not in evidenceWorktreePaths, which also decides what
+	// retention may visit: evidence an earlier version put there must expire.
+	reserved := append(worktreePaths, m.paths.ScratchDir())
+	if conflict := evidencePlacementConflict(root, reserved); conflict != "" {
+		warning = fmt.Sprintf("evidence directory %q overlaps worktree or scratch placement %q; using %s", root, conflict, m.paths.EvidenceDir())
 		root = m.paths.EvidenceDir()
 	}
 	if warning != "" {
 		slog.Warn("evidence directory fallback", "run_id", run.ID, "detail", warning)
 	}
-	if conflict := evidencePlacementConflict(root, worktreePaths); conflict != "" {
-		return fmt.Errorf("default evidence directory %q overlaps worktree placement %q", root, conflict)
+	if conflict := evidencePlacementConflict(root, reserved); conflict != "" {
+		return fmt.Errorf("default evidence directory %q overlaps worktree or scratch placement %q", root, conflict)
 	}
 	dir := filepath.Join(root, run.ID)
 	if err := m.db.SetRunEvidenceDir(run.ID, dir); err != nil {
@@ -188,7 +191,8 @@ func (m *RunManager) recordedRunEvidenceDir(cfg *config.Config, runID string) st
 	return m.paths.RunEvidenceDir(configured, runID)
 }
 
-// pipelineEvidenceRoot is the one out-of-worktree location steering permits.
+// pipelineEvidenceRoot is the out-of-worktree location steering permits for
+// test evidence.
 // A pinned run names its own directory so a later evidence_dir change cannot
 // point the agent at a different tree. An unpinned run keeps the configured root.
 func pipelineEvidenceRoot(p *paths.Paths, cfg *config.Config, run *db.Run) string {

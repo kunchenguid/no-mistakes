@@ -80,10 +80,17 @@ func TestEvidenceRootHonorsAbsoluteOverrideAndIgnoresRelative(t *testing.T) {
 	}
 }
 
-func TestValidateEvidenceRootRefusesWorktreeOverlap(t *testing.T) {
+func TestValidateEvidenceRootRefusesManagedDirectories(t *testing.T) {
 	p := WithRoot(t.TempDir())
-	if err := p.ValidateEvidenceRoot(p.WorktreeDir("repo-1", "run-1")); err == nil {
-		t.Fatal("expected a worktree-overlapping evidence root to be refused")
+	for _, root := range []string{p.WorktreeDir("repo-1", "run-1"), p.ScratchDir(), p.RunScratchDir("run-1")} {
+		if err := p.ValidateEvidenceRoot(root); err == nil {
+			t.Errorf("evidence root %q was accepted, want it refused", root)
+		}
+	}
+	for _, root := range []string{"", p.EvidenceDir(), p.ScratchDir() + "-evidence", filepath.Join(p.Root(), "..other")} {
+		if err := p.ValidateEvidenceRoot(root); err != nil {
+			t.Errorf("evidence root %q was refused: %v", root, err)
+		}
 	}
 }
 

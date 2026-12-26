@@ -20,10 +20,10 @@ when you leave prompts blank.
 
 Pipeline agent prompts also include a workspace-boundary preamble and an execution-context section with the exact worktree directory and path contract.
 It tells agents to keep intentional source, project, user-data, and system file writes inside the disposable worktree, use that exact path prefix when tools require absolute paths without guessing or re-resolving paths, avoid mutating system state such as Homebrew packages, `/Applications`, or global tool config, and treat that boundary as prompt steering rather than true enforcement.
-The only intentional out-of-worktree write it allows is test evidence under the run's managed evidence directory when a testing prompt asks for it.
+It allows two kinds of intentional out-of-worktree writes: test evidence under the run's managed evidence directory when a testing prompt asks for it, and disposable setups (isolated homes, data directories, throwaway fixtures, driver scripts, downloaded or built tools) under the run's scratch directory, `<NM_HOME>/scratch/<run-id>`. The scratch directory is deleted when the run ends.
 Incidental temp or cache writes from normal development tools are still allowed.
 The same preamble bounds the read side: agents may read outside the worktree and run read-only commands, but must not run filesystem-wide searches such as `find /` or `mdfind /`, and must not hunt the host filesystem for an installed tool. When a needed tool is not on `PATH` and no repository-local path is supplied, agents report the missing tool and blocked work in their normal result rather than searching the machine. That rule stops the search and any verification that needs the tool; an agent still does the rest of its task, including edits. The [Test step](/no-mistakes/reference/pipeline-steps/#test) has its own live-scenario guidance.
-Testing prompts also ask agents to remove transient working-tree artifacts they created, such as downloaded models, caches, build outputs, large binaries, or generated data directories, before reporting completion.
+As a fallback, testing prompts also ask agents to remove transient working-tree artifacts they created, such as downloaded models, caches, build outputs, large binaries, or generated data directories, before reporting completion.
 
 ## How to choose quickly
 

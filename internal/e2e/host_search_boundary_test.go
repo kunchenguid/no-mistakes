@@ -106,8 +106,8 @@ func TestHostSearchBoundaryReachesEveryPipelinePrompt(t *testing.T) {
 	}
 	for _, want := range []string{
 		"do not search the host machine for it or install it system-wide or globally",
-		"obtain, install, or build the tool inside the disposable workspace and use it there",
-		`Only if no workspace-local route can drive the scenario live, report the affected scenario as "untested"`,
+		"obtain, install, or build the tool inside this run's scratch directory and use it there",
+		`Only if no route inside the worktree or that scratch directory can drive the scenario live, report the affected scenario as "untested"`,
 	} {
 		if !strings.Contains(testPrompt, want) {
 			t.Errorf("test prompt missing local-setup fallback %q:\n%s", want, truncate(testPrompt, 4000))
@@ -116,7 +116,7 @@ func TestHostSearchBoundaryReachesEveryPipelinePrompt(t *testing.T) {
 
 	// Role neutrality: only Test may set up disposable tools and has a
 	// scenario-shaped untested result; neither belongs in Review.
-	if strings.Contains(reviewPrompt, "obtain, install, or build the tool inside the disposable workspace") {
+	if strings.Contains(reviewPrompt, "obtain, install, or build the tool inside this run's scratch directory") {
 		t.Errorf("review prompt leaked Test-only tool setup permission:\n%s", truncate(reviewPrompt, 4000))
 	}
 	if strings.Contains(reviewPrompt, testOnlyUntestedFallback) {

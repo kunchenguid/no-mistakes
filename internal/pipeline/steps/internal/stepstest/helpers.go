@@ -282,6 +282,7 @@ func NewTestContext(t *testing.T, ag agent.Agent, workDir, baseSHA, headSHA stri
 		// a per-test directory so a step under test can never write evidence
 		// into a shared location the next test would then observe.
 		EvidenceDir: filepath.Join(t.TempDir(), "evidence", "run-1"),
+		ScratchDir:  filepath.Join(t.TempDir(), "scratch", "run-1"),
 		WorkDir:     workDir,
 		Agent:       ag,
 		Config:      &config.Config{Agent: types.AgentClaude, Commands: cmds},

@@ -666,7 +666,7 @@ func (s *PRStep) buildPRContent(sctx *pipeline.StepContext, branch, baseBranch, 
 		}
 		narrative := neutralizeAttestationMarkers(provider, content.Body)
 		appendix = appendIssuesSection(appendix, issuesSection(sctx, narrative))
-		return composeOwnedPRContent(prOwnedBody{before: narrative}, provider, content.Title, appendix, bodyLimit, sctx.WorkDir, nmWorktreesRoot())
+		return composeOwnedPRContent(prOwnedBody{before: narrative}, provider, content.Title, appendix, bodyLimit, sctx.WorkDir, publicationNMHome())
 	}
 	content, err := s.draftPRContent(sctx, branch, baseBranch, baseSHA, provider, bodyLimit)
 	if err != nil {
@@ -677,23 +677,23 @@ func (s *PRStep) buildPRContent(sctx *pipeline.StepContext, branch, baseBranch, 
 	if keepsPRUpdateText(sctx) {
 		return content, nil
 	}
-	redacted := redactPRContent(content, provider, sctx.WorkDir, nmWorktreesRoot())
+	redacted := redactPRContent(content, provider, sctx.WorkDir, publicationNMHome())
 	if err := validateOwnedPRBudget(redacted.Body, bodyLimit); err != nil {
 		return prContent{}, err
 	}
 	return redacted, nil
 }
 
-// redactPRContent removes the run worktree paths, the operator's home
+// redactPRContent removes the run worktree and scratch paths, the operator's home
 // directory, and the control characters gh rewrites on read, from the content
 // about to be published, and writes body line endings the way provider reads
 // them back (normalizePRNewlines).
 // Ordinary drafts call it after length caps; no step grows the text. Owned
 // composition calls it before its integrity guard and non-truncating size check
 // so publication cannot invalidate that guard.
-func redactPRContent(content prContent, provider scm.Provider, runWorktree, worktreesRoot string) prContent {
-	content.Title = safepath.RedactText(safepath.RedactWorktrees(neutralizePRControls(content.Title), runWorktree, worktreesRoot))
-	content.Body = safepath.RedactText(safepath.RedactWorktrees(normalizePRNewlines(provider, neutralizePRControls(content.Body)), runWorktree, worktreesRoot))
+func redactPRContent(content prContent, provider scm.Provider, runWorktree, nmHome string) prContent {
+	content.Title = safepath.RedactText(safepath.RedactRunPaths(neutralizePRControls(content.Title), runWorktree, nmHome))
+	content.Body = safepath.RedactText(safepath.RedactRunPaths(normalizePRNewlines(provider, neutralizePRControls(content.Body)), runWorktree, nmHome))
 	return content
 }
 
