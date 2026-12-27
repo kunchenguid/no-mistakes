@@ -66,6 +66,39 @@ func TestRepositoryPRValidation(t *testing.T) {
 	}
 }
 
+// The per-repository intent preference is tighten-only, like the global one:
+// either can withhold the Intent section and neither can restore it.
+func TestRepositoryPublishIntentOnlyWithholds(t *testing.T) {
+	t.Parallel()
+	const entry = "repository_overrides:\n  https://github.com/acme/widget.git:\n    intent:\n      publish_intent: "
+	for _, tc := range []struct {
+		name, data   string
+		widget, rest bool
+	}{
+		{"unset", "{}\n", true, true},
+		{"override withholds one repository", entry + "false\n", false, true},
+		{"global withholds everywhere", "intent:\n  publish_intent: false\n", false, false},
+		{"null inherits the global default", "intent:\n  publish_intent: false\n" + entry + "null\n", false, false},
+	} {
+		global, err := LoadGlobalFromBytes([]byte(tc.data))
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if got := global.PublishesIntentFor("git@github.com:acme/widget.git"); got != tc.widget {
+			t.Errorf("%s: widget publishes = %v, want %v", tc.name, got, tc.widget)
+		}
+		if got := global.PublishesIntentFor("git@github.com:acme/other.git"); got != tc.rest {
+			t.Errorf("%s: other publishes = %v, want %v", tc.name, got, tc.rest)
+		}
+	}
+	if _, err := LoadGlobalFromBytes([]byte(entry + "true\n")); err == nil || !strings.Contains(err.Error(), "publish_intent accepts only false") {
+		t.Fatalf("publish_intent: true was not refused: %v", err)
+	}
+	if _, err := LoadGlobalFromBytes([]byte("repository_overrides:\n  https://github.com/acme/widget:\n    intent:\n      enabled: false\n")); err == nil {
+		t.Fatal("an intent field other than publish_intent was accepted")
+	}
+}
+
 func TestRepositoryPRUpdateText(t *testing.T) {
 	t.Parallel()
 	for _, value := range []string{"", PRUpdateTextKeep, PRUpdateTextRegenerate} {

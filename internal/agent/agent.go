@@ -38,7 +38,8 @@ type RunOpts struct {
 	Prompt string
 	// RequireCompletedChildren refuses a successful native agent exit if its
 	// owned process group or job still has children after the bounded settle
-	// window, or completion cannot be verified.
+	// window, or completion cannot be verified. Claude turns are also refused
+	// when the CLI's own events show lost background work (claudeBackgroundTasks).
 	// It does not verify detached checks or their exit statuses.
 	RequireCompletedChildren bool
 	// Env appends invocation-scoped environment entries to the agent process.

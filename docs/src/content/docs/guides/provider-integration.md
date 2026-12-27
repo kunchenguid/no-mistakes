@@ -99,6 +99,8 @@ no-mistakes init --fork-url git@github.com:your-user/repo.git
 The [Push](/no-mistakes/reference/pipeline-steps/#push) and [PR](/no-mistakes/reference/pipeline-steps/#pr) references own fork routing, including CI repairs under [`ci.revalidate_repairs`](/no-mistakes/reference/repo-config/#cirevalidate_repairs). For a different integration project, see [`--base-remote`](/no-mistakes/reference/cli/#other-run-options).
 Re-running `no-mistakes init` later preserves the stored fork URL unless you pass a new `--fork-url`.
 
+If the parent repository does not use no-mistakes, `init` also prints an optional [guest PR profile](/no-mistakes/reference/global-config/#guest-pull-requests) that keeps the Intent section and pipeline report out of the pull requests you open there. Add it before your first run, and pass [`--closes`](/no-mistakes/reference/cli/#closing-issues) for each issue the PR resolves.
+
 Fork routing currently requires both `origin` and `--fork-url` to be GitHub remotes with owner/repo paths.
 GitLab, Forgejo, Bitbucket, Azure DevOps, Gitea, Cursor Origin, and provider plugins do not implement fork MR/PR routing yet; if a legacy or manually edited repo record has `fork_url` set for those providers, PR creation skips instead of opening an unsafe self PR.
 

@@ -98,7 +98,7 @@ func olderDaemonFixture(t *testing.T, probe func() (interface{}, error), configu
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := database.InsertRepo(registeredRoot, filepath.Join(root, "remote.git"), "main"); err != nil {
+	if _, err := database.InsertRepo(registeredRoot, "https://github.com/acme/widget.git", "main"); err != nil {
 		t.Fatal(err)
 	}
 	if err := database.Close(); err != nil {
@@ -174,6 +174,7 @@ func TestAxiRunNoPublishIntentRefusesOlderDaemon(t *testing.T) {
 	}{
 		{name: "flag", flag: true},
 		{name: "global default false", globalConfig: "intent:\n  publish_intent: false\n"},
+		{name: "repository override false", globalConfig: "repository_overrides:\n  https://github.com/acme/widget:\n    intent:\n      publish_intent: false\n"},
 		{name: "global config unreadable", globalConfig: "intent: [\n"},
 	}
 	for _, rq := range requests {

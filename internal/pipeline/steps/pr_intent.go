@@ -18,8 +18,9 @@ import (
 //     ceiling. A caller can never publish intent on a repository whose
 //     trusted config disabled it.
 //   - The caller-side decision recorded on the run (runs.omit_intent: the
-//     axi run --no-publish-intent flag, or the operator's global
-//     intent.publish_intent: false default, folded together at run start)
+//     axi run --no-publish-intent flag, or the operator's
+//     intent.publish_intent: false, global or in the matching
+//     repository_overrides entry, folded together at run start)
 //     can only remove the section, never restore it.
 //
 // The repository policy never touches the intent that reaches step prompts.
