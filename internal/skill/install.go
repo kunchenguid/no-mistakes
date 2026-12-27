@@ -1,10 +1,10 @@
 package skill
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 
 	"github.com/kunchenguid/no-mistakes/internal/runenv"
@@ -28,19 +28,19 @@ func InstallUser() ([]string, error) {
 		return nil, fmt.Errorf("resolve home directory: %w", err)
 	}
 	claude := runenv.CaptureTranscriptHomes().ClaudeConfigDir
-	if !filepath.IsAbs(claude) {
-		written, err := install(home, InstallBases[1:])
-		if err != nil {
-			return written, err
-		}
-		return written, fmt.Errorf("CLAUDE_CONFIG_DIR must be an absolute path; only the Claude Code copy was not installed")
-	}
 	if claude == filepath.Join(home, ".claude") {
 		return Install(home)
 	}
-	bases := slices.Clone(InstallBases)
-	bases[0] = filepath.Join(claude, "skills")
-	return install(home, bases)
+	// A custom Claude Code directory must never stop the vendor-neutral copy.
+	var written []string
+	var claudeErr error
+	if filepath.IsAbs(claude) {
+		written, claudeErr = install(home, []string{filepath.Join(claude, "skills")})
+	} else {
+		claudeErr = errors.New("CLAUDE_CONFIG_DIR must be an absolute path; only the Claude Code copy was not installed")
+	}
+	agents, agentsErr := install(home, InstallBases[1:])
+	return append(written, agents...), errors.Join(claudeErr, agentsErr)
 }
 
 // Install writes SKILL.md into each agent skills directory under root

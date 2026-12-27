@@ -228,6 +228,33 @@ func TestInstallUserRejectsRelativeClaudeConfigDir(t *testing.T) {
 	}
 }
 
+func TestInstallUserUnusableClaudeConfigDirStillRefreshesAgents(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	config := filepath.Join(t.TempDir(), "config-file")
+	if err := os.WriteFile(config, []byte("not a directory"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CLAUDE_CONFIG_DIR", config)
+	agents := filepath.Join(".agents", "skills", Name, "SKILL.md")
+	mkdirAll(t, filepath.Dir(filepath.Join(home, agents)))
+	if err := os.WriteFile(filepath.Join(home, agents), []byte("stale skill"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	written, err := InstallUser()
+	if err == nil || !strings.Contains(err.Error(), config) {
+		t.Errorf("InstallUser returned %v, want error naming %s", err, config)
+	}
+	if len(written) != 1 || written[0] != agents {
+		t.Errorf("InstallUser wrote %v, want only %s", written, agents)
+	}
+	if data, err := os.ReadFile(filepath.Join(home, agents)); err != nil || string(data) != Markdown() {
+		t.Errorf("vendor-neutral skill missing or stale: %v", err)
+	}
+}
+
 func TestInstallUserClaudeConfigDirSymlink(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
