@@ -13,11 +13,34 @@ import (
 
 func requireWindowsTestPOSIXShell(t *testing.T) string {
 	t.Helper()
-	shell, err := selectWindowsPOSIXShell(exec.LookPath)
+	shell, err := selectWindowsPOSIXShell(exec.LookPath, os.Getenv("PATH"))
 	if err != nil {
 		t.Skipf("no Windows POSIX shell available for this integration test: %v", err)
 	}
 	return shell
+}
+
+func TestSelectWindowsPOSIXShell_ContinuesPastWSL(t *testing.T) {
+	system32 := filepath.Join(t.TempDir(), "System32")
+	if err := os.Mkdir(system32, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	nativeDir := t.TempDir()
+	want := filepath.Join(nativeDir, "bash.exe")
+	// The selector only resolves paths; neither fixture should be executed.
+	for _, path := range []string{filepath.Join(system32, "bash.exe"), want} {
+		if err := os.WriteFile(path, nil, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", strings.Join([]string{system32, nativeDir}, string(os.PathListSeparator)))
+	t.Setenv("PATHEXT", ".EXE")
+	t.Setenv("NoDefaultCurrentDirectoryInExePath", "1")
+
+	got, err := selectWindowsPOSIXShell(exec.LookPath, os.Getenv("PATH"))
+	if err != nil || got != want {
+		t.Fatalf("selectWindowsPOSIXShell = %q, %v; want %q", got, err, want)
+	}
 }
 
 func TestRunShellCommandWithEnv_UsesPosixShellAndIgnoresUserShell(t *testing.T) {

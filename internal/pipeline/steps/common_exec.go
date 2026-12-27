@@ -362,18 +362,31 @@ const noWindowsPOSIXShellMessage = "no usable POSIX shell found on Windows: inst
 // It does not consult SHELL or anything in the repository. sh is preferred
 // because Git for Windows ships it alongside bash, while Windows' built-in
 // System32 bash.exe is only the WSL launcher and is not a Windows shell.
-func selectWindowsPOSIXShell(lookPath func(string) (string, error)) (string, error) {
-	for _, name := range []string{"sh", "bash"} {
-		path, err := lookPath(name)
-		if err != nil || strings.TrimSpace(path) == "" {
-			continue
+func selectWindowsPOSIXShell(lookPath func(string) (string, error), pathEnv string) (string, error) {
+	if sh, err := lookPath("sh"); err == nil && strings.TrimSpace(sh) != "" {
+		return sh, nil
+	}
+	if bash, err := lookPath("bash"); err == nil && strings.TrimSpace(bash) != "" {
+		if !isWindowsWSLBash(bash) {
+			return bash, nil
 		}
-		if name == "bash" && strings.HasSuffix(strings.ToLower(strings.ReplaceAll(filepath.Clean(path), `\`, "/")), "/system32/bash.exe") {
-			continue
+		// LookPath only returns the first match. Qualify each candidate to
+		// continue the search without losing Windows' PATHEXT handling.
+		for _, dir := range filepath.SplitList(pathEnv) {
+			// An explicit lookup would bypass LookPath's relative-path check.
+			if !filepath.IsAbs(dir) {
+				continue
+			}
+			if candidate, err := lookPath(filepath.Join(dir, "bash")); err == nil && strings.TrimSpace(candidate) != "" && !isWindowsWSLBash(candidate) {
+				return candidate, nil
+			}
 		}
-		return path, nil
 	}
 	return "", fmt.Errorf("%s", noWindowsPOSIXShellMessage)
+}
+
+func isWindowsWSLBash(path string) bool {
+	return strings.HasSuffix(strings.ToLower(strings.ReplaceAll(filepath.Clean(path), `\`, "/")), "/system32/bash.exe")
 }
 
 func runShellCommandWithPriority(ctx context.Context, dir string, env []string, cmdStr string, nice int) (string, int, error) {
@@ -389,7 +402,7 @@ func runStepShellCommandWithInput(sctx *pipeline.StepContext, ctx context.Contex
 func runShellCommandWithInput(ctx context.Context, dir string, env []string, cmdStr string, nice int, stdin io.Reader) (string, int, error) {
 	var cmd *exec.Cmd
 	if runtime.GOOS == "windows" {
-		shell, err := selectWindowsPOSIXShell(exec.LookPath)
+		shell, err := selectWindowsPOSIXShell(exec.LookPath, os.Getenv("PATH"))
 		if err != nil {
 			return "", -1, fmt.Errorf("run command %q: %w", cmdStr, err)
 		}

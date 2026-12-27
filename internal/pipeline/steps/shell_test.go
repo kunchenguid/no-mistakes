@@ -84,7 +84,7 @@ func TestSelectWindowsPOSIXShell(t *testing.T) {
 				return "", os.ErrNotExist
 			}
 
-			got, err := selectWindowsPOSIXShell(lookup)
+			got, err := selectWindowsPOSIXShell(lookup, "")
 			if strings.Join(calls, ",") != strings.Join(tt.wantCalls, ",") {
 				t.Fatalf("lookup calls = %v, want %v", calls, tt.wantCalls)
 			}
