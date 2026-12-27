@@ -138,7 +138,10 @@ func (a *piAgent) runOnce(ctx context.Context, opts RunOpts, strict bool) (*Resu
 	}
 
 	if pp.assistantError != "" {
-		retErr := fmt.Errorf("pi reported error: %s", pp.assistantError)
+		retErr := &piReportedError{
+			message:   pp.assistantError,
+			canReplay: pp.assistantStopReason == "error" && !pp.toolStarted,
+		}
 		emitAgentExited(opts, "pi", pid, retErr)
 		return pp.failedResult(), retErr
 	}
@@ -316,21 +319,32 @@ func buildPiPrompt(prompt string, schema json.RawMessage, strict bool) string {
 		"Its parameters enforce the requested JSON Schema. Do not write a final assistant JSON or prose response instead."
 }
 
+// A failed Pi turn can exit with status zero. Carry its origin and replay
+// eligibility separately from provider text so fallback need not parse status codes.
+type piReportedError struct {
+	message   string
+	canReplay bool
+}
+
+func (e *piReportedError) Error() string { return "pi reported error: " + e.message }
+
 // piParser tracks the streaming state of one Pi run. It accumulates text
 // deltas, captures the final assistant text and usage, and surfaces any
 // reported assistant error.
 type piParser struct {
 	onChunk func(string)
 
-	streamText     map[int]string
-	completeText   map[int]string
-	finalAssistant map[string]any
-	sessionID      string
-	model          string
-	provider       string
-	usage          TokenUsage
-	seenUsage      map[string]struct{}
-	assistantError string
+	streamText          map[int]string
+	completeText        map[int]string
+	finalAssistant      map[string]any
+	sessionID           string
+	model               string
+	provider            string
+	usage               TokenUsage
+	seenUsage           map[string]struct{}
+	assistantError      string
+	assistantStopReason string
+	toolStarted         bool
 	// agentEnded is set once pi's agent_end event arrives: the run finished
 	// and its result is complete even if the process exit is not observed.
 	agentEnded  bool
@@ -387,7 +401,10 @@ func (p *piParser) handleEvent(event map[string]any) {
 	case "agent_end":
 		p.agentEnded = true
 		p.rememberAgentEnd(event["messages"])
+	case "tool_execution_start":
+		p.toolStarted = true
 	case "tool_execution_end":
+		p.toolStarted = true
 		p.rememberOutputTool(event)
 	}
 }
@@ -410,10 +427,11 @@ func (p *piParser) rememberAssistant(raw any) {
 		p.provider = v
 	}
 
-	if reason, _ := msg["stopReason"].(string); reason == "error" || reason == "aborted" {
+	p.assistantStopReason, _ = msg["stopReason"].(string)
+	if p.assistantStopReason == "error" || p.assistantStopReason == "aborted" {
 		p.assistantError = piFirstString(msg, "errorMessage", "error", "message")
 		if p.assistantError == "" {
-			p.assistantError = fmt.Sprintf("stopReason=%s", reason)
+			p.assistantError = "stopReason=" + p.assistantStopReason
 		}
 	} else {
 		p.assistantError = ""

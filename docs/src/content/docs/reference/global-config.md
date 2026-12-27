@@ -177,6 +177,7 @@ The list is filtered to entries available to the daemon at run startup. By defau
 After resolving `auto`, entries that resolve to the same ACP target are deduplicated in list order, so `cursor` and `acp:cursor` (or `devin` and `acp:devin`) provide one fallback and preserve whichever spelling appears first.
 If no entry is available, the gate fails before its first pipeline step.
 If a pipeline invocation fails because that agent process cannot start or exits with an error, no-mistakes retries that invocation with the next available fallback.
+The same invocation-level fallback applies when Pi reports a provider error before starting any tools, such as an HTTP 400 rejection or 429 usage limit, even if Pi exits successfully. An aborted Pi turn is not eligible for this fallback. This does not change the run's agent order; recognized quota exhaustion can still advance that order when quota-aware routing is enabled.
 Fallback candidates share the invocation's existing bounded context and use only its remaining time; once that context expires or is cancelled, no further candidate is announced or started.
 Structured findings and validation failures in an agent's returned output do not trigger fallback. A recognized Codex provider rejection of the requested structured-output schema does trigger fallback.
 

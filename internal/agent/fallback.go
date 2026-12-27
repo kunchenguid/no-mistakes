@@ -38,8 +38,8 @@ func WithReviewerQuotaFallback(models ...string) FallbackOption {
 // WithQuotaSwitch activates the quota-aware mid-run switch: a recognised
 // quota-exhaustion error moves the run to the next agent in the chosen order
 // with a fresh session. Quota routing uses this option; dedicated reviewer
-// chains opt in separately. The plain launch fallback never consumes a quota
-// failure, preserving today's behavior when the feature is off.
+// chains opt in separately. Plain fallback does not change the run's routing
+// on quota errors; it may still retry an unavailable agent's invocation.
 func WithQuotaSwitch(start string) FallbackOption {
 	return func(f *fallbackAgent) {
 		f.quotaSwitch = true
@@ -54,8 +54,8 @@ func WithQuotaSwitch(start string) FallbackOption {
 }
 
 // NewFallback returns an Agent that tries each agent in order when an
-// invocation fails because the current agent process is unavailable, or -
-// with WithQuotaSwitch - when the active agent's subscription quota ran out.
+// invocation fails because the current agent is unavailable, or - with
+// WithQuotaSwitch - when the active agent's subscription quota ran out.
 func NewFallback(agents []Agent, opts ...FallbackOption) Agent {
 	if len(agents) == 0 {
 		return nil
@@ -275,6 +275,10 @@ func isAgentUnavailableError(err error) bool {
 	var incompatibility *codexSchemaIncompatibility
 	if errors.As(err, &incompatibility) {
 		return true
+	}
+	var reported *piReportedError
+	if errors.As(err, &reported) {
+		return reported.canReplay
 	}
 	msg := strings.ToLower(err.Error())
 	unavailable := []string{
