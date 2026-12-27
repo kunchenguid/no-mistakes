@@ -380,7 +380,18 @@ func runAxiRunWithPRText(cmd *cobra.Command, autoYes bool, skipSteps []types.Ste
 	if env.globalConfigErr != nil {
 		globalCfg = nil
 	}
-	if err := requireDaemonHonorsOmitIntent(env.client, omitIntent, globalCfg, env.repo.UpstreamURL); err != nil {
+	// The daemon matches repository_overrides against the selected integration
+	// remote. One that does not resolve leaves the matching entry unknown, like
+	// an unreadable config; validateAxiRunBaseBranch reports the error.
+	prRepo := env.repo
+	if destination, err := integration.ResolveRequest(ctx, "."); err != nil {
+		globalCfg = nil
+	} else if destination != nil {
+		selected := *env.repo
+		selected.UpstreamURL = destination.URL
+		prRepo = &selected
+	}
+	if err := requireDaemonHonorsOmitIntent(env.client, omitIntent, globalCfg, prRepo.UpstreamURL); err != nil {
 		return emitError(cmd, 2, err.Error())
 	}
 	// Same reasoning: an older daemon would drop closing_issue_refs silently
@@ -538,7 +549,7 @@ func runAxiRunWithPRText(cmd *cobra.Command, autoYes bool, skipSteps []types.Ste
 			}()
 		}
 		if len(closesIssues) == 0 && !slices.Contains(skipSteps, types.StepPR) {
-			warnMissingCloses(ctx, cmd.ErrOrStderr(), globalCfg, env.repo, branch, intent, prText.Body)
+			warnMissingCloses(ctx, cmd.ErrOrStderr(), globalCfg, prRepo, branch, intent, prText.Body)
 		}
 		var err error
 		if launchNonce != "" {

@@ -477,8 +477,8 @@ func parseOmitIntentPushOptions(options []string) (bool, error) {
 // never read the `intent.publish_intent: false` default (global, or in the
 // repository_overrides entry matching remote) that only the daemon folds into
 // the run. Omission may apply when the flag is set or either default is false;
-// global is nil when the file is unreadable, which counts as may-omit. Only a
-// request that cannot omit skips the probe.
+// global is nil when the file is unreadable or the repository is unknown, which
+// counts as may-omit. Only a request that cannot omit skips the probe.
 // A rerun can never rule omission out from the caller side (it inherits the
 // selected prior run's omission, which only the daemon knows), so it calls
 // probeDaemonOmitIntent unconditionally instead.

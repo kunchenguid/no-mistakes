@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -153,6 +154,78 @@ func TestAxiRunWarnsAboutMissingCloses(t *testing.T) {
 			}
 			if strings.Contains(out.String(), "mentions issue") {
 				t.Fatalf("warning reached stdout: %s", out.String())
+			}
+		})
+	}
+}
+
+// The daemon applies the repository_overrides entry of the remote selected by
+// --base-remote, so the warning and the omit-intent probe must read that entry
+// and not the one for origin (acme/widget in the fixture).
+func TestAxiRunBaseRemoteSelectsTheRepositoryOverride(t *testing.T) {
+	const (
+		tooOld   = "too old to honor --no-publish-intent"
+		override = "repository_overrides:\n" +
+			"  https://github.com/acme/widget:\n    %s\n" +
+			"  https://github.com/parent/widget:\n    %s\n"
+		warn     = "pr: {warn_missing_closes: true}"
+		withhold = "intent: {publish_intent: false}"
+		neither  = "pr: {update_text: keep}"
+	)
+	for _, tc := range []struct {
+		name, origin, selected, baseRemote string
+		capable                            bool
+		wantWarn, wantRefused              bool
+		wantOut                            string
+	}{
+		{name: "warning set for the selected remote", origin: neither, selected: warn, baseRemote: "custom", wantWarn: true},
+		{name: "warning set for origin only", origin: warn, selected: neither, baseRemote: "custom"},
+		{name: "no base remote reads origin", origin: warn, selected: neither, wantWarn: true},
+		{name: "no base remote ignores the other entry", origin: neither, selected: warn},
+		{name: "intent withheld for the selected remote", origin: neither, selected: withhold, baseRemote: "custom", wantRefused: true},
+		{name: "intent withheld for origin only", origin: withhold, selected: neither, baseRemote: "custom"},
+		{name: "unknown remote may omit", origin: warn, selected: warn, baseRemote: "missing", wantRefused: true},
+		{name: "unknown remote keeps its own error", origin: warn, selected: warn, baseRemote: "missing", capable: true, wantOut: "is not configured"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var probe func() (interface{}, error)
+			if tc.capable {
+				probe = func() (interface{}, error) { return &ipc.ProbeOmitIntentResult{OK: true}, nil }
+			}
+			olderDaemonFixture(t, probe, func(srv *ipc.Server) {
+				srv.Handle(ipc.MethodProbeBaseRemote, func(context.Context, json.RawMessage) (interface{}, error) {
+					return &ipc.ProbeTranscriptHomesResult{OK: true}, nil
+				})
+			})
+			custom := t.TempDir()
+			cliGit(t, custom, "init", "--bare", "-b", "main")
+			const customURL = "https://github.com/parent/widget.git"
+			cliGit(t, ".", "remote", "add", "custom", customURL)
+			cliGit(t, ".", "config", "url."+custom+".insteadOf", customURL)
+			cliGit(t, ".", "push", "custom", "main")
+			writeGlobalConfig(t, fmt.Sprintf(override, tc.origin, tc.selected))
+
+			var out, errOut bytes.Buffer
+			cmd := &cobra.Command{}
+			cmd.SetContext(context.Background())
+			cmd.SetOut(&out)
+			cmd.SetErr(&errOut)
+			cmd.Flags().String("base-remote", "", "")
+			if tc.baseRemote != "" {
+				if err := cmd.Flags().Set("base-remote", tc.baseRemote); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// The fixture has no gate, so an accepted run fails at the push.
+			_ = runAxiRunWithLaunchProof(cmd, false, nil, "Fix #135", "", false, "", "", defaultAxiWait)
+			if got := strings.Contains(errOut.String(), "mentions issue 135"); got != tc.wantWarn {
+				t.Errorf("warned = %v, want %v\nstderr: %s\nstdout: %s", got, tc.wantWarn, errOut.String(), out.String())
+			}
+			if got := strings.Contains(out.String(), tooOld); got != tc.wantRefused {
+				t.Errorf("refused = %v, want %v\nstdout: %s", got, tc.wantRefused, out.String())
+			}
+			if !strings.Contains(out.String(), tc.wantOut) {
+				t.Errorf("stdout lacks %q: %s", tc.wantOut, out.String())
 			}
 		})
 	}
