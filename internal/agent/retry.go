@@ -157,7 +157,7 @@ func claudeRetryClassifier(err error) (string, bool) {
 	if errors.Is(err, errNoStructuredOutput) {
 		return "missing structured output", true
 	}
-	if isUnverifiedCompletion(err) {
+	if IsUnverifiedCompletion(err) {
 		return "", false
 	}
 	var apiErr *claudeAPIError
@@ -332,7 +332,7 @@ func isTerminalRetryError(msg string) bool {
 // concrete shapes may trigger the quota-aware mid-run switch - transient
 // overload, unavailability, and parse failures never do.
 func IsQuotaExhaustionError(err error) bool {
-	if err == nil || IsStructuredOutputRejected(err) || isUnverifiedCompletion(err) {
+	if err == nil || IsStructuredOutputRejected(err) || IsUnverifiedCompletion(err) {
 		return false
 	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {

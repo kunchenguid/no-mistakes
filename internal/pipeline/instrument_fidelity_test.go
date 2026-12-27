@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/kunchenguid/no-mistakes/internal/agent"
@@ -284,6 +287,74 @@ func TestPerfRecording_FallbackRecordsReason(t *testing.T) {
 	}
 	if fallback.FallbackReason == nil || *fallback.FallbackReason != db.FallbackReasonExit {
 		t.Fatalf("fallback reason = %v, want %q", fallback.FallbackReason, db.FallbackReasonExit)
+	}
+}
+
+// TestPerfRecording_UnverifiedClaudeCompletionIsNotALaunchFailure proves a turn
+// refused for lost background work is recorded as neither a launch, exit nor
+// parse failure, whatever the refusal and the task name it quotes say: the
+// agent launched, answered and exited 0.
+func TestPerfRecording_UnverifiedClaudeCompletionIsNotALaunchFailure(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake claude is a shell script")
+	}
+	for _, description := range []string{
+		"Run the largest export",
+		"Check the job exited",
+		"Check parse events",
+		"Look for unrecognized flags",
+	} {
+		t.Run(description, func(t *testing.T) {
+			executable := filepath.Join(t.TempDir(), "claude")
+			script := `#!/bin/sh
+cat > /dev/null
+case " $* " in
+*" --resume "*)
+	echo '{"type":"system","subtype":"task_started","task_id":"b1","description":"` + description + `","is_backgrounded":true,"task_type":"local_bash"}'
+	;;
+esac
+echo '{"type":"result","subtype":"success","is_error":false,"session_id":"sess-1"}'
+`
+			if err := os.WriteFile(executable, []byte(script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			claude, err := agent.New(types.AgentClaude, executable, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			database, _, run, _ := setupTest(t)
+			wrapped := &perfRecordingAgent{
+				inner:    claude,
+				db:       database,
+				runID:    run.ID,
+				stepName: types.StepTest,
+				round:    func() int { return 1 },
+			}
+			sessions := NewRunSessions(database, run.ID, wrapped, true)
+			for range 2 {
+				if _, err := sessions.Run(context.Background(), wrapped, SessionRoleFixer, agent.RunOpts{
+					Prompt:                   "test",
+					CWD:                      t.TempDir(),
+					RequireCompletedChildren: true,
+				}, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			invs, err := database.GetAgentInvocationsByRun(run.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(invs) != 3 {
+				t.Fatalf("got %d rows, want the first turn, the refused resume and its fresh rerun", len(invs))
+			}
+			if refused := invs[1]; refused.ExitStatus != "error" || refused.FailureCategory != "other" {
+				t.Fatalf("refused turn = %s/%s, want error/other", refused.ExitStatus, refused.FailureCategory)
+			}
+			if reason := invs[2].FallbackReason; reason == nil || *reason != db.FallbackReasonOther {
+				t.Fatalf("fallback reason = %v, want %q", reason, db.FallbackReasonOther)
+			}
+		})
 	}
 }
 

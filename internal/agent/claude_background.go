@@ -35,7 +35,9 @@ func (e *claudeUnverifiedCompletionError) Error() string {
 	return msg
 }
 
-func isUnverifiedCompletion(err error) bool {
+// IsUnverifiedCompletion reports whether an agent refused its own finished turn
+// because background work that turn started was lost or still running.
+func IsUnverifiedCompletion(err error) bool {
 	var unverified *claudeUnverifiedCompletionError
 	return errors.As(err, &unverified)
 }

@@ -269,7 +269,7 @@ func (a *fallbackAgent) Close() error {
 }
 
 func isAgentUnavailableError(err error) bool {
-	if err == nil || IsStructuredOutputRejected(err) || isUnverifiedCompletion(err) {
+	if err == nil || IsStructuredOutputRejected(err) || IsUnverifiedCompletion(err) {
 		return false
 	}
 	var incompatibility *codexSchemaIncompatibility

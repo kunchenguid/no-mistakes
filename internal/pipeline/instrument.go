@@ -259,6 +259,8 @@ func invocationSessionKey(opts agent.RunOpts, result *agent.Result) string {
 func classifyInvocationFailure(err error) string {
 	msg := err.Error()
 	switch {
+	case agent.IsUnverifiedCompletion(err):
+		return "other"
 	case strings.Contains(msg, "parse events") || strings.Contains(msg, "output parse"):
 		return "parse"
 	case strings.Contains(msg, "exited"):
@@ -274,7 +276,7 @@ func classifyInvocationFailure(err error) string {
 // low-cardinality reason (see db.FallbackReason*). Like classifyInvocationFailure
 // it stores only the category, never the error text.
 func classifyFallbackReason(err error) string {
-	if err == nil {
+	if err == nil || agent.IsUnverifiedCompletion(err) {
 		return db.FallbackReasonOther
 	}
 	msg := err.Error()
