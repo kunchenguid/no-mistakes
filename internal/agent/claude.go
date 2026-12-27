@@ -180,7 +180,10 @@ func (a *claudeAgent) runOnce(ctx context.Context, opts RunOpts) (*Result, error
 		if opts.RequireCompletedChildren {
 			_ = started.wait()
 			stderrWG.Wait()
-			retErr := fmt.Errorf("claude completion is unverified: background work outlived the result by %s", claudeResultGrace)
+			retErr := &claudeUnverifiedCompletionError{
+				reason: fmt.Sprintf("background work outlived the result by %s", claudeResultGrace),
+				tasks:  result.background.unfinished(),
+			}
 			emitAgentExited(opts, "claude", pid, retErr)
 			return resultFromUsage(usage), retErr
 		}
@@ -214,6 +217,21 @@ func (a *claudeAgent) runOnce(ctx context.Context, opts RunOpts) (*Result, error
 		retErr := fmt.Errorf("claude returned no result event")
 		emitAgentExited(opts, "claude", pid, retErr)
 		return resultFromUsage(usage), retErr
+	}
+
+	// Claude can stop the work it left running and still exit cleanly, so the
+	// process checks above see nothing. This comes before the output check: a
+	// turn that ended to wait for its background work often has no output, and
+	// that must not read as a formatting miss worth retrying.
+	if opts.RequireCompletedChildren && !result.IsError && result.Subtype == "success" {
+		if tasks := result.background.unfinished(); len(tasks) > 0 {
+			retErr := &claudeUnverifiedCompletionError{
+				reason: "the turn ended before background work it started had finished",
+				tasks:  tasks,
+			}
+			emitAgentExited(opts, "claude", pid, retErr)
+			return resultFromUsage(usage), retErr
+		}
 	}
 
 	res, err := finalizeClaudeResult(result, opts.JSONSchema, usage)
@@ -483,6 +501,8 @@ type claudeEvent struct {
 	Type      string          `json:"type"`
 	Message   json.RawMessage `json:"message,omitempty"`
 	SessionID string          `json:"session_id,omitempty"`
+	// ParentToolUseID is set on a subagent's messages.
+	ParentToolUseID string `json:"parent_tool_use_id,omitempty"`
 
 	// result fields
 	Subtype          string          `json:"subtype,omitempty"`
@@ -510,6 +530,8 @@ type claudeResult struct {
 	// usageLimitReached is true when the last rate_limit_event before the
 	// result rejected the request.
 	usageLimitReached bool
+	// background keeps following events after this result.
+	background *claudeBackgroundTasks
 }
 
 type claudeUsage struct {
@@ -572,6 +594,7 @@ func parseClaudeEvents(ctx context.Context, r io.Reader, onChunk func(string), u
 	// and used when the result event has no structured payload of its own.
 	pendingSubmissions := make(map[string]json.RawMessage)
 	var lastSubmission json.RawMessage
+	background := newClaudeBackgroundTasks()
 
 	for scanner.Scan() {
 		select {
@@ -594,7 +617,14 @@ func parseClaudeEvents(ctx context.Context, r io.Reader, onChunk func(string), u
 		}
 
 		switch event.Type {
+		case "system":
+			background.observeSystemEvent(line)
+
 		case "assistant":
+			// A background subagent keeps talking after the turn ended.
+			if event.ParentToolUseID == "" {
+				background.turnStarted()
+			}
 			var msg claudeMessage
 			if err := json.Unmarshal(event.Message, &msg); err != nil {
 				continue
@@ -642,6 +672,7 @@ func parseClaudeEvents(ctx context.Context, r io.Reader, onChunk func(string), u
 			}
 
 		case "result":
+			background.resultWritten()
 			// The invocation total includes usage absent from assistant events.
 			if event.Usage != nil {
 				*usage = event.Usage.tokenUsage()
@@ -665,6 +696,7 @@ func parseClaudeEvents(ctx context.Context, r io.Reader, onChunk func(string), u
 					model:            lastModel,
 
 					usageLimitReached: usageLimitReached,
+					background:        background,
 				}
 				if onResult != nil {
 					onResult(*result)

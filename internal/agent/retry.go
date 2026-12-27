@@ -157,6 +157,10 @@ func claudeRetryClassifier(err error) (string, bool) {
 	if errors.Is(err, errNoStructuredOutput) {
 		return "missing structured output", true
 	}
+	var unverified *claudeUnverifiedCompletionError
+	if errors.As(err, &unverified) {
+		return "", false
+	}
 	var apiErr *claudeAPIError
 	if errors.As(err, &apiErr) {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
