@@ -29,7 +29,11 @@ func InstallUser() ([]string, error) {
 	}
 	claude := runenv.CaptureTranscriptHomes().ClaudeConfigDir
 	if !filepath.IsAbs(claude) {
-		return nil, fmt.Errorf("CLAUDE_CONFIG_DIR must be an absolute path")
+		written, err := install(home, InstallBases[1:])
+		if err != nil {
+			return written, err
+		}
+		return written, fmt.Errorf("CLAUDE_CONFIG_DIR must be an absolute path; only the Claude Code copy was not installed")
 	}
 	if claude == filepath.Join(home, ".claude") {
 		return Install(home)

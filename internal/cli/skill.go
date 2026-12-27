@@ -22,16 +22,13 @@ func newSkillCmd() *cobra.Command {
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			written, err := installUserSkill()
-			if err != nil {
-				return err
-			}
 			for _, path := range written {
 				if !filepath.IsAbs(path) {
 					path = "~/" + path
 				}
 				fmt.Fprintf(cmd.OutOrStdout(), "Installed %s\n", path)
 			}
-			return nil
+			return err
 		},
 	})
 	return cmd

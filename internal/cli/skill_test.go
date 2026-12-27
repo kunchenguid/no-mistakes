@@ -85,6 +85,45 @@ func TestSkillInstallClaudeConfigDir(t *testing.T) {
 	}
 }
 
+func TestSkillInstallRelativeClaudeConfigDirReportsAgentsCopy(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("CLAUDE_CONFIG_DIR", "~/account")
+	t.Chdir(t.TempDir())
+
+	var out bytes.Buffer
+	cmd := newRootCmd()
+	cmd.SetOut(&out)
+	cmd.SetArgs([]string{"skill", "install"})
+	if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "CLAUDE_CONFIG_DIR") {
+		t.Fatalf("expected CLAUDE_CONFIG_DIR error, got %v", err)
+	}
+	agents := filepath.Join(".agents", "skills", skill.Name, "SKILL.md")
+	if want := "Installed ~/" + agents + "\n"; out.String() != want {
+		t.Errorf("output = %q, want %q", out.String(), want)
+	}
+}
+
+func TestInitRelativeClaudeConfigDirReportsPartialInstall(t *testing.T) {
+	setupTestRepo(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("CLAUDE_CONFIG_DIR", "~/account")
+
+	out, err := executeCmd("init")
+	if err != nil {
+		t.Fatalf("init: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "partially installed: ") || !strings.Contains(out, "CLAUDE_CONFIG_DIR") || strings.Contains(out, "skipped: ") {
+		t.Errorf("init did not report the partial skill install:\n%s", out)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".agents", "skills", skill.Name, "SKILL.md")); err != nil {
+		t.Error(err)
+	}
+}
+
 func TestSkillInstallFailure(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)

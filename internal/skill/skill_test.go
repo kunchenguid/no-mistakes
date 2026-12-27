@@ -203,13 +203,27 @@ func TestInstallUserRejectsRelativeClaudeConfigDir(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 	t.Chdir(home)
+	agents := filepath.Join(".agents", "skills", Name, "SKILL.md")
+	if err := os.MkdirAll(filepath.Dir(agents), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	for _, dir := range []string{"relative", "~/account"} {
+		if err := os.WriteFile(agents, []byte("stale skill"), 0o644); err != nil {
+			t.Fatal(err)
+		}
 		t.Setenv("CLAUDE_CONFIG_DIR", dir)
-		if _, err := InstallUser(); err == nil || !strings.Contains(err.Error(), "CLAUDE_CONFIG_DIR") {
+		written, err := InstallUser()
+		if err == nil || !strings.Contains(err.Error(), "CLAUDE_CONFIG_DIR") {
 			t.Errorf("InstallUser with %q returned %v, want CLAUDE_CONFIG_DIR error", dir, err)
 		}
+		if len(written) != 1 || written[0] != agents {
+			t.Errorf("InstallUser with %q wrote %v, want only %s", dir, written, agents)
+		}
+		if data, err := os.ReadFile(agents); err != nil || string(data) != Markdown() {
+			t.Errorf("vendor-neutral skill missing or stale with %q: %v", dir, err)
+		}
 	}
-	if entries, err := os.ReadDir(home); err != nil || len(entries) != 0 {
+	if entries, err := os.ReadDir(home); err != nil || len(entries) != 1 || entries[0].Name() != ".agents" {
 		t.Fatalf("unexpected writes with invalid config dir: %v, %v", entries, err)
 	}
 }

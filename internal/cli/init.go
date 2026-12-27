@@ -76,9 +76,10 @@ func newInitCmd() *cobra.Command {
 				// no-mistakes via `/no-mistakes` in any repo. Best-effort: a
 				// skill write failure must not undo a successful gate setup. With
 				// --skip-user-skill the installer is not invoked at all.
+				var skillWritten []string
 				var skillErr error
 				if !skipUserSkill {
-					_, skillErr = installUserSkill()
+					skillWritten, skillErr = installUserSkill()
 				}
 
 				w := cmd.OutOrStdout()
@@ -102,6 +103,8 @@ func newInitCmd() *cobra.Command {
 				}
 				if skipUserSkill {
 					fmt.Fprintf(w, "  %s  %s\n", sDim.Render(" skill"), sDim.Render("skipped: --skip-user-skill"))
+				} else if skillErr != nil && len(skillWritten) > 0 {
+					fmt.Fprintf(w, "  %s  %s\n", sDim.Render(" skill"), sYellow.Render("partially installed: "+skillErr.Error()))
 				} else if skillErr != nil {
 					fmt.Fprintf(w, "  %s  %s\n", sDim.Render(" skill"), sYellow.Render("skipped: "+skillErr.Error()))
 				} else {
