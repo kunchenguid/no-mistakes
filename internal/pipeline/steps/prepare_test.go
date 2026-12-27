@@ -782,93 +782,54 @@ func ignoreTestDependencies(t *testing.T, dir string) {
 }
 
 func preparationCommand() string {
-	if runtime.GOOS == "windows" {
-		return `(if not exist .deps mkdir .deps) & echo prepared>>.deps\count & echo temporary>prepare.tmp & echo changed>base.txt`
-	}
 	return `mkdir -p .deps && echo prepared >> .deps/count && echo temporary > prepare.tmp && echo changed > base.txt`
 }
 
 func dependencyExistsCommand() string {
-	if runtime.GOOS == "windows" {
-		return `if exist .deps\count (exit /b 0) else (exit /b 1)`
-	}
 	return `test -f .deps/count`
 }
 
 func submoduleFileExistsCommand() string {
-	if runtime.GOOS == "windows" {
-		return `if exist module\module.txt (exit /b 0) else (exit /b 1)`
-	}
 	return `test -f module/module.txt`
 }
 
 func nestedRepositoryPreparationCommand() string {
-	if runtime.GOOS == "windows" {
-		return `(if not exist .deps mkdir .deps) & echo prepared>>.deps\count & mkdir generated & git -C generated init & git -C generated config user.name test & git -C generated config user.email test@example.com & echo generated>generated\file.txt & git -C generated add file.txt & git -C generated commit -m generated`
-	}
 	return `mkdir -p .deps && echo prepared >> .deps/count && mkdir generated && git -C generated init && git -C generated config user.name test && git -C generated config user.email test@example.com && echo generated > generated/file.txt && git -C generated add file.txt && git -C generated commit -m generated`
 }
 
 func dependencyFormattingCommand() string {
-	if runtime.GOOS == "windows" {
-		return `if exist .deps\count (echo formatted>>feature.txt) else (exit /b 1)`
-	}
 	return `test -f .deps/count && echo formatted >> feature.txt`
 }
 
 func successfulPreparationCommand() string {
-	if runtime.GOOS == "windows" {
-		return `exit /b 0`
-	}
 	return `true`
 }
 
 func registeredSubmodulePreparationCommand() string {
-	if runtime.GOOS == "windows" {
-		return `git -C module config user.name test & git -C module config user.email test@example.com & echo prepared>module\prepared.txt & git -C module add prepared.txt & git -C module commit -m prepared`
-	}
 	return `git -C module config user.name test && git -C module config user.email test@example.com && echo prepared > module/prepared.txt && git -C module add prepared.txt && git -C module commit -m prepared`
 }
 
 func dirtySubmodulePreparationCommand() string {
-	if runtime.GOOS == "windows" {
-		return `git -C module config user.name test & git -C module config user.email test@example.com & echo committed>module\module.txt & git -C module add module.txt & git -C module commit -m prepared & echo changed-after-commit>module\module.txt`
-	}
 	return `git -C module config user.name test && git -C module config user.email test@example.com && echo committed > module/module.txt && git -C module add module.txt && git -C module commit -m prepared && echo changed-after-commit > module/module.txt`
 }
 
 func initializesSubmodulePreparationCommand() string {
-	if runtime.GOOS == "windows" {
-		return `git -c protocol.file.allow=always submodule update --init module & git -C module config user.name test & git -C module config user.email test@example.com & echo prepared>module\prepared.txt & git -C module add prepared.txt & git -C module commit -m prepared`
-	}
 	return `git -c protocol.file.allow=always submodule update --init module && git -C module config user.name test && git -C module config user.email test@example.com && echo prepared > module/prepared.txt && git -C module add prepared.txt && git -C module commit -m prepared`
 }
 
 func removesSubmodulePreparationCommand() string {
-	if runtime.GOOS == "windows" {
-		return `rmdir /s /q module`
-	}
 	return `rm -rf module`
 }
 
 func removesNestedSubmodulePreparationCommand() string {
-	if runtime.GOOS == "windows" {
-		return `rmdir /s /q outer\inner`
-	}
 	return `rm -rf outer/inner`
 }
 
 func initializesNestedSubmodulePreparationCommand() string {
-	if runtime.GOOS == "windows" {
-		return `git -C outer -c protocol.file.allow=always submodule update --init inner`
-	}
 	return `git -C outer -c protocol.file.allow=always submodule update --init inner`
 }
 
 func failingPreparationCommand() string {
-	if runtime.GOOS == "windows" {
-		return `exit /b 1`
-	}
 	return `false`
 }
 

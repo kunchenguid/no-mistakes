@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 
@@ -16,27 +15,10 @@ import (
 	"github.com/kunchenguid/no-mistakes/internal/types"
 )
 
-func gateTestCommand(t *testing.T, dir, unixCommand, windowsCommand string) string {
-	t.Helper()
-	if runtime.GOOS == "windows" {
-		path := filepath.Join(dir, "gate-command.cmd")
-		if err := os.WriteFile(path, []byte("@echo off\r\n"+windowsCommand+"\r\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		return "call gate-command.cmd"
-	}
-	return unixCommand
-}
-
 // The command writes the same protocol bytes a trusted repository check would.
-func gateReportCommand(t *testing.T, dir string, exitCode int) string {
+func gateReportCommand(t *testing.T, exitCode int) string {
 	t.Helper()
-	return gateTestCommand(
-		t,
-		dir,
-		fmt.Sprintf(`printf '%%s' "$NO_MISTAKES_FINDINGS_FILE" > gate-path.txt; cat gate-report.json > "$NO_MISTAKES_FINDINGS_FILE"; echo 'gate output'; exit %d`, exitCode),
-		fmt.Sprintf("echo %%NO_MISTAKES_FINDINGS_FILE%%>gate-path.txt\r\ncopy /y gate-report.json \"%%NO_MISTAKES_FINDINGS_FILE%%\" >nul\r\necho gate output\r\nexit /b %d", exitCode),
-	)
+	return fmt.Sprintf(`printf '%%s' "$NO_MISTAKES_FINDINGS_FILE" > gate-path.txt; cat gate-report.json > "$NO_MISTAKES_FINDINGS_FILE"; echo 'gate output'; exit %d`, exitCode)
 }
 
 func gateFindingsReport(count int) string {
@@ -82,7 +64,7 @@ func TestCustomGateStep_StructuredFindings(t *testing.T) {
 			sctx := newTestContext(t, &mockAgent{name: "mock"}, dir, baseSHA, headSHA, config.Commands{})
 			// A command must receive its own fresh file, not an inherited path.
 			sctx.Env = []string{"NO_MISTAKES_FINDINGS_FILE=do-not-use"}
-			step := &CustomGateStep{Gate: config.Gate{Name: "budget", After: types.StepTest, Command: gateReportCommand(t, dir, tc.exitCode)}}
+			step := &CustomGateStep{Gate: config.Gate{Name: "budget", After: types.StepTest, Command: gateReportCommand(t, tc.exitCode)}}
 			outcome, err := step.Execute(sctx)
 			if err != nil {
 				t.Fatal(err)
@@ -172,7 +154,7 @@ func TestCustomGateStep_InvalidFindingsFailClosed(t *testing.T) {
 				t.Fatal(err)
 			}
 			sctx := newTestContext(t, &mockAgent{name: "mock"}, dir, baseSHA, headSHA, config.Commands{})
-			step := &CustomGateStep{Gate: config.Gate{Name: "budget", After: types.StepTest, Command: gateReportCommand(t, dir, 0)}}
+			step := &CustomGateStep{Gate: config.Gate{Name: "budget", After: types.StepTest, Command: gateReportCommand(t, 0)}}
 			outcome, err := step.Execute(sctx)
 			if err != nil {
 				t.Fatal(err)
@@ -222,7 +204,7 @@ func TestCustomGateStep_TransportBudgetIncludesPersistedFindings(t *testing.T) {
 	const refusingGates = 8
 	sctx.Config.Gates = make([]config.Gate, refusingGates+1)
 	for i := range sctx.Config.Gates {
-		sctx.Config.Gates[i] = config.Gate{Name: fmt.Sprintf("budget-%d", i), After: types.StepTest, Command: gateReportCommand(t, dir, 0)}
+		sctx.Config.Gates[i] = config.Gate{Name: fmt.Sprintf("budget-%d", i), After: types.StepTest, Command: gateReportCommand(t, 0)}
 	}
 	descriptionBytes := ipc.MaxFrameBytes/2 - gateGetRunEnvelopeReserveBytes - len(sctx.Config.Gates)*gateTransportRefusalReserveBytes() - 1024
 	largeDescription := strings.Repeat("x", descriptionBytes)
@@ -301,7 +283,7 @@ func TestCustomGateStep_TransportRefusalFitsAfterLargeReviewFinding(t *testing.T
 	sctx := newTestContextWithDBRecords(t, &mockAgent{name: "mock"}, dir, baseSHA, headSHA, config.Commands{})
 	sctx.Config.Gates = make([]config.Gate, config.MaxGates)
 	for i := range sctx.Config.Gates {
-		sctx.Config.Gates[i] = config.Gate{Name: fmt.Sprintf("budget-%d", i), After: types.StepReview, Command: gateReportCommand(t, dir, 0)}
+		sctx.Config.Gates[i] = config.Gate{Name: fmt.Sprintf("budget-%d", i), After: types.StepReview, Command: gateReportCommand(t, 0)}
 	}
 
 	reviewResult, err := sctx.DB.InsertStepResult(sctx.Run.ID, types.StepReview)
@@ -427,13 +409,11 @@ func TestCustomGateStep_MissingOrNonRegularFindingsFailClosed(t *testing.T) {
 			t.Parallel()
 			dir, baseSHA, headSHA := setupGitRepo(t)
 			sctx := newTestContext(t, &mockAgent{name: "mock"}, dir, baseSHA, headSHA, config.Commands{})
-			unixCommand := `rm "$NO_MISTAKES_FINDINGS_FILE"; `
-			windowsCommand := `del "%NO_MISTAKES_FINDINGS_FILE%"` + "\r\n"
+			command := `rm "$NO_MISTAKES_FINDINGS_FILE"; `
 			if directory {
-				unixCommand += `mkdir "$NO_MISTAKES_FINDINGS_FILE"; `
-				windowsCommand += `mkdir "%NO_MISTAKES_FINDINGS_FILE%"` + "\r\n"
+				command += `mkdir "$NO_MISTAKES_FINDINGS_FILE"; `
 			}
-			command := gateTestCommand(t, dir, unixCommand+"exit 0", windowsCommand+"exit /b 0")
+			command += "exit 0"
 			step := &CustomGateStep{Gate: config.Gate{Name: "budget", After: types.StepTest, Command: command}}
 			outcome, err := step.Execute(sctx)
 			if err != nil {
@@ -457,7 +437,7 @@ func TestCustomGateStep_EachCommandGetsAFreshFile(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "gate-report.json"), []byte(`{"findings":[{"id":"low","severity":"error","description":"low score"}]}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	step := &CustomGateStep{Gate: config.Gate{Name: "budget", After: types.StepTest, Command: gateReportCommand(t, dir, 0)}}
+	step := &CustomGateStep{Gate: config.Gate{Name: "budget", After: types.StepTest, Command: gateReportCommand(t, 0)}}
 	outcome, err := step.Execute(sctx)
 	if err != nil || !outcome.NeedsApproval {
 		t.Fatalf("first execution = %+v, %v", outcome, err)

@@ -3,7 +3,6 @@ package steps
 import (
 	"context"
 	"encoding/json"
-	"runtime"
 	"strings"
 	"testing"
 
@@ -32,9 +31,6 @@ func TestTestStep_VerifyApprovalOverride_FailingConfiguredCommand(t *testing.T) 
 		return &agent.Result{Output: json.RawMessage(passingScenarioFindingsJSON)}, nil
 	}}
 	testCmd := "printf 'configured command broke'; exit 7"
-	if runtime.GOOS == "windows" {
-		testCmd = "echo configured command broke && exit /b 7"
-	}
 	sctx := newTestContextWithDBRecords(t, ag, dir, baseSHA, headSHA, config.Commands{Test: testCmd})
 	var logs []string
 	sctx.Log = func(line string) { logs = append(logs, line) }
