@@ -51,6 +51,9 @@ type claudeBackgroundTasks struct {
 	// what another gave, and their order is unspecified.
 	seen    map[string]claudeTask
 	running map[string]string // task ID to description
+	// ended is what left running before an event said how it ended: the list can
+	// drop a task before the task's own stop or completion is reported.
+	ended map[string]claudeEndedTask
 	// atResult is what was running when the latest result was written. A later
 	// result replaces it: Claude starts another turn when a task finishes.
 	atResult map[string]string
@@ -64,7 +67,17 @@ type claudeBackgroundTasks struct {
 }
 
 func newClaudeBackgroundTasks() *claudeBackgroundTasks {
-	return &claudeBackgroundTasks{seen: map[string]claudeTask{}, running: map[string]string{}, tornDown: map[string]string{}}
+	return &claudeBackgroundTasks{seen: map[string]claudeTask{}, running: map[string]string{}, ended: map[string]claudeEndedTask{}, tornDown: map[string]string{}}
+}
+
+type claudeEndedTask struct {
+	description string
+	// unattended means the task ended between turns with no parent subagent left
+	// running, so a stop was not the agent's or that subagent's own.
+	unattended bool
+	// endedWith is a parent that left in the same event. Which of the two ended
+	// first is then known only from the order their outcomes are reported in.
+	endedWith string
 }
 
 type claudeTask struct {
@@ -97,10 +110,11 @@ func (b *claudeBackgroundTasks) observeSystemEvent(line []byte) {
 	switch event.Subtype {
 	case "background_tasks_changed":
 		// The event carries the whole live set.
-		clear(b.running)
+		live := map[string]string{}
 		for _, task := range event.Tasks {
-			b.running[task.ID] = b.remember(task).Description
+			live[task.ID] = b.remember(task).Description
 		}
+		b.setRunning(live)
 	case "task_started":
 		task := b.remember(event.claudeTask)
 		// Only shells and subagents can run in the foreground, and only they
@@ -135,22 +149,43 @@ func (b *claudeBackgroundTasks) remember(task claudeTask) claudeTask {
 	return task
 }
 
+// setRunning replaces the live set and judges each task that left it now, while
+// the turn and parent it ended under are known; its outcome can arrive later.
+func (b *claudeBackgroundTasks) setRunning(live map[string]string) {
+	for id, description := range b.running {
+		if _, ok := live[id]; ok {
+			continue
+		}
+		parent := b.seen[id].ParentID
+		_, parentRunning := live[parent]
+		task := claudeEndedTask{description: description, unattended: b.turnEnded && !parentRunning}
+		if _, ok := b.running[parent]; ok && !parentRunning {
+			task.endedWith = parent
+		}
+		b.ended[id] = task
+	}
+	b.running = live
+}
+
 func (b *claudeBackgroundTasks) settle(id, status string) {
-	description, ok := b.running[id]
+	stopped := status == "stopped" || status == "killed"
+	if !stopped && status != "completed" && status != "failed" {
+		return
+	}
+	if _, ok := b.running[id]; ok {
+		live := maps.Clone(b.running)
+		delete(live, id)
+		b.setRunning(live)
+	}
+	task, ok := b.ended[id]
 	if !ok {
 		return
 	}
-	switch status {
-	case "stopped", "killed":
-		_, parentRunning := b.running[b.seen[id].ParentID]
-		if b.turnEnded && !parentRunning {
-			b.tornDown[id] = description
-		}
-	case "completed", "failed":
-	default:
-		return
+	delete(b.ended, id)
+	_, parentUnsettled := b.ended[task.endedWith]
+	if stopped && task.unattended && !parentUnsettled {
+		b.tornDown[id] = task.description
 	}
-	delete(b.running, id)
 }
 
 func (b *claudeBackgroundTasks) turnStarted() { b.turnEnded = false }
