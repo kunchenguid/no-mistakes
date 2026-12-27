@@ -220,7 +220,7 @@ Claude Code account directory used for skill installation and intent transcript 
 | Type    | `string`    |
 | Default | `~/.claude` |
 
-`init` and [`skill install`](/no-mistakes/reference/cli/#no-mistakes-skill-install) install the Claude Code skill under `$CLAUDE_CONFIG_DIR/skills`. An unset or empty value uses `~/.claude/skills`. A relative path or a literal unexpanded `~` is rejected: the `~/.agents/skills` copy is still installed or refreshed, but no Claude Code copy is written. `skill install` prints the installed path and returns an error, and `init` reports the partial installation.
+`init` and [`skill install`](/no-mistakes/reference/cli/#no-mistakes-skill-install) install the Claude Code skill under `$CLAUDE_CONFIG_DIR/skills`. An unset or empty value uses `~/.claude/skills`. A relative path or a literal unexpanded `~` is rejected, and an absolute path can fail to be written (for example, a read-only directory or a regular file). In either case no-mistakes still attempts the `~/.agents/skills` copy. If that copy succeeds, `skill install` prints its path and returns an error for the Claude Code copy, and `init` reports the partial installation.
 
 no-mistakes reads Claude Code transcripts from `$CLAUDE_CONFIG_DIR/projects`.
 
