@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/kunchenguid/no-mistakes/internal/closingissues"
 	"github.com/kunchenguid/no-mistakes/internal/config"
 	"github.com/kunchenguid/no-mistakes/internal/db"
 	"github.com/kunchenguid/no-mistakes/internal/pipeline/steps"
@@ -49,10 +50,13 @@ func warnMissingCloses(ctx context.Context, w io.Writer, global *config.GlobalCo
 	if !ok || !override.PR.WarnMissingCloses {
 		return
 	}
-	refs := mentionedIssues(branch, intent)
-	described := issueNumbers(textIssues(prBody))
-	refs = slices.DeleteFunc(refs, func(ref string) bool { return slices.Contains(described, issueNumber(ref)) })
-	if len(refs) == 0 || !steps.SupportsClosingReferences(ctx, global, repo) {
+	project := steps.ClosingReferenceRepository(ctx, global, repo)
+	if project == "" {
+		return
+	}
+	described := textIssues(prBody, project)
+	refs := slices.DeleteFunc(mentionedIssues(branch, intent, project), func(ref string) bool { return containsIssue(described, ref) })
+	if len(refs) == 0 {
 		return
 	}
 	const maxNamed = 5
@@ -66,29 +70,29 @@ func warnMissingCloses(ctx context.Context, w io.Writer, global *config.GlobalCo
 }
 
 // mentionedIssues lists the issues the intent and then the branch name refer
-// to, spelled as --closes accepts them. A branch only carries a number, so one
-// the intent already named is not repeated.
-func mentionedIssues(branch, intent string) []string {
-	refs := textIssues(intent)
-	numbers := issueNumbers(refs)
+// to, as textIssues spells them. A branch only carries a number, which is an
+// issue of project, the pull request's own repository.
+func mentionedIssues(branch, intent, project string) []string {
+	refs := textIssues(intent, project)
 	branch = branchDate.ReplaceAllString(branch, "$1$2")
 	for _, pattern := range []*regexp.Regexp{branchIssueWord, branchIssueLead, branchIssueLast} {
 		for _, match := range pattern.FindAllStringSubmatch(branch, -1) {
-			if !slices.Contains(numbers, match[1]) {
-				refs, numbers = append(refs, match[1]), append(numbers, match[1])
+			if !containsIssue(refs, match[1]) {
+				refs = append(refs, match[1])
 			}
 		}
 	}
 	return refs
 }
 
-// textIssues lists each issue text refers to once. A bare number repeats a
-// qualified reference with the same number.
-func textIssues(text string) []string {
+// textIssues lists each issue text refers to once, spelled as --closes accepts
+// it: a bare number for an issue of project, the pull request's own repository,
+// and owner/repo#42 for any other.
+func textIssues(text, project string) []string {
 	text = textPullRequests.ReplaceAllString(text, " ")
-	var refs, qualified []string
+	var refs []string
 	add := func(ref string) {
-		if !slices.ContainsFunc(refs, func(seen string) bool { return strings.EqualFold(seen, ref) }) {
+		if ref = closingissues.Localize(ref, project); !containsIssue(refs, ref) {
 			refs = append(refs, ref)
 		}
 	}
@@ -105,22 +109,9 @@ func textIssues(text string) []string {
 	for _, match := range textIssueNum.FindAllStringSubmatch(text, -1) {
 		add(match[1])
 	}
-	for _, ref := range refs {
-		if strings.Contains(ref, "#") {
-			qualified = append(qualified, issueNumber(ref))
-		}
-	}
-	return slices.DeleteFunc(refs, func(ref string) bool { return slices.Contains(qualified, ref) })
+	return refs
 }
 
-func issueNumbers(refs []string) []string {
-	numbers := make([]string, 0, len(refs))
-	for _, ref := range refs {
-		numbers = append(numbers, issueNumber(ref))
-	}
-	return numbers
-}
-
-func issueNumber(ref string) string {
-	return ref[strings.LastIndexByte(ref, '#')+1:]
+func containsIssue(refs []string, ref string) bool {
+	return closingissues.Covers(refs, []string{ref})
 }

@@ -344,18 +344,24 @@ func appendIssuesSection(body, section string) string {
 	return body + "\n\n" + section
 }
 
-// SupportsClosingReferences reports whether the PR step of a run for repo would
-// accept --closes references, resolving the provider as that run will. A
-// provider that cannot be resolved supports nothing.
-func SupportsClosingReferences(ctx context.Context, global *config.GlobalConfig, repo *db.Repo) bool {
+// ClosingReferenceRepository returns the project whose pull request a run for
+// repo would add --closes references to, resolving the provider as that run
+// will. It is empty when the PR step would refuse them, which includes a
+// provider that cannot be resolved.
+func ClosingReferenceRepository(ctx context.Context, global *config.GlobalConfig, repo *db.Repo) string {
 	forge, err := forgecontext.Resolve(ctx, global.ForgeProfiles, repo.UpstreamURL, repo.ForkURL)
 	if err != nil {
-		return false
+		return ""
 	}
-	return resolvedProvider(&pipeline.StepContext{
+	sctx := &pipeline.StepContext{
 		Ctx: ctx, Config: &config.Config{ProviderPlugins: global.ProviderPlugins}, ForgeContext: forge,
 		Repo: repo, Run: &db.Run{},
-	}).ClosesIssuesFromPRBody()
+	}
+	provider := resolvedProvider(sctx)
+	if !provider.ClosesIssuesFromPRBody() {
+		return ""
+	}
+	return prRepository(sctx, provider)
 }
 
 // claimClosingIssueRefs samples the run's --closes references for this PR
