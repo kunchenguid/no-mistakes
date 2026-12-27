@@ -14,6 +14,7 @@ func TestSkillInstallOutsideRepository(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
 	state := filepath.Join(t.TempDir(), "state")
 	t.Setenv("NM_HOME", state)
 	t.Chdir(t.TempDir())
@@ -51,6 +52,36 @@ func TestSkillInstallOutsideRepository(t *testing.T) {
 	}
 	if _, err := os.Stat(state); !os.IsNotExist(err) {
 		t.Fatalf("skill install touched application state: %v", err)
+	}
+}
+
+func TestSkillInstallClaudeConfigDir(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	config := filepath.Join(t.TempDir(), "claude profile")
+	t.Setenv("CLAUDE_CONFIG_DIR", config)
+
+	var out bytes.Buffer
+	cmd := newRootCmd()
+	cmd.SetOut(&out)
+	cmd.SetArgs([]string{"skill", "install"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	claude := filepath.Join(config, "skills", skill.Name, "SKILL.md")
+	agents := filepath.Join(".agents", "skills", skill.Name, "SKILL.md")
+	if want := "Installed " + claude + "\nInstalled ~/" + agents + "\n"; out.String() != want {
+		t.Errorf("output = %q, want %q", out.String(), want)
+	}
+	for _, path := range []string{claude, filepath.Join(home, agents)} {
+		data, err := os.ReadFile(path)
+		if err != nil || string(data) != skill.Markdown() {
+			t.Errorf("skill missing or stale at %s: %v", path, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(home, ".claude")); !os.IsNotExist(err) {
+		t.Errorf("unexpected default Claude directory: %v", err)
 	}
 }
 

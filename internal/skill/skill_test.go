@@ -175,6 +175,10 @@ func TestInstallUserWritesUnderHome(t *testing.T) {
 	// so the test isolates the real home directory on every platform.
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	if err := os.Unsetenv("CLAUDE_CONFIG_DIR"); err != nil {
+		t.Fatal(err)
+	}
 
 	written, err := InstallUser()
 	if err != nil {
@@ -191,6 +195,39 @@ func TestInstallUserWritesUnderHome(t *testing.T) {
 		if string(data) != Markdown() {
 			t.Errorf("%s content does not match Markdown()", base)
 		}
+	}
+}
+
+func TestInstallUserRejectsRelativeClaudeConfigDir(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Chdir(home)
+	for _, dir := range []string{"relative", "~/account"} {
+		t.Setenv("CLAUDE_CONFIG_DIR", dir)
+		if _, err := InstallUser(); err == nil || !strings.Contains(err.Error(), "CLAUDE_CONFIG_DIR") {
+			t.Errorf("InstallUser with %q returned %v, want CLAUDE_CONFIG_DIR error", dir, err)
+		}
+	}
+	if entries, err := os.ReadDir(home); err != nil || len(entries) != 0 {
+		t.Fatalf("unexpected writes with invalid config dir: %v, %v", entries, err)
+	}
+}
+
+func TestInstallUserClaudeConfigDirSymlink(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	config := filepath.Join(t.TempDir(), "profile")
+	t.Setenv("CLAUDE_CONFIG_DIR", config)
+	symlink(t, "target", config)
+
+	if _, err := InstallUser(); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(filepath.Dir(config), "target", "skills", Name, "SKILL.md"))
+	if err != nil || string(data) != Markdown() {
+		t.Fatalf("skill missing or stale at symlink target: %v", err)
 	}
 }
 
@@ -332,6 +369,7 @@ func TestInstallRejectsSymlinkCycle(t *testing.T) {
 // TestVendored covers the legacy-detection helper init uses to tell users a
 // repo still carries a vendored skill copy from an older no-mistakes version.
 func TestVendored(t *testing.T) {
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
 	t.Run("clean_repo", func(t *testing.T) {
 		if got := Vendored(t.TempDir()); len(got) != 0 {
 			t.Errorf("Vendored on a clean repo = %v, want none", got)
