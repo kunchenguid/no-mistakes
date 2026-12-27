@@ -288,7 +288,7 @@ Pushes the validated branch to the configured push target.
 
 **Behavior:**
 
-- If `commands.format` is set, ensures [`commands.prepare`](/no-mistakes/reference/repo-config/#commandsprepare) has succeeded once for the isolated worktree, then runs the formatter
+- If `commands.format` is set, ensures [`commands.prepare`](/no-mistakes/reference/repo-config/#commandsprepare) has succeeded once for the isolated worktree, then runs the formatter through the [command shell](/no-mistakes/reference/repo-config/#command-shell). If the formatter cannot start or exits non-zero, the Push step logs a warning and continues.
 - Commits any uncommitted changes left by pipeline agents or the formatter with message `no-mistakes: apply agent fixes`, or through a non-default [`commit.fix_message`](/no-mistakes/reference/global-config/#commitfix_message) with step `push` and summary `apply agent fixes`
 - Without fork routing, pushes to the run's [integration destination](/no-mistakes/reference/cli/#other-run-options). For runs without an explicit selector, [registered URL refresh](/no-mistakes/concepts/gate-model/#component-overview) retains its best-effort behavior; an explicit selection fails closed if its destination cannot be verified.
 - With GitHub fork routing, the push target is `repos.fork_url`

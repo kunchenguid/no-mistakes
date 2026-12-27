@@ -84,9 +84,9 @@ func ConfigureCooperativeShellCommand(cmd *exec.Cmd) {
 
 func configureWindowsShellCommand(cmd *exec.Cmd, cooperative bool) {
 	// Suppress the visible console window Windows would otherwise allocate for
-	// this console child (agents, cmd.exe shell steps) when spawned from the
-	// console-less daemon. See issue #287. Harden allocates SysProcAttr if
-	// needed; the creation flags are then adjusted for the requested topology.
+	// a child spawned from the console-less daemon. See issue #287. Harden
+	// allocates SysProcAttr if needed; the creation flags are then adjusted for
+	// the requested topology.
 	winproc.Harden(cmd)
 	if cmd.SysProcAttr == nil {
 		cmd.SysProcAttr = &syscall.SysProcAttr{}

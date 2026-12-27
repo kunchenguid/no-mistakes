@@ -1623,7 +1623,7 @@ repository_overrides:
 | `additional` | `test`, `lint` | Ordered list of separate shell checks added after the repository check; every check must succeed |
 | `nice` | `prepare`, `test`, `lint`, `format` | POSIX niceness adjustment from `0` to `19`; `0` leaves scheduling unchanged |
 
-Test runs the committed command first, then each added command in a separate shell, retaining a failure from either source even when another check succeeds.
+Test runs the committed command first, then each added command in a separate invocation of the [configured command shell](/no-mistakes/reference/repo-config/#command-shell), retaining a failure from either source even when another check succeeds.
 Test still performs its unconditional agent-driven end-user scenarios afterwards.
 Lint runs additional checks after the existing lint duty, including agent-driven lint when `commands.lint` is empty.
 An added check's failure parks the step rather than silently passing; existing explicit approval rules still apply.

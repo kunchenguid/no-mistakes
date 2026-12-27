@@ -180,7 +180,9 @@ providers:
 
 ### Command shell
 
-Configured shell fields (`commands.*`, `gates[].command`, and `pr.title_check`) run through `sh -c` on POSIX. On Windows, no-mistakes resolves `sh` first and then `bash` from `PATH`. If neither shell is available, the step fails closed before running the command and directs the operator to install Git for Windows or add `sh` or `bash` to `PATH`; it never falls back to `cmd.exe`. Command strings on Windows must use POSIX shell syntax; `cmd.exe` built-ins and variable syntax are not interpreted. The Windows `System32` WSL launcher is not used, and the shell is chosen by no-mistakes rather than by `SHELL` or pushed-branch content.
+Configured commands (`commands.*`, `gates[].command`, `pr.title_check`, and machine-local additional checks) run through `sh -c` on POSIX. On Windows, no-mistakes looks on the daemon's `PATH` for `sh` first, then native `bash`, rejecting the `System32\bash.exe` WSL launcher. It passes the command string to the selected shell with `-c`; use POSIX shell syntax, not `cmd.exe` built-ins or `%VAR%` expansion. Neither `SHELL` nor pushed-branch content selects the shell.
+
+If neither shell is usable, the command does not run and no-mistakes reports a setup error instead of falling back to `cmd.exe`. Install Git for Windows and make its `sh.exe` available, or add another `sh` or native `bash` to the [`PATH` the daemon sees](/no-mistakes/reference/environment/#environment-the-daemon-sees), then retry.
 
 ### agent
 

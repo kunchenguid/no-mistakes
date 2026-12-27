@@ -81,6 +81,7 @@ make install
 ## Prerequisites
 
 - **git** - required
+- **On Windows, when running configured commands** - see [Command shell](/no-mistakes/reference/repo-config/#command-shell) for the shell requirement.
 - **One supported agent runner** - `claude`, `codex`, `grok`, `acli` (Rovo Dev, or `rovo` with [`agent_path_override.rovodev: rovo`](/no-mistakes/reference/global-config/#agent_path_override)), `opencode`, `pi`, `copilot`, or `agy` (Antigravity), or a configured Cursor, Devin, or other ACP runner such as `agent: cursor` or `agent: devin`; see [Global Config](/no-mistakes/reference/global-config/) for ACP requirements
 - **Optional, for PRs and CI:**
   - `gh` CLI (GitHub)
