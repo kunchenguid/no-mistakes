@@ -1176,8 +1176,8 @@ func (m *RunManager) startFreshLaunch(ctx context.Context, repo *db.Repo, branch
 			if !launchPRBaseBranchMatches(existing, storedPRBaseBranch) {
 				return "", conflictingLaunchPRBaseBranch(launchNonce)
 			}
-			// The stored value folds the operator's global intent.publish_intent
-			// default in, so only a claim REQUESTING omission against a run
+			// The stored value folds the operator's intent.publish_intent
+			// defaults in, so only a claim REQUESTING omission against a run
 			// without it is a genuine conflict; the reverse can be the fold.
 			if omitIntent && !existing.OmitIntent {
 				return "", conflictingLaunchOmitIntent(launchNonce)
@@ -1476,7 +1476,7 @@ func (m *RunManager) handleRerun(ctx context.Context, repoID, branch, previousRu
 	}
 	// Publication omission is tighten-only on rerun as everywhere else: the
 	// selected run's decision is inherited and this rerun can only add to it.
-	// The locked start then folds in the operator's live global default, which
+	// The locked start then folds in the operator's live defaults, which
 	// likewise can only add omission, never remove it.
 	// Closing references are structured run metadata and survive reruns: an
 	// explicit request is added to, never replaces, what the selected run carried.

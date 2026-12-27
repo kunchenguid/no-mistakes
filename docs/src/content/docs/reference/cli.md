@@ -269,7 +269,7 @@ submission, `axi run` refuses a daemon that cannot honor the selector.
 `--base-branch` is persisted on the run and honored after resume; the [Pipeline Steps scope rules](/no-mistakes/reference/pipeline-steps/) own its integration and change-scoping behavior.
 Reattaching with a `--base-branch` that differs from the active run's stored target is refused rather than silently discarded; omit the flag to reattach, or abort the active run first.
 `--no-publish-intent` is likewise persisted on the run, and reattaching with it against an active run started without it is refused rather than silently discarded; omit the flag to reattach, or abort the active run first.
-Before starting a run that may omit the section (this flag set, an `intent.publish_intent: false` that applies to the repository in your global config, or a global config that cannot be read), `axi run` probes the running daemon for the capability and refuses to start anything when that daemon is too old to honor it (an older daemon would silently drop the field, never read the global default, and publish); restart the daemon with the current binary. Only a run that cannot omit (flag unset, and no `publish_intent: false` that applies to it) may reuse an older daemon. `rerun` always probes, because it inherits omission from the selected prior run and only the daemon knows that selection.
+Before starting a run that may omit the section (this flag set, an `intent.publish_intent: false` that applies to the repository in your global config, or a global config that cannot be read), `axi run` probes the running daemon for the capability and refuses to start anything when that daemon is too old to honor it (an older daemon would silently drop the field, never read the configured default, and publish); restart the daemon with the current binary. Only a run that cannot omit (flag unset, and no `publish_intent: false` that applies to it) may reuse an older daemon. `rerun` always probes, because it inherits omission from the selected prior run and only the daemon knows that selection.
 Under the flag the PR-drafting turns receive no intent text at all and draft from the diff and commit messages only; every other step prompt keeps the full intent.
 For profile reattachment rules, see [per-run Pi profiles](/no-mistakes/reference/global-config/#per-run-pi-profiles) and [per-run reviewer profiles](/no-mistakes/reference/global-config/#per-run-reviewer-profiles).
 
@@ -357,7 +357,7 @@ A different nonce creates a distinct run rather than reattaching to a same-head 
 The up-to-date-push fallback preserves the latest same-head run's PR URL unless its recorded PR state is closed or merged, including when an explicit `--base-branch` retargets that PR.
 An explicit `--base-branch` is persisted on creation and must match the stored per-run base on replay; omitting it on replay preserves the stored base.
 A supplied `--pr-title` or `--pr-body-file` is bound the same way: a replay must supply the same text as the run, or none when the run has none.
-A replay that adds `--no-publish-intent` against a run bound to publish the section is refused for the same reason; the stored omit decision folds in the global [`intent.publish_intent`](/no-mistakes/reference/global-config/#intent) default at creation, so a replay without the flag still matches a run whose row omits publication.
+A replay that adds `--no-publish-intent` against a run bound to publish the section is refused for the same reason; the stored omit decision folds in any applicable [`intent.publish_intent: false`](/no-mistakes/reference/global-config/#intent) from your global config at creation, so a replay without the flag still matches a run whose row omits publication.
 For profile matching on replay and receipt claims, see [per-run Pi profiles](/no-mistakes/reference/global-config/#per-run-pi-profiles) and [per-run reviewer profiles](/no-mistakes/reference/global-config/#per-run-reviewer-profiles).
 A conflicting claim does not consume the first `created` disposition.
 Without the two proof flags, ordinary reattachment is unchanged, and historical runs without a nonce are not adopted into a proof binding.
@@ -867,9 +867,9 @@ otherwise it performs fresh intent inference. `--intent` supplies a new canonica
 explicit intent in either case. Inherited intent keeps distinct rerun provenance;
 an override is recorded as newly supplied explicit intent, while fresh inference
 records the transcript source. Omission of the generated Intent section is always
-inherited from the selected prior run; `--no-publish-intent` and the global
-[`intent.publish_intent`](/no-mistakes/reference/global-config/#intent)
-default can only add omission, never remove it. If another run is active on that branch, rerun
+inherited from the selected prior run; `--no-publish-intent` and an applicable
+[`intent.publish_intent: false`](/no-mistakes/reference/global-config/#intent)
+in your global config can only add omission, never remove it. If another run is active on that branch, rerun
 cancels it before starting over. Treat rerun as a between-runs action after a
 failed or cancelled outcome; use `axi run` for separate local fixes, and do not
 use rerun to bypass a gate. When the run failed only because an agent invocation

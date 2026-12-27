@@ -1469,7 +1469,7 @@ layer. The pushed branch cannot choose the appendix mode, even with
 All modes retain the pipeline attestation. See the repository
 [`pr.appendix`](/no-mistakes/reference/repo-config/#prappendix) reference for
 rendering behavior and provider caveats. Invalid modes fail config loading.
-`pr.template`, `pr.publish_intent`, and `pr.intent` are not machine-wide settings.
+`pr.template`, `pr.publish_intent`, `pr.intent`, and `pr.warn_missing_closes` are not machine-wide settings.
 
 ### repository_overrides
 
@@ -1664,7 +1664,7 @@ When enabled and no intent was supplied directly for the run, no-mistakes can re
 
 Valid `disabled_readers` values are `claude`, `codex`, `opencode`, `rovodev`, `pi`, and `copilot`.
 
-`intent.publish_intent: false` is a global, operator-side default that keeps the generated `## Intent` section out of the PR body for runs started without an explicit override. It is the caller-side counterpart of the repository's trusted [`pr.publish_intent`](/no-mistakes/reference/repo-config/#prpublish_intent): both are tighten-only, the repository's trusted policy remains the ceiling a caller can never exceed, and review, test, document, lint, and CI auto-fix prompts keep the full intent. Under the caller-side omission the PR-drafting turns receive no intent text at all and draft from the diff and commit messages only; the intent is withheld from them, never scanned out of their output. A run records the folded decision (the `axi run --no-publish-intent` flag OR this global default) at start; reruns inherit it, and a mid-run config change never re-publishes. A matching [`repository_overrides`](#guest-pull-requests) entry can set `publish_intent: false` for one repository instead of the whole machine. This field is operator-only: a pushed branch's `.no-mistakes.yaml` cannot express it.
+`intent.publish_intent: false` is a global, operator-side default that keeps the generated `## Intent` section out of the PR body for runs started without an explicit override. It is the caller-side counterpart of the repository's trusted [`pr.publish_intent`](/no-mistakes/reference/repo-config/#prpublish_intent): both are tighten-only, the repository's trusted policy remains the ceiling a caller can never exceed, and review, test, document, lint, and CI auto-fix prompts keep the full intent. Under the caller-side omission the PR-drafting turns receive no intent text at all and draft from the diff and commit messages only; the intent is withheld from them, never scanned out of their output. A run records the folded decision (the `axi run --no-publish-intent` flag, this global default, or a matching per-repository entry) at start; reruns inherit it, and a mid-run config change never re-publishes. A matching [`repository_overrides`](#guest-pull-requests) entry can set `publish_intent: false` for one repository instead of the whole machine. This field is operator-only: a pushed branch's `.no-mistakes.yaml` cannot express it.
 
 #### intent.check
 
