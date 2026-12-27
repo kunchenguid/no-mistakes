@@ -56,7 +56,7 @@ func (a *piAgent) runStructured(ctx context.Context, opts RunOpts) (*Result, err
 	}
 	emitLifecycle(opts, LifecycleEvent{Agent: "pi", Phase: piLifecycleOutputPath, Message: "pi structured output: strict schema-constrained " + piOutputTool + " tool"})
 	result, err := a.runOnce(ctx, opts, true)
-	if err == nil || !strings.Contains(err.Error(), piStrictUnsupported) {
+	if err == nil || ctx.Err() != nil || piReplayUnsafe(err) || !strings.Contains(err.Error(), piStrictUnsupported) {
 		return result, err
 	}
 	a.output.mu.Lock()

@@ -276,7 +276,7 @@ func isAgentUnavailableError(err error) bool {
 	if errors.As(err, &incompatibility) {
 		return true
 	}
-	var reported *piReportedError
+	var reported *piTurnError
 	if errors.As(err, &reported) {
 		return reported.canReplay
 	}

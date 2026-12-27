@@ -104,14 +104,26 @@ func (a *piAgent) runOnce(ctx context.Context, opts RunOpts, strict bool) (*Resu
 	}()
 
 	pp := &piParser{onChunk: opts.OnChunk}
+	finish := func(res *Result, err error) (*Result, error) {
+		if err != nil && (pp.toolStarted || pp.assistantStopReason == "aborted") {
+			if res == nil {
+				res = &Result{}
+			}
+			res.ResumeRetryable = new(bool)
+			err = &piTurnError{err: err}
+		} else if err != nil && pp.assistantStopReason == "error" {
+			err = &piTurnError{err: err, canReplay: true}
+		}
+		emitAgentExited(opts, "pi", pid, err)
+		return res, err
+	}
 	if err := pp.parse(ctx, started.stdout); err != nil {
 		err = started.waitAfterParseError(err)
 		if !started.closedByWaitDelay(err) || !pp.agentEnded {
 			stderrWG.Wait()
 			err = errors.Join(err, piStdinError(<-stdinErrCh))
 			retErr := fmt.Errorf("pi parse events (result received: %t): %w", pp.agentEnded, err)
-			emitAgentExited(opts, "pi", pid, retErr)
-			return pp.failedResult(), retErr
+			return finish(pp.failedResult(), retErr)
 		}
 	}
 
@@ -122,28 +134,20 @@ func (a *piAgent) runOnce(ctx context.Context, opts RunOpts, strict bool) (*Resu
 	if waitErr != nil {
 		if stderr != "" {
 			retErr := fmt.Errorf("pi exited: %w: %s", errors.Join(waitErr, stdinErr), stderr)
-			emitAgentExited(opts, "pi", pid, retErr)
-			return pp.failedResult(), retErr
+			return finish(pp.failedResult(), retErr)
 		}
 		retErr := fmt.Errorf("pi exited: %w", errors.Join(waitErr, stdinErr))
-		emitAgentExited(opts, "pi", pid, retErr)
-		return pp.failedResult(), retErr
+		return finish(pp.failedResult(), retErr)
 	}
 	if stdinErr != nil {
 		if stderr != "" {
 			stdinErr = fmt.Errorf("%w: %s", stdinErr, stderr)
 		}
-		emitAgentExited(opts, "pi", pid, stdinErr)
-		return pp.failedResult(), stdinErr
+		return finish(pp.failedResult(), stdinErr)
 	}
 
 	if pp.assistantError != "" {
-		retErr := &piReportedError{
-			message:   pp.assistantError,
-			canReplay: pp.assistantStopReason == "error" && !pp.toolStarted,
-		}
-		emitAgentExited(opts, "pi", pid, retErr)
-		return pp.failedResult(), retErr
+		return finish(pp.failedResult(), fmt.Errorf("pi reported error: %s", pp.assistantError))
 	}
 
 	text := pp.finalText()
@@ -155,8 +159,7 @@ func (a *piAgent) runOnce(ctx context.Context, opts RunOpts, strict bool) (*Resu
 				retErr = fmt.Errorf("%w: %s", retErr, stderr)
 			}
 			retErr = RejectStructuredOutput(retErr)
-			emitAgentExited(opts, "pi", pid, retErr)
-			return pp.failedResult(), retErr
+			return finish(pp.failedResult(), retErr)
 		}
 	}
 	res, err := finalizeTextResult("pi", text, opts.JSONSchema, pp.usage)
@@ -186,8 +189,7 @@ func (a *piAgent) runOnce(ctx context.Context, opts RunOpts, strict bool) (*Resu
 			res.SessionUsageCumulative = false
 		}
 	}
-	emitAgentExited(opts, "pi", pid, err)
-	return res, err
+	return finish(res, err)
 }
 
 func (p *piParser) failedResult() *Result {
@@ -321,12 +323,19 @@ func buildPiPrompt(prompt string, schema json.RawMessage, strict bool) string {
 
 // A failed Pi turn can exit with status zero. Carry its origin and replay
 // eligibility separately from provider text so fallback need not parse status codes.
-type piReportedError struct {
-	message   string
+type piTurnError struct {
+	err       error
 	canReplay bool
 }
 
-func (e *piReportedError) Error() string { return "pi reported error: " + e.message }
+func (e *piTurnError) Error() string               { return e.err.Error() }
+func (e *piTurnError) Unwrap() error               { return e.err }
+func (e *piTurnError) TerminalProviderError() bool { return !e.canReplay }
+
+func piReplayUnsafe(err error) bool {
+	var turn *piTurnError
+	return errors.As(err, &turn) && !turn.canReplay
+}
 
 // piParser tracks the streaming state of one Pi run. It accumulates text
 // deltas, captures the final assistant text and usage, and surfaces any

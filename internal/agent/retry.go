@@ -251,7 +251,7 @@ var terminalNeedles = []struct {
 // API or network failure. It deliberately ignores ctx cancellation/deadline
 // errors so explicit cancellation is never silently retried.
 func classifyTransient(err error) (string, bool) {
-	if err == nil {
+	if err == nil || piReplayUnsafe(err) {
 		return "", false
 	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
@@ -332,7 +332,7 @@ func isTerminalRetryError(msg string) bool {
 // concrete shapes may trigger the quota-aware mid-run switch - transient
 // overload, unavailability, and parse failures never do.
 func IsQuotaExhaustionError(err error) bool {
-	if err == nil || IsStructuredOutputRejected(err) || IsUnverifiedCompletion(err) {
+	if err == nil || piReplayUnsafe(err) || IsStructuredOutputRejected(err) || IsUnverifiedCompletion(err) {
 		return false
 	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
