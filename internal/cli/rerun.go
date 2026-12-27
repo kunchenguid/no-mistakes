@@ -87,7 +87,7 @@ func newRerunCmd() *cobra.Command {
 				// A rerun inherits omission from the selected prior run, and
 				// only the daemon knows that selection, so the caller can never
 				// rule omission out: probe unconditionally, whatever the flag
-				// or the global default says.
+				// or the global config says.
 				if err := probeDaemonOmitIntent(client); err != nil {
 					return err
 				}

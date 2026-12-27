@@ -33,12 +33,54 @@ func normalizeRepositoryOverrides(raw RepositoryOverrides) (RepositoryOverrides,
 		if err := validatePRUpdateText(override.PR.UpdateText); err != nil {
 			return nil, fmt.Errorf("invalid repository_overrides.%s.pr: %w", key, err)
 		}
+		if override.Intent.PublishIntent != nil && *override.Intent.PublishIntent {
+			return nil, fmt.Errorf("invalid repository_overrides.%s.intent: publish_intent accepts only false here; it can withhold the Intent section but never publish it", key)
+		}
 		if err := validateReviewAgents(override.ReviewAgents); err != nil {
 			return nil, fmt.Errorf("invalid repository_overrides.%s: %w", key, err)
 		}
 		overrides[key] = override
 	}
 	return overrides, nil
+}
+
+// RepositoryOverrideFor returns the repository_overrides entry matching remote.
+func (g *GlobalConfig) RepositoryOverrideFor(remote string) (RepositoryOverride, bool) {
+	if g == nil {
+		return RepositoryOverride{}, false
+	}
+	key, err := normalizeRepositoryRemote(remote)
+	if err != nil {
+		return RepositoryOverride{}, false
+	}
+	override, ok := g.RepositoryOverrides[key]
+	return override, ok
+}
+
+// PublishesIntentFor reports whether runs started on this machine publish the
+// generated Intent section for remote when its trusted policy allows it. The
+// global default and the matching override each can only withhold it.
+func (g *GlobalConfig) PublishesIntentFor(remote string) bool {
+	if g == nil {
+		return true
+	}
+	override, _ := g.RepositoryOverrideFor(remote)
+	return g.Intent.PublishesIntentByDefault() && override.Intent.PublishIntent == nil
+}
+
+// SetsPRPublication reports whether the operator already chose how pull
+// requests for this repository are published, title_format aside.
+func (o RepositoryOverride) SetsPRPublication() bool {
+	return o.PR.Template != "" || o.PR.Appendix != "" || o.PR.UpdateText != "" ||
+		o.PR.WarnMissingCloses || o.Intent.PublishIntent != nil
+}
+
+// SameRepositoryRemote reports whether two remotes name the same
+// repository_overrides entry. A remote that cannot be a key matches nothing.
+func SameRepositoryRemote(a, b string) bool {
+	keyA, errA := normalizeRepositoryRemote(a)
+	keyB, errB := normalizeRepositoryRemote(b)
+	return errA == nil && errB == nil && keyA == keyB
 }
 
 // normalizeRepositoryRemote identifies a Git remote by host and repository path,

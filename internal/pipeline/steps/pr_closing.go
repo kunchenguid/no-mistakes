@@ -7,6 +7,9 @@ import (
 	"strings"
 
 	"github.com/kunchenguid/no-mistakes/internal/closingissues"
+	"github.com/kunchenguid/no-mistakes/internal/config"
+	"github.com/kunchenguid/no-mistakes/internal/db"
+	"github.com/kunchenguid/no-mistakes/internal/forgecontext"
 	"github.com/kunchenguid/no-mistakes/internal/pipeline"
 	"github.com/kunchenguid/no-mistakes/internal/scm"
 	"github.com/kunchenguid/no-mistakes/internal/scm/github"
@@ -339,6 +342,26 @@ func appendIssuesSection(body, section string) string {
 		return section
 	}
 	return body + "\n\n" + section
+}
+
+// ClosingReferenceRepository returns the project whose pull request a run for
+// repo would add --closes references to, resolving the provider as that run
+// will. It is empty when the PR step would refuse them, which includes a
+// provider that cannot be resolved.
+func ClosingReferenceRepository(ctx context.Context, global *config.GlobalConfig, repo *db.Repo) string {
+	forge, err := forgecontext.Resolve(ctx, global.ForgeProfiles, repo.UpstreamURL, repo.ForkURL)
+	if err != nil {
+		return ""
+	}
+	sctx := &pipeline.StepContext{
+		Ctx: ctx, Config: &config.Config{ProviderPlugins: global.ProviderPlugins}, ForgeContext: forge,
+		Repo: repo, Run: &db.Run{},
+	}
+	provider := resolvedProvider(sctx)
+	if !provider.ClosesIssuesFromPRBody() {
+		return ""
+	}
+	return prRepository(sctx, provider)
 }
 
 // claimClosingIssueRefs samples the run's --closes references for this PR
