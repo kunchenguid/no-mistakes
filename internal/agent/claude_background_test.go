@@ -23,15 +23,47 @@ const (
 	bgCompleted    = `{"type":"system","subtype":"task_notification","task_id":"b1","status":"completed","summary":"done"}`
 	bgAssistant    = `{"type":"assistant","message":{"id":"m1","model":"helper-model","content":[{"type":"text","text":"Waiting for the monitor notification."}]}}`
 	bgSubagent     = `{"type":"assistant","parent_tool_use_id":"toolu_1","message":{"id":"s1","model":"helper-model","content":[{"type":"text","text":"still working"}]}}`
+	bgOther        = `{"type":"assistant","message":{"id":"m2","model":"helper-model","content":[{"type":"text","text":"Carrying on."}]}}`
 	bgResult       = `{"type":"result","subtype":"success","is_error":false,"structured_output":{"ok":true}}`
 	bgProseResult  = `{"type":"result","subtype":"success","is_error":false,"result":"Waiting for the monitor notification."}`
 	bgFailedResult = `{"type":"result","subtype":"error_max_turns","is_error":true}`
 )
 
+// Shapes written from the schema text of Claude Code 2.1.358, not captured.
+// a1 is a background subagent and b1 the shell it launched.
+const (
+	bgAgentStarted   = `{"type":"system","subtype":"task_started","task_id":"a1","description":"Check exports","is_backgrounded":true,"task_type":"local_agent"}`
+	bgAgentLive      = `{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"a1","task_type":"local_agent","description":"Check exports"}]}`
+	bgAgentCompleted = `{"type":"system","subtype":"task_notification","task_id":"a1","status":"completed","summary":"done"}`
+	bgAgentKilled    = `{"type":"system","subtype":"task_updated","task_id":"a1","patch":{"status":"killed","end_time":1}}`
+	bgChildStarted   = `{"type":"system","subtype":"task_started","task_id":"b1","description":"Run the 503 corpus","is_backgrounded":true,"task_type":"local_bash","parent_task_id":"a1"}`
+	bgChildLive      = `{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"a1","task_type":"local_agent","description":"Check exports"},{"task_id":"b1","task_type":"local_bash","description":"Run the 503 corpus","parent_task_id":"a1"}]}`
+
+	bgMonitorStarted = `{"type":"system","subtype":"task_started","task_id":"b1","description":"Run the 503 corpus","task_type":"monitor"}`
+	bgNoFlagShell    = `{"type":"system","subtype":"task_started","task_id":"b1","description":"Run the 503 corpus","task_type":"local_bash"}`
+	bgWatcherLive    = `{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"b1","task_type":"monitor","description":"Run the 503 corpus","ambient":true}]}`
+	bgHousekeeping   = `{"type":"system","subtype":"task_started","task_id":"b1","description":"Tidy memory","is_backgrounded":true,"task_type":"local_agent","skip_transcript":true}`
+	bgHousekeepLive  = `{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"b1","task_type":"local_agent","description":"Tidy memory","ambient":true}]}`
+)
+
+func replayClaudeEvents(t *testing.T, events []string) *claudeAgent {
+	t.Helper()
+	fixture := filepath.Join(t.TempDir(), "stream.jsonl")
+	if err := os.WriteFile(fixture, []byte(strings.Join(events, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("NM_CLAUDE_STDIN_HELPER", "replay")
+	t.Setenv("NM_CLAUDE_STDIN_FIXTURE", fixture)
+	return newClaudeStdinHelperAgent(t)
+}
+
 // Issue #1864: Claude ends the turn, stops the background work itself and exits
 // 0, leaving no open process and no surviving child to refuse.
 func TestClaudeAgent_BackgroundWorkUnfinishedAtResult(t *testing.T) {
-	const unverified = "claude completion is unverified: the turn ended before background work it started had finished: Run the 503 corpus"
+	const (
+		refused    = "claude completion is unverified: the turn ended before background work it started had finished: "
+		unverified = refused + "Run the 503 corpus"
+	)
 	for _, tc := range []struct {
 		name    string
 		events  []string
@@ -45,25 +77,34 @@ func TestClaudeAgent_BackgroundWorkUnfinishedAtResult(t *testing.T) {
 		{name: "finished after the last result", events: []string{bgLive, bgStarted, bgAssistant, bgResult, bgCompleted, bgNone}, wantErr: unverified},
 		{name: "stopped by claude between turns", events: []string{bgLive, bgStarted, bgAssistant, bgProseResult, bgStopped, bgKilled, bgNone, bgAssistant, bgResult}, wantErr: unverified},
 		{name: "stopped by claude after a subagent message", events: []string{bgLive, bgStarted, bgAssistant, bgProseResult, bgSubagent, bgStopped, bgKilled, bgNone, bgAssistant, bgResult}, wantErr: unverified},
+		{name: "foreground command moved, per-task events only", events: []string{bgForeground, bgMoved, bgAssistant, bgResult}, wantErr: unverified},
+		{name: "monitor, per-task events only", events: []string{bgMonitorStarted, bgAssistant, bgResult}, wantErr: unverified},
+		{name: "ambient watcher the agent asked for", events: []string{bgWatcherLive, bgMonitorStarted, bgAssistant, bgResult}, wantErr: unverified},
+		{name: "claude stops a subagent then its shell", events: []string{bgAgentLive, bgAgentStarted, bgAssistant, bgProseResult, bgChildLive, bgChildStarted, bgAgentKilled, bgKilled, bgNone, bgOther, bgResult}, wantErr: refused + "Check exports; Run the 503 corpus"},
+		{name: "claude stops a shell then its subagent", events: []string{bgAgentLive, bgAgentStarted, bgAssistant, bgProseResult, bgChildLive, bgChildStarted, bgKilled, bgAgentKilled, bgNone, bgOther, bgResult}, wantErr: refused + "Check exports"},
+		{name: "shell stopped after its subagent finished", events: []string{bgAgentStarted, bgAssistant, bgProseResult, bgChildStarted, bgAgentCompleted, bgKilled, bgOther, bgResult}, wantErr: unverified},
 		{name: "failed turn keeps its own error", events: []string{bgLive, bgStarted, bgAssistant, bgFailedResult, bgStopped, bgNone}, wantErr: "claude error: subtype=error_max_turns"},
 
 		{name: "stopped by the agent", events: []string{bgLive, bgStarted, bgAssistant, bgKilled, bgStopped, bgNone, bgResult}},
 		{name: "finished before the result", events: []string{bgLive, bgStarted, bgAssistant, bgCompleted, bgNone, bgResult}},
 		{name: "finished and reported by a later turn", events: []string{bgLive, bgStarted, bgAssistant, bgProseResult, bgCompleted, bgNone, bgAssistant, bgResult}},
 		{name: "stopped by the agent in a later turn", events: []string{bgLive, bgStarted, bgAssistant, bgProseResult, bgAssistant, bgKilled, bgStopped, bgNone, bgResult}},
+		{name: "stopped by its running subagent", events: []string{bgAgentLive, bgAgentStarted, bgAssistant, bgProseResult, bgChildLive, bgChildStarted, bgKilled, bgStopped, bgAgentLive, bgAgentCompleted, bgNone, bgOther, bgResult}},
+		{name: "stopped by its running subagent, per-task events only", events: []string{bgAgentStarted, bgAssistant, bgProseResult, bgChildStarted, bgKilled, bgStopped, bgAgentCompleted, bgOther, bgResult}},
+		{name: "stopped by its running subagent, whole-list parent only", events: []string{bgAgentLive, bgAssistant, bgProseResult, bgChildLive, bgKilled, bgStopped, bgAgentCompleted, bgNone, bgOther, bgResult}},
+		{name: "housekeeping task, per-task events only", events: []string{bgHousekeeping, bgAssistant, bgResult}},
+		{name: "housekeeping task listed before it is described", events: []string{bgHousekeepLive, bgHousekeeping, bgAssistant, bgResult}},
+		{name: "housekeeping task listed after it is described", events: []string{bgHousekeeping, bgHousekeepLive, bgAssistant, bgResult}},
+		{name: "housekeeping task stopped by claude between turns", events: []string{bgHousekeepLive, bgHousekeeping, bgAssistant, bgProseResult, bgKilled, bgNone, bgOther, bgResult}},
+		{name: "shell without a background flag", events: []string{bgNoFlagShell, bgAssistant, bgResult}},
 		{name: "foreground command", events: []string{bgForeground, bgAssistant, bgCompleted, bgResult}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			fixture := filepath.Join(t.TempDir(), "stream.jsonl")
-			if err := os.WriteFile(fixture, []byte(strings.Join(tc.events, "\n")+"\n"), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			t.Setenv("NM_CLAUDE_STDIN_HELPER", "replay")
-			t.Setenv("NM_CLAUDE_STDIN_FIXTURE", fixture)
+			claude := replayClaudeEvents(t, tc.events)
 			attempts := 0
 			run := func(requireCompletedChildren bool) (*Result, error) {
 				attempts = 0
-				return newClaudeStdinHelperAgent(t).Run(context.Background(), RunOpts{
+				return claude.Run(context.Background(), RunOpts{
 					Prompt:                   "test",
 					CWD:                      t.TempDir(),
 					JSONSchema:               json.RawMessage(`{"type":"object","required":["ok"]}`),
@@ -110,5 +151,44 @@ func TestClaudeUnverifiedCompletionErrorBoundsTaskNames(t *testing.T) {
 	}
 	if _, retry := claudeRetryClassifier(errors.Join(errors.New("agent run tests"), err)); retry {
 		t.Fatal("unverified completion was classified as retryable")
+	}
+}
+
+// The refusal quotes text the agent wrote, so wording that names a launch
+// failure or a spent quota must not replay the turn on another agent.
+func TestFallbackNeverReplaysUnverifiedClaudeCompletion(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		description string
+		opts        []FallbackOption
+	}{
+		{name: "unavailable agent wording", description: "Start: export server"},
+		{name: "exit wording", description: "Check the job exited: 0"},
+		{name: "quota wording", description: "Run quota exceeded tests", opts: []FallbackOption{WithQuotaSwitch("")}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			claude := replayClaudeEvents(t, []string{
+				strings.Replace(bgStarted, "Run the 503 corpus", tc.description, 1), bgAssistant, bgResult,
+			})
+			next := &quotaTestAgent{name: "codex", run: func(RunOpts) (*Result, error) {
+				return &Result{Text: "replayed"}, nil
+			}}
+			_, err := NewFallback([]Agent{claude, next}, tc.opts...).Run(context.Background(), RunOpts{
+				Prompt:                   "test",
+				CWD:                      t.TempDir(),
+				RequireCompletedChildren: true,
+				OnLifecycle: func(e LifecycleEvent) {
+					if e.Phase == LifecyclePhaseFallback || e.Phase == LifecyclePhaseQuotaSwitch {
+						t.Errorf("announced a move to another agent: %+v", e)
+					}
+				},
+			})
+			if err == nil || !strings.HasPrefix(err.Error(), "claude completion is unverified: ") || !strings.HasSuffix(err.Error(), tc.description) {
+				t.Fatalf("err = %v, want the refusal naming %q", err, tc.description)
+			}
+			if next.calls != 0 {
+				t.Fatalf("next agent calls = %d, want 0", next.calls)
+			}
+		})
 	}
 }
