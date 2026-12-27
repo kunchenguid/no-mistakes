@@ -2,12 +2,8 @@ package update
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"net"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -26,25 +22,7 @@ func TestUpdaterRunStartsDaemonAfterProbeClearsStaleArtifacts(t *testing.T) {
 	allowInsecureDownloads = true
 	t.Cleanup(func() { allowInsecureDownloads = false })
 
-	archiveName := "no-mistakes-v1.2.3-darwin-arm64.tar.gz"
-	archive := makeTarGz(t, map[string][]byte{"bin/no-mistakes": []byte("new-binary")})
-	sum := sha256.Sum256(archive)
-	checksums := fmt.Sprintf("%s  %s\n", hex.EncodeToString(sum[:]), archiveName)
-	var server *httptest.Server
-	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/channels.json":
-			fmt.Fprintf(w, `{"schema_version":1,"stable":{"tag_name":"v1.2.3","assets":[{"name":%q,"browser_download_url":%q},{"name":"checksums.txt","browser_download_url":%q}]}}`,
-				archiveName, server.URL+"/archive", server.URL+"/checksums")
-		case "/archive":
-			w.Write(archive)
-		case "/checksums":
-			fmt.Fprint(w, checksums)
-		default:
-			t.Fatalf("unexpected path %q", r.URL.Path)
-		}
-	}))
-	defer server.Close()
+	manifestURL, client := serveRelease(t)
 
 	// A refused socket plus a PID file whose process start time no longer
 	// matches: the recorded daemon is gone.
@@ -84,8 +62,8 @@ func TestUpdaterRunStartsDaemonAfterProbeClearsStaleArtifacts(t *testing.T) {
 		appName:        "no-mistakes",
 		currentVersion: "v1.2.2",
 		platform:       platformSpec{GOOS: "darwin", GOARCH: "arm64"},
-		manifestURL:    server.URL + "/channels.json",
-		httpClient:     server.Client(),
+		manifestURL:    manifestURL,
+		httpClient:     client,
 		executablePath: execPath,
 		now:            func() time.Time { return time.Date(2026, 4, 9, 12, 0, 0, 0, time.UTC) },
 		paths:          p,
