@@ -538,7 +538,7 @@ func runAxiRunWithPRText(cmd *cobra.Command, autoYes bool, skipSteps []types.Ste
 			}()
 		}
 		if len(closesIssues) == 0 && !slices.Contains(skipSteps, types.StepPR) {
-			warnMissingCloses(cmd.ErrOrStderr(), globalCfg, env.repo.UpstreamURL, branch, intent, prText.Body)
+			warnMissingCloses(ctx, cmd.ErrOrStderr(), globalCfg, env.repo, branch, intent, prText.Body)
 		}
 		var err error
 		if launchNonce != "" {

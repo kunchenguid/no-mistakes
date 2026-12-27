@@ -169,7 +169,7 @@ func (h *Host) Capabilities() scm.Capabilities {
 		MergeableState:    true,
 		FailedCheckLogs:   true,
 		ReviewComments:    true,
-		ClosingReferences: true,
+		ClosingReferences: h.Provider().ClosesIssuesFromPRBody(),
 	}
 }
 

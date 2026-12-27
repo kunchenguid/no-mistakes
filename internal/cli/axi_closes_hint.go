@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"regexp"
@@ -8,19 +9,31 @@ import (
 	"strings"
 
 	"github.com/kunchenguid/no-mistakes/internal/config"
+	"github.com/kunchenguid/no-mistakes/internal/db"
+	"github.com/kunchenguid/no-mistakes/internal/pipeline/steps"
 )
 
 var (
-	// The optional first group marks a pull request number, which is not an
-	// issue. The second is the project qualifier of owner/repo#42.
-	textIssueRef = regexp.MustCompile(`(?i)(?:^|[^\w&#/.-])((?:pr|mr|pull request|merge request)\s+)?((?:[\w.-]+/)+[\w.-]+)?#([1-9]\d{0,8})\b`)
+	// Pull request numbers, which are not issues. Only the plural form covers
+	// a list: in "after PR #12, #135 is still open" the second is an issue.
+	textPullRequests = regexp.MustCompile(`(?i)\b(?:(?:pr|mr|pull request|merge request)` + textPullRequestItem +
+		`|(?:prs|mrs|pull requests|merge requests)` + textPullRequestItem + `(?:(?:[\s,&]|and|or|to)*` + textNumberRef + `)*)`)
+	// The optional first group is the project qualifier of owner/repo#42.
+	textIssueRef = regexp.MustCompile(`(?:^|[^\w&#/.-])((?:[\w.-]+/)+[\w.-]+)?#([1-9]\d{0,8})\b`)
 	textIssueURL = regexp.MustCompile(`https?://[^/\s]+/([\w.-]+(?:/[\w.-]+)+?)/(?:-/)?issues/([1-9]\d{0,8})\b`)
 	textIssueNum = regexp.MustCompile(`(?i)\bissues?\s+([1-9]\d{0,8})\b`)
 
-	// fix-135, issue/135, gh-135-title, and the 135-title shape GitHub and
-	// GitLab give a branch created from an issue.
-	branchIssueWord = regexp.MustCompile(`(?i)(?:^|[/_-])(?:issues?|gh|fix(?:es)?|close[sd]?|resolves?|bug)[/_-]?#?([1-9]\d{0,8})(?:$|[/_-])`)
+	// fix-135, issue/135, gh-135-title, the 135-title shape GitHub and GitLab
+	// give a branch created from an issue, and feature/135.
+	branchIssueWord = regexp.MustCompile(`(?i)(?:^|[/_-])(?:issues?|gh|(?:bug|hot)?fix(?:e[sd])?|close[sd]?|resolve[sd]?|bug)[/_-]?#?([1-9]\d{0,8})(?:$|[/_-])`)
 	branchIssueLead = regexp.MustCompile(`(?:^|/)([1-9]\d{0,8})[_-][A-Za-z]`)
+	branchIssueLast = regexp.MustCompile(`/#?([1-9]\d{0,8})$`)
+	branchDate      = regexp.MustCompile(`(^|\D)\d{4}[/_-](?:0[1-9]|1[0-2])[/_-](?:0[1-9]|[12]\d|3[01])(\D|$)`)
+)
+
+const (
+	textNumberRef       = `[(\[]?(?:(?:[\w.-]+/)+[\w.-]+)?#\d+\b[)\]]?`
+	textPullRequestItem = `\s+` + textNumberRef
 )
 
 // warnMissingCloses tells the caller that an issue the branch name or intent
@@ -29,16 +42,17 @@ var (
 // pr.warn_missing_closes, and it only prints: closure is never inferred.
 //
 // It runs before the push, while adding --closes can still reach the PR body.
-// An issue the caller's own PR description already names is left to them.
-func warnMissingCloses(w io.Writer, global *config.GlobalConfig, remote, branch, intent, prBody string) {
-	override, ok := global.RepositoryOverrideFor(remote)
+// An issue the caller's own PR description already names is left to them, and
+// a forge on which --closes would fail the PR step gets no advice to pass it.
+func warnMissingCloses(ctx context.Context, w io.Writer, global *config.GlobalConfig, repo *db.Repo, branch, intent, prBody string) {
+	override, ok := global.RepositoryOverrideFor(repo.UpstreamURL)
 	if !ok || !override.PR.WarnMissingCloses {
 		return
 	}
 	refs := mentionedIssues(branch, intent)
 	described := issueNumbers(textIssues(prBody))
 	refs = slices.DeleteFunc(refs, func(ref string) bool { return slices.Contains(described, issueNumber(ref)) })
-	if len(refs) == 0 {
+	if len(refs) == 0 || !steps.SupportsClosingReferences(ctx, global, repo) {
 		return
 	}
 	const maxNamed = 5
@@ -57,7 +71,8 @@ func warnMissingCloses(w io.Writer, global *config.GlobalConfig, remote, branch,
 func mentionedIssues(branch, intent string) []string {
 	refs := textIssues(intent)
 	numbers := issueNumbers(refs)
-	for _, pattern := range []*regexp.Regexp{branchIssueWord, branchIssueLead} {
+	branch = branchDate.ReplaceAllString(branch, "$1$2")
+	for _, pattern := range []*regexp.Regexp{branchIssueWord, branchIssueLead, branchIssueLast} {
 		for _, match := range pattern.FindAllStringSubmatch(branch, -1) {
 			if !slices.Contains(numbers, match[1]) {
 				refs, numbers = append(refs, match[1]), append(numbers, match[1])
@@ -67,10 +82,13 @@ func mentionedIssues(branch, intent string) []string {
 	return refs
 }
 
+// textIssues lists each issue text refers to once. A bare number repeats a
+// qualified reference with the same number.
 func textIssues(text string) []string {
-	var refs []string
+	text = textPullRequests.ReplaceAllString(text, " ")
+	var refs, qualified []string
 	add := func(ref string) {
-		if !slices.Contains(refs, ref) {
+		if !slices.ContainsFunc(refs, func(seen string) bool { return strings.EqualFold(seen, ref) }) {
 			refs = append(refs, ref)
 		}
 	}
@@ -78,18 +96,21 @@ func textIssues(text string) []string {
 		add(match[1] + "#" + match[2])
 	}
 	for _, match := range textIssueRef.FindAllStringSubmatch(text, -1) {
-		switch {
-		case match[1] != "":
-		case match[2] != "":
-			add(match[2] + "#" + match[3])
-		default:
-			add(match[3])
+		if match[1] != "" {
+			add(match[1] + "#" + match[2])
+		} else {
+			add(match[2])
 		}
 	}
 	for _, match := range textIssueNum.FindAllStringSubmatch(text, -1) {
 		add(match[1])
 	}
-	return refs
+	for _, ref := range refs {
+		if strings.Contains(ref, "#") {
+			qualified = append(qualified, issueNumber(ref))
+		}
+	}
+	return slices.DeleteFunc(refs, func(ref string) bool { return slices.Contains(qualified, ref) })
 }
 
 func issueNumbers(refs []string) []string {

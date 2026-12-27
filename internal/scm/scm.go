@@ -75,6 +75,13 @@ func (p Provider) IsPlugin() bool {
 	return ok
 }
 
+// ClosesIssuesFromPRBody reports whether the built-in provider p closes issues
+// from a closing keyword in the pull request body. It is what the provider's
+// Host declares as Capabilities.ClosingReferences; no plugin can declare it.
+func (p Provider) ClosesIssuesFromPRBody() bool {
+	return p == ProviderGitHub || p == ProviderGitLab
+}
+
 type sshHostnameLookup func(context.Context, string) (string, error)
 
 // DetectProvider identifies the SCM provider for url. SSH host aliases are
