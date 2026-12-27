@@ -1517,7 +1517,30 @@ repository_overrides:
 `pr.appendix` accepts `full`, `collapsed`, or `minimal` and can be set with or without `pr.template`; it uses the same [appendix and attestation behavior](/no-mistakes/reference/repo-config/#prappendix) as the repository setting. When template mode is active, author-edited narrative is preserved on later updates.
 `pr.update_text` accepts `keep` or `regenerate`. The default is `regenerate`, also used when the key is absent. `regenerate` replaces the title and body on update, as today, but only while the live body carries no owned appendix markers. Once `keep` has created or updated a PR, that PR keeps its title and narrative even after the key changes back to `regenerate` or is removed, the same rule that stops removing `pr.template` from switching an owned body back. `keep` leaves the live title unchanged and keeps the narrative above the appendix byte for byte, the same preservation [`pr.template`](/no-mistakes/reference/repo-config/#prtemplate) already uses, including when that repository has no template file. The step still creates the pull request when none exists: the ordinary drafter supplies the title and narrative, and the evidence is stored as that owned appendix. Every later update refreshes the appendix, or the `minimal` risk line, and the attestation, so they match the current head. If that narrative and the evidence cannot fit the publication budget, the step fails instead of truncating them. A configured `pr.title_format` still redrafts the bare title. A description freshly supplied with [`axi run --pr-body-file`](/no-mistakes/reference/cli/#supplied-pr-title-and-description) is published as that same owned narrative whatever this key says, including when updating an existing PR. Inherited text on a plain rerun does not override this setting. Without a freshly supplied replacement description, an existing body that already carries an unowned attestation is refused until that generated evidence is separated from the narrative, the same adoption rule as template mode. To prepare an already open PR that an earlier `regenerate` run published, move its generated evidence out of the body by hand once before enabling `keep`. Any other value fails config loading. A repository `.no-mistakes.yaml` cannot set this key, and it is not a machine-wide `pr` setting.
 For `pr.template`, a non-empty trusted repository value wins over the matching machine-local value. For appendix inheritance, see [`pr.appendix` precedence](#prappendix).
-`pr.template` is available only under `repository_overrides`, not as a machine-wide PR setting. `pr.publish_intent` and `pr.intent` remain trusted-repository-only.
+`pr.template` is available only under `repository_overrides`, not as a machine-wide PR setting. `pr.publish_intent` and `pr.intent` remain trusted-repository-only; to withhold the Intent section yourself for one repository, use `intent.publish_intent` in the [guest profile](#guest-pull-requests) below.
+
+#### Guest pull requests
+
+For a repository whose maintainers do not use no-mistakes, a matching entry can keep the tool's own reporting out of the pull requests you open there:
+
+```yaml
+repository_overrides:
+  https://github.com/acme/widget.git:
+    pr:
+      update_text: keep
+      appendix: minimal
+      warn_missing_closes: true
+    intent:
+      publish_intent: false
+```
+
+[`no-mistakes init`](/no-mistakes/reference/cli/#no-mistakes-init) prints this entry when it registers a fork whose parent has no `.no-mistakes.yaml`. The settings are independent, so keep only the ones you want.
+
+`update_text: keep` and `appendix: minimal` are described [above](#machine-local-pr-publication-defaults). `minimal` still publishes the one-line risk level, the no-mistakes signature, and the attestation, but no Testing section, so no evidence paths.
+
+`intent.publish_intent: false` has the meaning of the global [`intent.publish_intent: false`](#intent), for this repository only. It can withhold the Intent section but never publish it, so `true` fails config loading, and it is the only `intent` field accepted here.
+
+`pr.warn_missing_closes: true` makes `axi run` print a warning on stderr when it starts a run without [`--closes`](/no-mistakes/reference/cli/#closing-issues) and the branch name (such as `fix-135` or `135-title`) or the intent (such as `#135`, `owner/repo#135`, `issue 135`, or an issue URL) mentions an issue. It is off by default, says nothing about an issue your `--pr-body-file` already names or when the PR step is skipped, and never adds a closing reference itself.
 
 #### Machine-local review, documentation, and test guidance
 
@@ -1641,7 +1664,7 @@ When enabled and no intent was supplied directly for the run, no-mistakes can re
 
 Valid `disabled_readers` values are `claude`, `codex`, `opencode`, `rovodev`, `pi`, and `copilot`.
 
-`intent.publish_intent: false` is a global, operator-side default that keeps the generated `## Intent` section out of the PR body for runs started without an explicit override. It is the caller-side counterpart of the repository's trusted [`pr.publish_intent`](/no-mistakes/reference/repo-config/#prpublish_intent): both are tighten-only, the repository's trusted policy remains the ceiling a caller can never exceed, and review, test, document, lint, and CI auto-fix prompts keep the full intent. Under the caller-side omission the PR-drafting turns receive no intent text at all and draft from the diff and commit messages only; the intent is withheld from them, never scanned out of their output. A run records the folded decision (the `axi run --no-publish-intent` flag OR this global default) at start; reruns inherit it, and a mid-run config change never re-publishes. This field is global-only: a pushed branch's `.no-mistakes.yaml` cannot express it.
+`intent.publish_intent: false` is a global, operator-side default that keeps the generated `## Intent` section out of the PR body for runs started without an explicit override. It is the caller-side counterpart of the repository's trusted [`pr.publish_intent`](/no-mistakes/reference/repo-config/#prpublish_intent): both are tighten-only, the repository's trusted policy remains the ceiling a caller can never exceed, and review, test, document, lint, and CI auto-fix prompts keep the full intent. Under the caller-side omission the PR-drafting turns receive no intent text at all and draft from the diff and commit messages only; the intent is withheld from them, never scanned out of their output. A run records the folded decision (the `axi run --no-publish-intent` flag OR this global default) at start; reruns inherit it, and a mid-run config change never re-publishes. A matching [`repository_overrides`](#guest-pull-requests) entry can set `publish_intent: false` for one repository instead of the whole machine. This field is operator-only: a pushed branch's `.no-mistakes.yaml` cannot express it.
 
 #### intent.check
 

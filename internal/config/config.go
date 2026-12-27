@@ -400,6 +400,7 @@ func SplitForgeProfileKey(key string) (host, owner string) {
 type RepositoryOverride struct {
 	Commit       GlobalCommitRaw            `yaml:"commit"`
 	PR           RepositoryPRRaw            `yaml:"pr"`
+	Intent       RepositoryIntentRaw        `yaml:"intent"`
 	Commands     map[string]CommandOverride `yaml:"commands"`
 	Review       OperatorReviewRaw          `yaml:"review"`
 	Document     DocumentRaw                `yaml:"document"`
@@ -435,6 +436,20 @@ type RepositoryPRRaw struct {
 	// UpdateText is keep or regenerate. Only a matching repository_overrides
 	// entry can set it. Empty means regenerate.
 	UpdateText string `yaml:"update_text"`
+	// WarnMissingCloses makes `axi run` print a warning when the branch name or
+	// the intent mentions an issue and --closes was not passed. It never adds a
+	// closing reference. Default false.
+	WarnMissingCloses bool `yaml:"warn_missing_closes"`
+}
+
+// RepositoryIntentRaw is the intent block a repository_overrides entry may set:
+// only the tighten-only publication preference, scoped to one repository.
+type RepositoryIntentRaw struct {
+	// PublishIntent accepts only false, with the meaning of the global
+	// intent.publish_intent: false. It cannot re-publish what the global default
+	// or the repository's trusted pr.publish_intent withholds, so true is refused
+	// rather than accepted and ignored.
+	PublishIntent *bool `yaml:"publish_intent"`
 }
 
 // RepositoryOverrides maps remote URLs to machine-local per-repository settings.
@@ -4433,12 +4448,8 @@ func Merge(global *GlobalConfig, repo *RepoConfig) *Config {
 // settings supplement the repository commands without replacing them.
 func MergeForRemote(global *GlobalConfig, repo *RepoConfig, remote string) *Config {
 	var override *RepositoryOverride
-	if global != nil {
-		if key, err := normalizeRepositoryRemote(remote); err == nil {
-			if found, ok := global.RepositoryOverrides[key]; ok {
-				override = &found
-			}
-		}
+	if found, ok := global.RepositoryOverrideFor(remote); ok {
+		override = &found
 	}
 	return merge(global, repo, override)
 }

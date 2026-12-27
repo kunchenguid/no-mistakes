@@ -474,15 +474,16 @@ func parseOmitIntentPushOptions(options []string) (bool, error) {
 // that may start an omitting run. Daemon requests decode JSON permissively,
 // so a reused older daemon would silently ignore the unknown omit_intent
 // field and publish the intent it was asked to withhold; it would likewise
-// never read the global `intent.publish_intent: false` default that only the
-// daemon folds into the run. Omission may apply when the flag is set or the
-// local global default is false; global is nil when the file is unreadable,
-// which counts as may-omit. Only a request that cannot omit skips the probe.
+// never read the `intent.publish_intent: false` default (global, or in the
+// repository_overrides entry matching remote) that only the daemon folds into
+// the run. Omission may apply when the flag is set or either default is false;
+// global is nil when the file is unreadable, which counts as may-omit. Only a
+// request that cannot omit skips the probe.
 // A rerun can never rule omission out from the caller side (it inherits the
 // selected prior run's omission, which only the daemon knows), so it calls
 // probeDaemonOmitIntent unconditionally instead.
-func requireDaemonHonorsOmitIntent(client *ipc.Client, omit bool, global *config.GlobalConfig) error {
-	if !omit && global != nil && global.Intent.PublishesIntentByDefault() {
+func requireDaemonHonorsOmitIntent(client *ipc.Client, omit bool, global *config.GlobalConfig, remote string) error {
+	if !omit && global != nil && global.PublishesIntentFor(remote) {
 		return nil
 	}
 	return probeDaemonOmitIntent(client)

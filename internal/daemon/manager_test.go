@@ -1231,6 +1231,49 @@ func TestOmitIntentFoldsAtRunStartAndRerunInherits(t *testing.T) {
 	}
 }
 
+// A repository_overrides entry withholds the Intent section for its own
+// repository only, stamped at run start like the global default.
+func TestOmitIntentFoldsMatchingRepositoryOverride(t *testing.T) {
+	for _, tc := range []struct {
+		name, remote string
+		want         bool
+	}{
+		{"matching repository", "https://github.com/acme/widget.git", true},
+		{"another repository", "https://github.com/acme/other.git", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, d := startTestDaemonWithSteps(t, func() []pipeline.Step {
+				return []pipeline.Step{&mockPassStep{name: types.StepReview}}
+			})
+			_, headSHA := setupTestGitRepo(t, p, d, "override-repo")
+			if _, err := d.UpdateRepoMetadata("override-repo", tc.remote, "main"); err != nil {
+				t.Fatal(err)
+			}
+			override := "repository_overrides:\n  git@github.com:acme/widget.git:\n    intent:\n      publish_intent: false\n"
+			if err := os.WriteFile(p.ConfigFile(), []byte(override), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			client, err := ipc.Dial(p.Socket())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer client.Close()
+			var result ipc.PushReceivedResult
+			if err := client.Call(ipc.MethodPushReceived, &ipc.PushReceivedParams{
+				Gate: p.RepoDir("override-repo"),
+				Ref:  "refs/heads/main",
+				Old:  "0000000000000000000000000000000000000000",
+				New:  headSHA,
+			}, &result); err != nil {
+				t.Fatal(err)
+			}
+			if run := waitForRunTerminalState(t, d, result.RunID); run.OmitIntent != tc.want {
+				t.Fatalf("OmitIntent = %v, want %v", run.OmitIntent, tc.want)
+			}
+		})
+	}
+}
+
 // A legacy (unpinned) launch with an unparseable global config still creates
 // a failed run row carrying the load error, so axi status and the trigger
 // wait can surface it instead of timing out on a run that never appears.
