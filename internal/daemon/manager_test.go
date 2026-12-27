@@ -1249,8 +1249,13 @@ func TestOmitIntentFoldsMatchingRepositoryOverride(t *testing.T) {
 			if _, err := d.UpdateRepoMetadata("override-repo", tc.remote, "main"); err != nil {
 				t.Fatal(err)
 			}
+			// Extend the fixture config: it names the mock agent, and CI has no real one.
+			fixture, err := os.ReadFile(p.ConfigFile())
+			if err != nil {
+				t.Fatal(err)
+			}
 			override := "repository_overrides:\n  git@github.com:acme/widget.git:\n    intent:\n      publish_intent: false\n"
-			if err := os.WriteFile(p.ConfigFile(), []byte(override), 0o644); err != nil {
+			if err := os.WriteFile(p.ConfigFile(), append(fixture, override...), 0o644); err != nil {
 				t.Fatal(err)
 			}
 			client, err := ipc.Dial(p.Socket())
