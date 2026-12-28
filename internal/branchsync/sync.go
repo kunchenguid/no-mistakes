@@ -66,8 +66,9 @@ const (
 	SafetyGateLaneNotAdoptable = "blocked_gate_lane_not_adoptable"
 
 	// SafetyGateLaneRunReconciles marks a custody-returned branch whose gate
-	// lane holds a head the run did not record. Adoption does not apply; a fresh
-	// run archives and replaces that lane, or refuses without changing it.
+	// lane holds a head the run did not record, or whose local head is not known
+	// to be published. Adoption would refuse; a fresh run archives and replaces
+	// that lane, or refuses without changing it.
 	SafetyGateLaneRunReconciles = "gate_lane_run_reconciles"
 )
 
@@ -2141,7 +2142,7 @@ func (s *Service) inspect(ctx context.Context) (State, *db.Run, bool) {
 	if run.LastPushedSHA == nil || run.PushTargetFingerprint == nil || run.PushRef == nil || run.PushGeneration == nil || run.SubmittedHeadSHA == nil {
 		if run.SubmittedHeadSHA != nil && run.HeadSHA != ptr(run.SubmittedHeadSHA) {
 			if run.CustodyReturnedAt != nil {
-				s.classifyCustodyReturned(ctx, &state)
+				s.classifyCustodyReturned(ctx, &state, run)
 				return state, run, true
 			}
 			s.classifyPipelineOwned(ctx, &state, run, "the pipeline head has moved but has not been successfully pushed; do not make local follow-up commits yet")
@@ -2154,7 +2155,7 @@ func (s *Service) inspect(ctx context.Context) (State, *db.Run, bool) {
 		// recover, and the branch and head are immediately usable.
 		if run.SubmittedHeadSHA != nil && run.LastPushedSHA == nil {
 			if run.CustodyReturnedAt != nil {
-				s.classifyCustodyReturned(ctx, &state)
+				s.classifyCustodyReturned(ctx, &state, run)
 				return state, run, true
 			}
 			if run.Status == types.RunPending || run.Status == types.RunRunning {
@@ -3031,11 +3032,12 @@ func RunHeadUnmoved(state State) bool {
 
 // classifyCustodyReturned reports a branch whose stranded terminal run was
 // explicitly recovered and never had a push binding. Adoption is offered only
-// for a diverged lane AdoptPublished accepts. A lane at an unrecorded head goes
-// to a fresh run, whose own reconciliation proves containment or refuses; that
-// proof fetches objects into the gate, so it never runs here. All other
-// relationships remain informative only.
-func (s *Service) classifyCustodyReturned(ctx context.Context, state *State) {
+// for a diverged lane AdoptPublished accepts and a local head known to be on
+// the push target. A lane at an unrecorded head, or a local head not known to
+// be published (issue #1959), goes to a fresh run, whose own reconciliation
+// proves containment or refuses; that proof fetches objects into the gate, so
+// it never runs here. All other relationships remain informative only.
+func (s *Service) classifyCustodyReturned(ctx context.Context, state *State, run *db.Run) {
 	state.State = StateCustodyReturned
 	state.Error = ""
 	state.Relation = relationBetween(ctx, s.workDir(), state.Local.Head, state.Pipeline.CurrentHead)
@@ -3069,12 +3071,48 @@ func (s *Service) classifyCustodyReturned(ctx context.Context, state *State) {
 			state.NextAction = &NextAction{Code: "inspect_and_reconcile_manually", Command: command}
 			return
 		}
+		if !s.localHeadKnownPublished(ctx, *state, run) {
+			state.Safety = SafetyGateLaneRunReconciles
+			state.Note = fmt.Sprintf("the gate lane is at %s and the local head is not known to be published on the configured push target; a fresh run archives and replaces the lane when its work survives in the local head or a recovery ref, and otherwise refuses without losing work; if it refuses, inspect the lane with `git fetch no-mistakes %s && git log --oneline --left-right HEAD...%s`, or use `no-mistakes axi sync --adopt-published` once the push target has the exact local head", lane.head, lane.head, lane.head)
+			state.NextAction = &NextAction{Code: "run_pipeline", Command: `no-mistakes axi run --intent "<what the user set out to accomplish>"`}
+			return
+		}
 		state.Safety = "recovery_required"
 		state.NextAction = &NextAction{Code: "adopt_published", Command: "no-mistakes axi sync --adopt-published"}
 		return
 	}
 	state.Safety = "custody_returned"
 	state.NextAction = &NextAction{Code: "run_pipeline", Command: `no-mistakes axi run --intent "<what the user set out to accomplish>"`}
+}
+
+// localHeadKnownPublished reports whether a remote-tracking ref for the
+// configured push target already records the exact local head. It is offline
+// evidence for what status recommends, never authority to adopt:
+// AdoptPublished re-reads the live target itself. Target identity follows
+// resolvedPushURL, so a remote that merely happens to be called origin does not
+// count, and anything unreadable means "not known".
+func (s *Service) localHeadKnownPublished(ctx context.Context, state State, run *db.Run) bool {
+	wd := s.workDir()
+	tracks := func(remote string) bool {
+		head, exists, err := git.ExactRefTarget(ctx, wd, "refs/remotes/"+remote+"/"+state.Local.Branch)
+		return err == nil && exists && head == state.Local.Head
+	}
+	if strings.TrimSpace(s.Repo.ForkURL) == "" && run.Integration != nil {
+		_, err := run.Integration.RuntimeURL(ctx, wd)
+		return err == nil && tracks(run.Integration.Remote)
+	}
+	remotes, err := git.Run(ctx, wd, "remote")
+	if err != nil {
+		return false
+	}
+	target := TargetFingerprint(runPushURL(s.Repo, run))
+	for _, name := range strings.Fields(remotes) {
+		url, err := git.GetConfiguredRemoteURL(ctx, wd, name)
+		if err == nil && strings.TrimSpace(url) != "" && TargetFingerprint(url) == target && tracks(name) {
+			return true
+		}
+	}
+	return false
 }
 
 // adoptableLane is the read-only verdict on a custody-returned branch's gate

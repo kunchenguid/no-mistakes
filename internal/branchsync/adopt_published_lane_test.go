@@ -33,8 +33,9 @@ func publishedRewriteOverSubmittedLane(t *testing.T, f *recoverFixture, publish 
 	mustWrite(t, filepath.Join(f.local, "fix.txt"), "incorporated fix\n")
 	mustRun(t, f.local, "add", "fix.txt")
 	mustRun(t, f.local, "commit", "-m", "incorporate reviewed changes")
+	mustRun(t, f.local, "remote", "add", "origin", f.remote)
 	if publish {
-		mustRun(t, f.local, "push", f.remote, "HEAD:"+recoverBranchRef)
+		mustRun(t, f.local, "push", "origin", "HEAD:"+recoverBranchRef)
 	}
 	return mustRun(t, f.local, "rev-parse", "HEAD")
 }
@@ -237,6 +238,64 @@ func TestStatusOffersAFreshRunForAnUnrecordedLane(t *testing.T) {
 	}
 	if after := mustRun(t, f.gate, "for-each-ref"); after != before {
 		t.Fatalf("gate refs changed:\n%s\nwant:\n%s", after, before)
+	}
+}
+
+// Adoption can only refuse a head the push target does not have, so status must
+// offer it only on local evidence that this target has the exact local head
+// (issue #1959). Everything else goes to a fresh run, without touching the gate.
+func TestStatusOffersAFreshRunUntilTheRebasedHeadIsKnownPublished(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name      string
+		published bool
+		mutate    func(*testing.T, *recoverFixture)
+	}{
+		{"never published", false, func(*testing.T, *recoverFixture) {}},
+		{"an older head is published", false, func(t *testing.T, f *recoverFixture) {
+			mustRun(t, f.local, "push", "origin", f.submitted+":"+recoverBranchRef)
+		}},
+		{"published to an unrelated remote", false, func(t *testing.T, f *recoverFixture) {
+			foreign := filepath.Join(t.TempDir(), "foreign.git")
+			mustRun(t, f.local, "init", "--bare", foreign)
+			mustRun(t, f.local, "remote", "add", "foreign", foreign)
+			mustRun(t, f.local, "push", "foreign", "HEAD:"+recoverBranchRef)
+		}},
+		{"published to the push target", true, func(t *testing.T, f *recoverFixture) {
+			mustRun(t, f.local, "push", "origin", "HEAD:"+recoverBranchRef)
+		}},
+		{"published to the push target under another remote name", true, func(t *testing.T, f *recoverFixture) {
+			mustRun(t, f.local, "remote", "rename", "origin", "company")
+			mustRun(t, f.local, "push", "company", "HEAD:"+recoverBranchRef)
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			f := newRecoverFixture(t, types.RunCancelled)
+			publishedRewriteOverSubmittedLane(t, f, false)
+			tt.mutate(t, f)
+			before := mustRun(t, f.gate, "for-each-ref")
+
+			status := f.service.Refresh(f.ctx)
+			if tt.published {
+				requireAdoptOffered(t, status)
+				if state := f.service.AdoptPublished(f.ctx); !state.Changed {
+					t.Fatalf("offered adoption refused: %#v", state)
+				}
+				return
+			}
+			if status.State != StateCustodyReturned || status.Safety != SafetyGateLaneRunReconciles || status.Error != "" ||
+				!strings.Contains(status.Note, f.submitted) || !strings.Contains(status.Note, "--adopt-published") ||
+				status.NextAction == nil || status.NextAction.Code != "run_pipeline" {
+				t.Fatalf("status = %#v", status)
+			}
+			if state := f.service.AdoptPublished(f.ctx); state.Changed || state.Safety != "blocked_published_head_mismatch" || state.Note != "" {
+				t.Fatalf("adoption = %#v", state)
+			}
+			if after := mustRun(t, f.gate, "for-each-ref"); after != before {
+				t.Fatalf("gate refs changed:\n%s\nwant:\n%s", after, before)
+			}
+		})
 	}
 }
 
