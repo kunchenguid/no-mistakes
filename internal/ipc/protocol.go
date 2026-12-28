@@ -726,12 +726,8 @@ const (
 	EventCIReadinessChanged EventType = "ci_readiness_changed"
 	EventStepStarted        EventType = "step_started"
 	EventStepCompleted      EventType = "step_completed"
-	// EventStepActivity is a lossy progress tick for an active step. It carries
-	// the same last-activity values persisted on the step row so live views do
-	// not have to poll the daemon to distinguish a working step from a stalled
-	// one.
-	EventStepActivity EventType = "step_activity"
-	EventLogChunk     EventType = "log_chunk"
+	EventStepActivity       EventType = "step_activity"
+	EventLogChunk           EventType = "log_chunk"
 	// EventStreamGap tells a subscriber that the daemon coalesced at least
 	// one state transition away under buffer pressure. StateRev is the
 	// highest revision folded into it. The subscriber must read authoritative
@@ -756,10 +752,7 @@ type Event struct {
 	DurationMS       *int64          `json:"duration_ms,omitempty"` // execution-only duration for step events
 	WorkScope        string          `json:"work_scope,omitempty"`  // shared work attributed to this step
 	PRURL            *string         `json:"pr_url,omitempty"`      // PR URL for run_updated/run_completed events
-	// LastActivityAt and LastActivity mirror the step row's progress fields for
-	// step_activity events. They are observations only and never change state.
-	LastActivityAt *int64  `json:"last_activity_at,omitempty"`
-	LastActivity   *string `json:"last_activity,omitempty"`
+	LastActivityAt   *int64          `json:"last_activity_at,omitempty"`
 	// StateRev is the daemon-assigned monotonic revision of the run state
 	// this event reflects, or zero for activity. A consumer applies a state
 	// delta only when StateRev exceeds the revision it has already applied,

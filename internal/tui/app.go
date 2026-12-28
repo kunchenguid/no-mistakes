@@ -7,7 +7,6 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/kunchenguid/no-mistakes/internal/branchsync"
-	"github.com/kunchenguid/no-mistakes/internal/cimonitor"
 	"github.com/kunchenguid/no-mistakes/internal/ipc"
 	"github.com/kunchenguid/no-mistakes/internal/types"
 )
@@ -451,7 +450,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 // terminalTitle returns the current terminal title string based on run state.
 // Format: "<symbol> <status> - <branch_name>"
-func (m Model) terminalTitle() string {
+func (m Model) terminalTitle(stalled map[types.StepName]time.Duration) string {
 	branch := ""
 	if m.run != nil {
 		branch = m.run.Branch
@@ -486,11 +485,10 @@ func (m Model) terminalTitle() string {
 		icon := stepStatusIndicator(s.Status, m.spinnerFrame)
 		switch s.Status {
 		case types.StepStatusRunning, types.StepStatusFixing:
-			activity := cimonitor.FromAuthoritative(m.run != nil && m.run.CIReady, m.run != nil && m.run.CIReadyNoCI, m.logs)
-			if s.StepName == types.StepCI && activity.Ready {
+			if s.StepName == types.StepCI && m.run != nil && m.run.CIReady {
 				return "✓ Checks passed" + suffix
 			}
-			if m.stepStalled(s) {
+			if _, quiet := stalled[s.StepName]; quiet {
 				return "⚠ " + stepLabel(s.StepName) + " stalled" + suffix
 			}
 			return icon + " " + stepLabel(s.StepName) + suffix

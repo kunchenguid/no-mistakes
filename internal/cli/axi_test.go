@@ -271,6 +271,41 @@ func TestRunObjectKeepsWorkingActiveStepStatus(t *testing.T) {
 	}
 }
 
+func TestActiveRowsUseOneClockAtQuietBoundary(t *testing.T) {
+	restore := nowUnix
+	defer func() { nowUnix = restore }()
+	last, now := int64(1000), int64(1599)
+	nowUnix = func() int64 {
+		defer func() { now++ }()
+		return now
+	}
+	rv := runView{Steps: []stepView{{
+		Name: "review", Status: "fixing", LastActivityAt: &last, QuietWarning: 10 * time.Minute,
+	}}}
+	row := rv.activeRows()[0]
+	if row.Status != "fixing" || row.LastActivity != "9m59s ago" {
+		t.Fatalf("before threshold: got %#v", row)
+	}
+	row = rv.activeRows()[0]
+	if row.Status != "stalled" || row.LastActivity != "quiet 10m0s ago" {
+		t.Fatalf("at threshold: got %#v", row)
+	}
+}
+
+func TestActiveRowsRespectCIReadiness(t *testing.T) {
+	last := time.Now().Add(-time.Hour).Unix()
+	rv := runView{CIReady: true, Steps: []stepView{{
+		Name: "ci", Status: "running", LastActivityAt: &last, QuietWarning: 10 * time.Minute,
+	}}}
+	if row := rv.activeRows()[0]; row.Status != "running" || strings.HasPrefix(row.LastActivity, "quiet ") {
+		t.Fatalf("ready CI should not be flagged as stalled: %#v", row)
+	}
+	rv.CIReady = false
+	if row := rv.activeRows()[0]; row.Status != "stalled" || !strings.HasPrefix(row.LastActivity, "quiet ") {
+		t.Fatalf("non-ready CI should use normal stall presentation: %#v", row)
+	}
+}
+
 func TestRunObjectRendersLegacyActiveStepWithoutRoundClock(t *testing.T) {
 	restore := nowUnix
 	nowUnix = func() int64 { return 1_000_000 }

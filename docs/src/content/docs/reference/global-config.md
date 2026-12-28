@@ -714,7 +714,7 @@ Legacy alias: `babysit_timeout`.
 
 ### step_quiet_warning
 
-How long a running or fixing step can go without recorded step-log or native-agent lifecycle activity before status surfaces report it as stalled.
+How long a running or fixing step can go without recorded step-log or native-agent lifecycle activity before status surfaces report it as stalled. This does not apply to a CI monitor that is ready to merge.
 
 |         |                        |
 | ------- | ---------------------- |

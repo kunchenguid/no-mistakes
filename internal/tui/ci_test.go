@@ -367,8 +367,8 @@ func TestCIReadinessEventClearsViewAndTitle(t *testing.T) {
 	m.steps = run.Steps
 	m.logs = []string{cimonitor.NoChecksPassedMsg}
 
-	if !strings.Contains(m.terminalTitle(), "Checks passed") {
-		t.Fatalf("expected ready title before readiness event, got %q", m.terminalTitle())
+	if !strings.Contains(m.terminalTitle(nil), "Checks passed") {
+		t.Fatalf("expected ready title before readiness event, got %q", m.terminalTitle(nil))
 	}
 
 	ready := false
@@ -381,8 +381,8 @@ func TestCIReadinessEventClearsViewAndTitle(t *testing.T) {
 	})
 
 	view := stripANSI(renderCIView(m.run, m.steps, "", m.logs, 80))
-	if strings.Contains(m.terminalTitle(), "Checks passed") {
-		t.Fatalf("readiness event left stale title: %q", m.terminalTitle())
+	if strings.Contains(m.terminalTitle(nil), "Checks passed") {
+		t.Fatalf("readiness event left stale title: %q", m.terminalTitle(nil))
 	}
 	if strings.Contains(view, "Checks passed") {
 		t.Fatalf("readiness event left stale CI view:\n%s", view)

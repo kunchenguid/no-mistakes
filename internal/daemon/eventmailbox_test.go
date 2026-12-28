@@ -130,6 +130,37 @@ func TestMailbox_LifecycleSurvivesFullActivityBuffer(t *testing.T) {
 	t.Fatal("expected the state event to be delivered by evicting activity, not folded")
 }
 
+func TestMailbox_ProgressSurvivesOverflow(t *testing.T) {
+	for _, stateOnly := range []bool{false, true} {
+		t.Run(fmt.Sprintf("state_only=%v", stateOnly), func(t *testing.T) {
+			m := NewRunManager(nil, nil, nil)
+			const runID = "run-1"
+			sub := subscribeDrained(t, m, runID)
+			defer sub.Close()
+
+			if stateOnly {
+				for i := 0; i < mailboxMaxEvents; i++ {
+					m.broadcast(stepEvent(runID, ipc.EventStepStarted, types.StepReview, string(types.StepStatusRunning)))
+				}
+			} else {
+				fillActivity(m, runID)
+			}
+			wantRev := m.StateRev(runID) + 1
+			at, step := int64(100), types.StepReview
+			m.broadcast(ipc.Event{Type: ipc.EventStepActivity, RunID: runID, StepName: &step, LastActivityAt: &at})
+			for _, e := range drainReady(t, sub) {
+				if stateOnly && e.Type == ipc.EventStreamGap && e.StateRev >= wantRev {
+					return
+				}
+				if !stateOnly && e.Type == ipc.EventStepActivity && e.LastActivityAt != nil && *e.LastActivityAt == at {
+					return
+				}
+			}
+			t.Fatal("the final heartbeat was neither delivered nor covered by reconciliation")
+		})
+	}
+}
+
 // A3: state pressure never evicts state. When the queue holds nothing
 // droppable, the transition folds into the gap instead of displacing a peer.
 func TestMailbox_StatePressureFoldsInsteadOfEvictingState(t *testing.T) {

@@ -5,7 +5,6 @@ import (
 	"time"
 
 	"github.com/kunchenguid/no-mistakes/internal/config"
-	"github.com/kunchenguid/no-mistakes/internal/ipc"
 	"github.com/kunchenguid/no-mistakes/internal/paths"
 	"github.com/kunchenguid/no-mistakes/internal/types"
 )
@@ -29,30 +28,26 @@ func configuredQuietWarning() time.Duration {
 	return cfg.StepQuietWarning
 }
 
-func quietWarningOrDefault(d time.Duration) time.Duration {
-	if d > 0 {
-		return d
-	}
-	return defaultQuietWarning()
+func activeStepStatus(status types.StepStatus) bool {
+	return status == types.StepStatusRunning || status == types.StepStatusFixing
 }
 
-// stepStalledAt is the single definition of the TUI's stalled presentation:
-// an active step whose last recorded activity is at least the configured quiet
-// warning old. It is derived presentation only and never mutates step state.
-func stepStalledAt(step ipc.StepResultInfo, quiet time.Duration, now time.Time) bool {
-	switch step.Status {
-	case types.StepStatusRunning, types.StepStatusFixing:
-	default:
-		return false
+func (m Model) stalledSteps(now int64) map[types.StepName]time.Duration {
+	var stalled map[types.StepName]time.Duration
+	for _, step := range m.steps {
+		if !activeStepStatus(step.Status) || step.LastActivityAt == nil ||
+			(step.StepName == types.StepCI && m.run != nil && m.run.CIReady) {
+			continue
+		}
+		age := time.Duration(now-*step.LastActivityAt) * time.Second
+		if age >= m.quietWarning {
+			if stalled == nil {
+				stalled = make(map[types.StepName]time.Duration)
+			}
+			stalled[step.StepName] = age
+		}
 	}
-	if step.LastActivityAt == nil {
-		return false
-	}
-	return now.Sub(time.Unix(*step.LastActivityAt, 0)) >= quietWarningOrDefault(quiet)
-}
-
-func (m Model) stepStalled(step ipc.StepResultInfo) bool {
-	return stepStalledAt(step, m.quietWarning, time.Now())
+	return stalled
 }
 
 func formatStalledFor(d time.Duration) string {

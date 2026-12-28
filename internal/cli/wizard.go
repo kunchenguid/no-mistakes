@@ -3,11 +3,9 @@ package cli
 import (
 	"context"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"sync"
 	"time"
 
@@ -329,49 +327,9 @@ func awaitDaemonRunRegistration(ctx context.Context, client *ipc.Client, repoID,
 		if p, pathErr := paths.New(); pathErr == nil {
 			logPath = filepath.Join(p.RepoDir(repoID), "notify-push.log")
 		}
-		message := fmt.Sprintf("daemon did not register a pipeline run for %q within %s - the gate hook may not have fired (check %s and that the daemon is running)", branch, timeout, logPath)
-		if failure := lastNotifyPushFailure(logPath); failure != "" {
-			message += "; most recent notify-push failure: " + failure
-		}
-		return fmt.Errorf("%s", message)
+		return fmt.Errorf("daemon did not register a pipeline run for %q within %s - the gate hook may not have fired (check %s and that the daemon is running)", branch, timeout, logPath)
 	}
 	return nil
-}
-
-// lastNotifyPushFailure returns the most recent recorded hook failure, bounded
-// to its tail so an attach timeout identifies the rejection instead of only
-// reporting that no run appeared. The hook owns the file; a missing or
-// unreadable log is simply unavailable context.
-func lastNotifyPushFailure(logPath string) string {
-	f, err := os.Open(logPath)
-	if err != nil {
-		return ""
-	}
-	defer f.Close()
-	info, err := f.Stat()
-	if err != nil {
-		return ""
-	}
-	const maxReadBytes = 16 * 1024
-	if offset := info.Size() - maxReadBytes; offset > 0 {
-		if _, err := f.Seek(offset, io.SeekStart); err != nil {
-			return ""
-		}
-	}
-	data, err := io.ReadAll(io.LimitReader(f, maxReadBytes))
-	if err != nil {
-		return ""
-	}
-	failure := strings.TrimSpace(string(data))
-	if failure == "" {
-		return ""
-	}
-	const maxRunes = 1200
-	runes := []rune(failure)
-	if len(runes) > maxRunes {
-		return "…" + string(runes[len(runes)-maxRunes:])
-	}
-	return failure
 }
 
 // waitForActiveRun polls the daemon until an active run appears for the given

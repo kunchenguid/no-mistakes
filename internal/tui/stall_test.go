@@ -9,120 +9,88 @@ import (
 	"github.com/kunchenguid/no-mistakes/internal/types"
 )
 
-func TestRenderPipelineViewMarksQuietActiveStepStalled(t *testing.T) {
-	last := time.Now().Add(-11 * time.Minute).Unix()
-	run := &ipc.RunInfo{ID: "run-stalled", Branch: "feature/review", Status: types.RunRunning}
-	steps := []ipc.StepResultInfo{{
-		RunID:          run.ID,
-		StepName:       types.StepReview,
-		Status:         types.StepStatusRunning,
-		LastActivityAt: &last,
-	}}
-
-	out := renderPipelineView(run, steps, 80, 0, 40)
-	if !strings.Contains(out, "stalled") {
-		t.Fatalf("a quiet active step must read as stalled:\n%s", out)
-	}
-	if strings.Contains(out, spinnerFrames[0]) {
-		t.Fatalf("a stalled step must not keep its live spinner:\n%s", out)
-	}
-}
-
-func TestRenderPipelineViewKeepsFreshActiveStepWorking(t *testing.T) {
-	last := time.Now().Add(-30 * time.Second).Unix()
-	run := &ipc.RunInfo{ID: "run-working", Branch: "feature/working", Status: types.RunRunning}
-	steps := []ipc.StepResultInfo{{
-		RunID:          run.ID,
-		StepName:       types.StepReview,
-		Status:         types.StepStatusRunning,
-		LastActivityAt: &last,
-	}}
-
-	out := renderPipelineView(run, steps, 80, 0, 40)
-	if strings.Contains(out, "stalled") {
-		t.Fatalf("a recently active step must not be labeled stalled:\n%s", out)
-	}
-	if !strings.Contains(out, spinnerFrames[0]) {
-		t.Fatalf("a recently active step should keep its live spinner:\n%s", out)
-	}
-}
-
-func TestModelStepActivityRefreshesStallClock(t *testing.T) {
-	old := time.Now().Add(-11 * time.Minute).Unix()
-	run := &ipc.RunInfo{
-		ID:     "run-activity",
-		Branch: "feature/review",
-		Status: types.RunRunning,
-		Steps: []ipc.StepResultInfo{{
-			RunID:          "run-activity",
-			StepName:       types.StepReview,
-			Status:         types.StepStatusRunning,
-			LastActivityAt: &old,
-		}},
-	}
-	m := NewModel("", nil, run)
-	if !m.stepStalled(m.steps[0]) {
-		t.Fatal("setup: quiet step should be stalled")
-	}
-
-	at := time.Now().Unix()
-	activity := "codex producing output"
+func TestModelStepActivityReconcilesStallPresentation(t *testing.T) {
+	now := time.Now().Unix()
+	old, fresh := now-660, now-30
 	step := types.StepReview
-	m.applyEvent(ipc.Event{
-		Type:           ipc.EventStepActivity,
-		RunID:          run.ID,
-		StepName:       &step,
-		LastActivityAt: &at,
-		LastActivity:   &activity,
+	initial := ipc.StepResultInfo{
+		ID: "step-1", RunID: "run-1", StepName: step, Status: types.StepStatusRunning,
+		RoundStartedAt: &old, LastActivityAt: &old,
+	}
+	m := NewModel("", nil, &ipc.RunInfo{
+		ID: "run-1", Status: types.RunRunning, StateRev: 4, Steps: []ipc.StepResultInfo{initial},
 	})
-	if m.steps[0].LastActivityAt == nil || *m.steps[0].LastActivityAt != at {
-		t.Fatalf("LastActivityAt = %v, want %d", m.steps[0].LastActivityAt, at)
+	for _, width := range []int{80, 160} {
+		m.width = width
+		m.showHelp = width == 160
+		out := m.View()
+		if !strings.Contains(out, "Review stalled") || !strings.Contains(out, "- stalled ") || strings.Contains(out, spinnerFrames[0]) {
+			t.Fatalf("quiet Review must replace both title and row spinners:\n%s", out)
+		}
 	}
-	if m.stepStalled(m.steps[0]) {
-		t.Fatal("fresh activity must clear the stalled presentation")
+
+	m.applyEvent(ipc.Event{
+		Type: ipc.EventStepActivity, RunID: m.runID, StepName: &step, LastActivityAt: &fresh, StateRev: 5,
+	})
+	if !m.applySnapshot(&ipc.RunInfo{
+		ID: m.runID, Status: types.RunRunning, StateRev: 5, Steps: []ipc.StepResultInfo{initial},
+	}) {
+		t.Fatal("equal-revision snapshot should reconcile")
 	}
-	if m.steps[0].LastActivity == nil || *m.steps[0].LastActivity != activity {
-		t.Fatalf("LastActivity = %v, want %q", m.steps[0].LastActivity, activity)
+	m.applyEvent(ipc.Event{Type: ipc.EventStepActivity, RunID: m.runID, StepName: &step, LastActivityAt: &old, StateRev: 4})
+	if out := m.View(); strings.Contains(out, "stalled") || !strings.Contains(out, spinnerFrames[0]) {
+		t.Fatalf("an older snapshot or heartbeat must not undo fresh progress:\n%s", out)
+	}
+
+	otherRound := old + 1
+	initial.RoundStartedAt = &otherRound
+	m.applySnapshot(&ipc.RunInfo{
+		ID: m.runID, Status: types.RunRunning, StateRev: 5, Steps: []ipc.StepResultInfo{initial},
+	})
+	if out := m.View(); !strings.Contains(out, "Review stalled") || !strings.Contains(out, "- stalled ") {
+		t.Fatalf("another execution must not inherit the previous execution's activity:\n%s", out)
 	}
 }
 
-func TestModelLogChunkRefreshesStallClock(t *testing.T) {
+func TestModelBufferedStepEventsDoNotRefreshStallClock(t *testing.T) {
 	old := time.Now().Add(-11 * time.Minute).Unix()
-	run := &ipc.RunInfo{
-		ID:     "run-log-activity",
-		Branch: "feature/review",
-		Status: types.RunRunning,
-		Steps: []ipc.StepResultInfo{{
-			RunID:          "run-log-activity",
-			StepName:       types.StepReview,
-			Status:         types.StepStatusRunning,
-			LastActivityAt: &old,
-		}},
-	}
-	m := NewModel("", nil, run)
 	step := types.StepReview
-	content := "review still working\n"
-	m.applyEvent(ipc.Event{Type: ipc.EventLogChunk, RunID: run.ID, StepName: &step, Content: &content})
-	if m.stepStalled(m.steps[0]) {
-		t.Fatal("a received log chunk must refresh the local stall clock")
+	m := NewModel("", nil, &ipc.RunInfo{
+		ID: "run-1", Status: types.RunRunning, Steps: []ipc.StepResultInfo{{
+			ID: "step-1", StepName: step, Status: types.StepStatusPending,
+		}},
+	})
+	fixing := string(types.StepStatusFixing)
+	content := "buffered output\n"
+	for _, event := range []ipc.Event{
+		{Type: ipc.EventStepStarted, StepName: &step, LastActivityAt: &old},
+		{Type: ipc.EventLogChunk, StepName: &step, Content: &content},
+		{Type: ipc.EventStepCompleted, StepName: &step, Status: &fixing, LastActivityAt: &old},
+	} {
+		m.applyEvent(event)
+		if out := m.View(); !strings.Contains(out, "Review stalled") || !strings.Contains(out, "- stalled ") {
+			t.Fatalf("buffered %s must not fake fresh activity:\n%s", event.Type, out)
+		}
+	}
+	if len(m.logs) != 1 || m.logs[0] != "buffered output" {
+		t.Fatalf("buffered log must still be shown, got %v", m.logs)
 	}
 }
 
-func TestTerminalTitleMarksStalledStep(t *testing.T) {
+func TestModelReadyCIIsNotStalled(t *testing.T) {
 	old := time.Now().Add(-11 * time.Minute).Unix()
-	run := &ipc.RunInfo{
-		ID:     "run-title",
-		Branch: "feature/review",
-		Status: types.RunRunning,
-		Steps: []ipc.StepResultInfo{{
-			RunID:          "run-title",
-			StepName:       types.StepReview,
-			Status:         types.StepStatusRunning,
-			LastActivityAt: &old,
+	step := types.StepCI
+	m := NewModel("", nil, &ipc.RunInfo{
+		ID: "run-1", Status: types.RunRunning, CIReady: true, Steps: []ipc.StepResultInfo{{
+			ID: "step-1", StepName: step, Status: types.StepStatusRunning, LastActivityAt: &old,
 		}},
+	})
+	if out := m.View(); strings.Contains(out, "stalled") || !strings.Contains(out, setTerminalTitle("✓ Checks passed")) {
+		t.Fatalf("ready CI must keep its readiness presentation:\n%s", out)
 	}
-	m := NewModel("", nil, run)
-	if got := m.terminalTitle(); !strings.Contains(got, "Review stalled") {
-		t.Fatalf("terminalTitle() = %q, want stalled review", got)
+	ready := false
+	m.applyEvent(ipc.Event{Type: ipc.EventCIReadinessChanged, CIReady: &ready})
+	if out := m.View(); !strings.Contains(out, "CI stalled") || !strings.Contains(out, "- stalled ") {
+		t.Fatalf("non-ready CI should use normal stall presentation:\n%s", out)
 	}
 }

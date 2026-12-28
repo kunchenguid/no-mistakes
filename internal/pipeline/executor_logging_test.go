@@ -251,41 +251,32 @@ func TestExecutor_EmitsPersistedStepActivityEvents(t *testing.T) {
 		},
 	}
 
-	var mu sync.Mutex
-	var activityEvents []ipc.Event
+	var sawOutput, sawStart bool
 	onEvent := func(e ipc.Event) {
-		if e.Type != ipc.EventStepActivity {
+		if e.Type != ipc.EventStepActivity && e.Type != ipc.EventStepStarted {
 			return
 		}
-		mu.Lock()
-		activityEvents = append(activityEvents, e)
-		mu.Unlock()
+		if e.StepName == nil || *e.StepName != types.StepReview || e.RunID != run.ID || e.LastActivityAt == nil {
+			t.Fatalf("missing Review activity in published event: %#v", e)
+		}
+		steps, err := database.GetStepsByRun(run.ID)
+		if err != nil || len(steps) != 1 || steps[0].LastActivityAt == nil || *steps[0].LastActivityAt != *e.LastActivityAt {
+			t.Fatalf("activity event does not reflect persisted Review time: %#v, steps %v, err %v", e, steps, err)
+		}
+		if e.Type == ipc.EventStepStarted {
+			sawStart = true
+		}
+		if e.Type == ipc.EventStepActivity && steps[0].LastActivity != nil && *steps[0].LastActivity == "codex producing output" {
+			sawOutput = true
+		}
 	}
 
 	exec := NewExecutor(database, p, nil, activityLifecycleTestAgent{}, []Step{step}, onEvent)
 	if err := exec.Execute(context.Background(), run, repo, workDir); err != nil {
 		t.Fatalf("execute: %v", err)
 	}
-
-	mu.Lock()
-	defer mu.Unlock()
-	var observed bool
-	for _, event := range activityEvents {
-		if event.StepName == nil || *event.StepName != types.StepReview {
-			continue
-		}
-		if event.LastActivityAt == nil || event.LastActivity == nil {
-			t.Fatalf("activity event missing persisted fields: %#v", event)
-		}
-		if *event.LastActivity == "codex producing output" {
-			observed = true
-		}
-		if event.StateRev != 0 {
-			t.Fatalf("activity event must remain revisionless: %#v", event)
-		}
-	}
-	if !observed {
-		t.Fatalf("no activity event carried the lifecycle message; got %#v", activityEvents)
+	if !sawStart || !sawOutput {
+		t.Fatalf("expected both step start and output-only activity; start=%v, output=%v", sawStart, sawOutput)
 	}
 }
 

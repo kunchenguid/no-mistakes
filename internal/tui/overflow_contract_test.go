@@ -76,8 +76,8 @@ func reconciledFrom(t *testing.T, cmd tea.Cmd) runReconciledMsg {
 func TestTUIOverflow_GreenTitleClearsFromAuthoritativeSnapshot(t *testing.T) {
 	m := ciRunningModel(true)
 	m.stateRev = 10
-	if !strings.Contains(m.terminalTitle(), "Checks passed") {
-		t.Fatalf("precondition: title = %q, want the green state", m.terminalTitle())
+	if !strings.Contains(m.terminalTitle(nil), "Checks passed") {
+		t.Fatalf("precondition: title = %q, want the green state", m.terminalTitle(nil))
 	}
 
 	m.reconcile = func(context.Context) (*ipc.RunInfo, error) {
@@ -94,7 +94,7 @@ func TestTUIOverflow_GreenTitleClearsFromAuthoritativeSnapshot(t *testing.T) {
 	updated, _ = m.Update(reconciledFrom(t, cmd))
 	m = updated.(Model)
 
-	if got := m.terminalTitle(); strings.Contains(got, "Checks passed") {
+	if got := m.terminalTitle(nil); strings.Contains(got, "Checks passed") {
 		t.Fatalf("title = %q, want the green state cleared by the snapshot", got)
 	}
 	if m.stateRev != 42 {
@@ -161,8 +161,8 @@ func TestTUIOverflow_StaleSnapshotSchedulesFollowUp(t *testing.T) {
 	if m.stateRev != 21 || m.run.CIReady {
 		t.Fatalf("authoritative state = rev %d, ready %t; want rev 21, ready false", m.stateRev, m.run.CIReady)
 	}
-	if strings.Contains(m.terminalTitle(), "Checks passed") {
-		t.Fatalf("stale success title survived follow-up: %q", m.terminalTitle())
+	if strings.Contains(m.terminalTitle(nil), "Checks passed") {
+		t.Fatalf("stale success title survived follow-up: %q", m.terminalTitle(nil))
 	}
 }
 
@@ -1035,7 +1035,7 @@ func TestTUIOverflow_LateDiffFailureAfterGateLeavesIsIgnored(t *testing.T) {
 	m.drainDiffFetches()
 	requestID := m.stepDiffRequestID[types.StepReview]
 
-	m.updateStepStatus(types.StepReview, types.StepStatusCompleted)
+	m.updateStepStatus(types.StepReview, types.StepStatusCompleted, nil)
 	updated, _ := m.Update(stepDiffMsg{
 		step: types.StepReview, err: fmt.Errorf("daemon gone"),
 		requestID: requestID, subscriptionID: m.subscriptionID,

@@ -384,18 +384,17 @@ func (rv runView) activeRows() []activeStepRow {
 			continue
 		}
 		status := s.Status
-		if s.stalled(now) {
-			// A quiet active step is still running in the stored state, but at
-			// this threshold it should not keep presenting itself as a healthy
-			// living pass path. Keep the distinction visible in its status.
+		stalled := s.LastActivityAt != nil && s.QuietWarning > 0 &&
+			elapsedSince(*s.LastActivityAt, now) >= s.QuietWarning && !(rv.CIReady && s.Name == string(types.StepCI))
+		if stalled {
 			status = "stalled"
 		}
 		rows = append(rows, activeStepRow{
 			Step:           s.Name,
 			Status:         status,
-			ActiveFor:      s.activeFor(),
-			RoundActiveFor: s.roundActiveFor(),
-			LastActivity:   s.lastActivitySummary(),
+			ActiveFor:      s.activeFor(now),
+			RoundActiveFor: s.roundActiveFor(now),
+			LastActivity:   s.lastActivitySummary(now, stalled),
 			AgentPID:       s.agentPIDString(),
 			Round:          s.roundSummary(),
 		})
@@ -403,46 +402,26 @@ func (rv runView) activeRows() []activeStepRow {
 	return rows
 }
 
-func (s stepView) stalled(now int64) bool {
-	switch s.Status {
-	case string(types.StepStatusRunning), string(types.StepStatusFixing):
-	default:
-		return false
-	}
-	if s.QuietWarning <= 0 || s.LastActivityAt == nil {
-		return false
-	}
-	secs := now - *s.LastActivityAt
-	if secs < 0 {
-		secs = 0
-	}
-	return time.Duration(secs)*time.Second >= s.QuietWarning
-}
-
-func (s stepView) activeFor() string {
+func (s stepView) activeFor(now int64) string {
 	if s.StartedAt == nil {
 		return ""
 	}
-	return formatDurationSince(*s.StartedAt)
+	return formatCompactDuration(elapsedSince(*s.StartedAt, now))
 }
 
-func (s stepView) roundActiveFor() string {
+func (s stepView) roundActiveFor(now int64) string {
 	if s.RoundStartedAt == nil {
 		return ""
 	}
-	return formatDurationSince(*s.RoundStartedAt)
+	return formatCompactDuration(elapsedSince(*s.RoundStartedAt, now))
 }
 
-func (s stepView) lastActivitySummary() string {
+func (s stepView) lastActivitySummary(now int64, stalled bool) string {
 	if s.LastActivityAt == nil {
 		return "unknown"
 	}
-	prefix := formatDurationSince(*s.LastActivityAt) + " ago"
-	secs := nowUnix() - *s.LastActivityAt
-	if secs < 0 {
-		secs = 0
-	}
-	if s.QuietWarning > 0 && time.Duration(secs)*time.Second >= s.QuietWarning {
+	prefix := formatCompactDuration(elapsedSince(*s.LastActivityAt, now)) + " ago"
+	if stalled {
 		prefix = "quiet " + prefix
 	}
 	if s.LastActivity == "" {
@@ -485,11 +464,11 @@ func (s stepView) roundSummary() string {
 }
 
 func formatDurationSince(sinceUnix int64) string {
-	secs := nowUnix() - sinceUnix
-	if secs < 0 {
-		secs = 0
-	}
-	return formatCompactDuration(time.Duration(secs) * time.Second)
+	return formatCompactDuration(elapsedSince(sinceUnix, nowUnix()))
+}
+
+func elapsedSince(since, now int64) time.Duration {
+	return time.Duration(max(0, now-since)) * time.Second
 }
 
 func formatCompactDuration(d time.Duration) string {

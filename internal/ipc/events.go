@@ -28,7 +28,7 @@ const (
 // explicitly named here are droppable.
 func ClassOf(t EventType) EventClass {
 	switch t {
-	case EventLogChunk, EventStepActivity:
+	case EventLogChunk:
 		return ClassActivity
 	case EventStreamGap:
 		return ClassControl

@@ -94,13 +94,13 @@ func (m *Model) applyEvent(event ipc.Event) bool {
 		m.err = nil
 		m.syntheticSteps = false
 		if event.StepName != nil {
-			m.updateStepStatus(*event.StepName, types.StepStatusRunning)
+			m.updateStepStatus(*event.StepName, types.StepStatusRunning, event.LastActivityAt)
 			m.stepStartTimes[*event.StepName] = time.Now()
 		}
 
 	case ipc.EventStepActivity:
 		if event.StepName != nil && event.LastActivityAt != nil {
-			m.setStepActivity(*event.StepName, *event.LastActivityAt, event.LastActivity)
+			m.setStepActivity(*event.StepName, *event.LastActivityAt)
 		}
 
 	case ipc.EventStepCompleted:
@@ -108,7 +108,7 @@ func (m *Model) applyEvent(event ipc.Event) bool {
 		m.syntheticSteps = false
 		m.flushPartialLog()
 		if event.StepName != nil && event.Status != nil {
-			m.updateStepStatus(*event.StepName, types.StepStatus(*event.Status))
+			m.updateStepStatus(*event.StepName, types.StepStatus(*event.Status), event.LastActivityAt)
 		}
 		if event.StepName != nil && event.Error != nil {
 			m.setStepError(*event.StepName, event.Error)
@@ -173,12 +173,6 @@ func (m *Model) applyEvent(event ipc.Event) bool {
 
 	case ipc.EventLogChunk:
 		if event.Content != nil && *event.Content != "" {
-			if event.StepName != nil {
-				// A log chunk is also visible progress. A daemon that predates
-				// step_activity events still sends these, so keep the local
-				// stall clock fresh without requiring an authoritative read.
-				m.setStepActivity(*event.StepName, time.Now().Unix(), nil)
-			}
 			if m.logPartial != "" && len(m.logs) > 0 && m.logs[len(m.logs)-1] == m.logPartial {
 				m.logs = m.logs[:len(m.logs)-1]
 			}
@@ -225,8 +219,24 @@ func (m *Model) applySnapshot(run *ipc.RunInfo) bool {
 		return false
 	}
 	m.err = nil
-	m.stateRev = run.StateRev
 	steps := normalizePipelineSteps(run.ID, run.Status, run.Steps)
+	if run.StateRev == m.stateRev {
+		for i := range steps {
+			step := &steps[i]
+			if !activeStepStatus(step.Status) {
+				continue
+			}
+			for _, old := range m.steps {
+				if old.StepName == step.StepName && old.ID == step.ID && old.Status == step.Status &&
+					sameTimestamp(old.StartedAt, step.StartedAt) && sameTimestamp(old.RoundStartedAt, step.RoundStartedAt) &&
+					old.LastActivityAt != nil && (step.LastActivityAt == nil || *old.LastActivityAt > *step.LastActivityAt) {
+					step.LastActivityAt = old.LastActivityAt
+					break
+				}
+			}
+		}
+	}
+	m.stateRev = run.StateRev
 	findings := make(map[types.StepName]string, len(steps))
 	for _, step := range steps {
 		if step.FindingsJSON != nil && *step.FindingsJSON != "" {
@@ -258,6 +268,10 @@ func (m *Model) applySnapshot(run *ipc.RunInfo) bool {
 		m.done = true
 	}
 	return true
+}
+
+func sameTimestamp(a, b *int64) bool {
+	return a == b || (a != nil && b != nil && *a == *b)
 }
 
 func (m *Model) reconcileGateState(steps []ipc.StepResultInfo, oldFindings, findings map[types.StepName]string) {
@@ -346,14 +360,11 @@ func (m Model) reviewRetryError() error {
 	return m.reviewDiffErr
 }
 
-func (m *Model) updateStepStatus(name types.StepName, status types.StepStatus) {
+func (m *Model) updateStepStatus(name types.StepName, status types.StepStatus, at *int64) {
 	for i := range m.steps {
 		if m.steps[i].StepName == name {
 			m.steps[i].Status = status
-			if status == types.StepStatusRunning || status == types.StepStatusFixing {
-				now := time.Now().Unix()
-				m.steps[i].LastActivityAt = &now
-			}
+			m.steps[i].LastActivityAt = at
 			if status != types.StepStatusAwaitingApproval && status != types.StepStatusFixReview {
 				delete(m.yoloAnswered, name)
 			}
@@ -365,19 +376,15 @@ func (m *Model) updateStepStatus(name types.StepName, status types.StepStatus) {
 	}
 }
 
-func (m *Model) setStepActivity(name types.StepName, at int64, activity *string) {
+func (m *Model) setStepActivity(name types.StepName, at int64) {
 	for i := range m.steps {
 		if m.steps[i].StepName != name {
 			continue
 		}
-		if m.steps[i].LastActivityAt != nil && *m.steps[i].LastActivityAt > at {
+		if !activeStepStatus(m.steps[i].Status) || (m.steps[i].LastActivityAt != nil && *m.steps[i].LastActivityAt > at) {
 			return
 		}
 		m.steps[i].LastActivityAt = &at
-		if activity != nil {
-			value := *activity
-			m.steps[i].LastActivity = &value
-		}
 		return
 	}
 }

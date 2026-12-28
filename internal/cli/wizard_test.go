@@ -628,7 +628,7 @@ func TestAwaitDaemonRunRegistration_UsesNMHomeInTimeoutError(t *testing.T) {
 	}
 }
 
-func TestAwaitDaemonRunRegistration_SurfacesNotifyPushFailure(t *testing.T) {
+func TestAwaitDaemonRunRegistration_DoesNotAttributeUnrelatedFailure(t *testing.T) {
 	nmHome := makeSocketSafeTempDir(t)
 	t.Setenv("NM_HOME", nmHome)
 
@@ -656,7 +656,7 @@ func TestAwaitDaemonRunRegistration_SurfacesNotifyPushFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	const failure = "no runnable agent found for configured agent copilot"
-	if err := os.WriteFile(logPath, []byte("[2026-12-28T08:00:00] notify-push failed for refs/heads/feat/missing (exit 1)\n"+failure+"\n\n"), 0o644); err != nil {
+	if err := os.WriteFile(logPath, []byte("[2026-12-28T08:00:00] notify-push failed for refs/heads/feat/other (exit 1)\n"+failure+"\n\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -664,7 +664,7 @@ func TestAwaitDaemonRunRegistration_SurfacesNotifyPushFailure(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected timeout error")
 	}
-	if !strings.Contains(err.Error(), failure) {
-		t.Fatalf("timeout error should include the recorded registration failure, got: %v", err)
+	if !strings.Contains(err.Error(), logPath) || strings.Contains(err.Error(), failure) {
+		t.Fatalf("timeout should point to the log without quoting another push's failure: %v", err)
 	}
 }

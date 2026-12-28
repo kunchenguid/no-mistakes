@@ -19,8 +19,8 @@ func TestPipelineView_CompactNoConnectors(t *testing.T) {
 		{StepName: types.StepTest, Status: types.StepStatusRunning},
 		{StepName: types.StepLint, Status: types.StepStatusPending},
 	}
-	compact := stripANSI(renderPipelineView(run, steps, 80, 0, 25))
-	normal := stripANSI(renderPipelineView(run, steps, 80, 0, 40))
+	compact := stripANSI(renderPipelineView(run, steps, 80, 0, 25, nil))
+	normal := stripANSI(renderPipelineView(run, steps, 80, 0, 40, nil))
 	// Compact should have fewer lines than normal (no connector lines).
 	compactLines := len(strings.Split(compact, "\n"))
 	normalLines := len(strings.Split(normal, "\n"))
@@ -37,7 +37,7 @@ func TestPipelineView_NormalHasConnectors(t *testing.T) {
 		{StepName: types.StepTest, Status: types.StepStatusRunning},
 		{StepName: types.StepLint, Status: types.StepStatusPending},
 	}
-	result := stripANSI(renderPipelineView(run, steps, 80, 0, 40))
+	result := stripANSI(renderPipelineView(run, steps, 80, 0, 40, nil))
 	lines := strings.Split(result, "\n")
 	connectorCount := 0
 	for _, line := range lines {
@@ -160,7 +160,7 @@ func TestModel_View_StackedLogBoxFillsRemainingHeight(t *testing.T) {
 		m.logs = append(m.logs, fmt.Sprintf("log line %d", i))
 	}
 
-	pipelineView := renderPipelineView(run, m.stepsWithRunningElapsed(), m.width, 0, m.height)
+	pipelineView := renderPipelineView(run, m.stepsWithRunningElapsed(), m.width, 0, m.height, nil)
 	footer := renderFooter(false, false, false, false, run, "", m.width)
 	expectedLogLines := m.height - sectionsHeight([]string{pipelineView}, 2) - 2 - lipgloss.Height(footer) - 2
 	if expectedLogLines <= 5 {

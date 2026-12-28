@@ -32,7 +32,7 @@ func TestShutdownRefusesActiveAgentPeer(t *testing.T) {
 		t.Fatalf("start step: %v", err)
 	}
 	pid := os.Getpid()
-	if err := database.SetStepAgentActivity(step.ID, "agent started", &pid); err != nil {
+	if _, err := database.SetStepAgentActivity(step.ID, "agent started", &pid); err != nil {
 		t.Fatalf("set agent pid: %v", err)
 	}
 
@@ -78,7 +78,7 @@ func TestUpdateClosingIssueRefsRefusesActiveAgentPeer(t *testing.T) {
 		t.Fatalf("start step: %v", err)
 	}
 	pid := os.Getpid()
-	if err := database.SetStepAgentActivity(step.ID, "agent started", &pid); err != nil {
+	if _, err := database.SetStepAgentActivity(step.ID, "agent started", &pid); err != nil {
 		t.Fatalf("set agent pid: %v", err)
 	}
 
