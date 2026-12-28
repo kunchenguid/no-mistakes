@@ -98,9 +98,8 @@ func attachRun(ctx context.Context, w io.Writer, runID string, rootDefault bool,
 		if rootDefault && runID == "" && repo != nil && state != nil && (autoYes || interactive) {
 			startedViaWizard = true
 			const registrationWait = 5 * time.Second
-			// waitFn blocks inside the wizard's alt screen until the daemon
-			// has the run registered, so the handoff to runTUI below is
-			// seamless rather than flashing the pre-wizard terminal.
+			// Keep the wizard's alt screen open while looking for an active run
+			// so the handoff to runTUI does not flash the pre-wizard terminal.
 			waitFn := func(ctx context.Context, branch string) error {
 				return awaitDaemonRunRegistration(ctx, client, p, repo.ID, branch, registrationWait)
 			}
