@@ -385,8 +385,8 @@ func (rv runView) activeRows() []activeStepRow {
 			continue
 		}
 		status := s.Status
-		stalled := s.LastActivityAt != nil && s.QuietWarning > 0 &&
-			elapsedSince(*s.LastActivityAt, now) >= s.QuietWarning && !(rv.CIReady && s.Name == string(types.StepCI))
+		stalled := s.LastActivityAt != nil &&
+			display.StepStalled(types.StepName(s.Name), elapsedSince(*s.LastActivityAt, now), s.QuietWarning)
 		if stalled {
 			status = "stalled"
 		}

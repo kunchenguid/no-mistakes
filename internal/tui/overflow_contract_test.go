@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/kunchenguid/no-mistakes/internal/branchsync"
 	"github.com/kunchenguid/no-mistakes/internal/ipc"
 	"github.com/kunchenguid/no-mistakes/internal/types"
 )
@@ -460,6 +461,29 @@ func TestTUIOverflow_ReconciliationRequestsCoalesce(t *testing.T) {
 	}
 	if follow == nil {
 		t.Fatal("the deferred follow-up reconciliation was never issued")
+	}
+}
+
+func TestTUICachedSyncIgnoresOutputFrames(t *testing.T) {
+	m := ciRunningModel(false)
+	m.syncService = &branchsync.Service{WorkDir: t.TempDir()}
+	m.branchSync = &branchsync.State{}
+	at, step, content := int64(42), types.StepCI, "agent output\n"
+	for _, event := range []ipc.Event{
+		{Type: ipc.EventStepActivity, StepName: &step, LastActivityAt: &at, StateRev: 1},
+		{Type: ipc.EventLogChunk, StepName: &step, Content: &content},
+	} {
+		updated, _ := m.Update(eventMsg{event: event, subscriptionID: m.subscriptionID})
+		m = updated.(Model)
+		if m.branchSync == nil {
+			t.Fatalf("%s must not invalidate the cached branch-sync state", event.Type)
+		}
+	}
+	updated, _ := m.Update(eventMsg{
+		event: ipc.Event{Type: ipc.EventRunUpdated, StateRev: 2}, subscriptionID: m.subscriptionID,
+	})
+	if updated.(Model).branchSync != nil {
+		t.Fatal("a run state transition should still refresh cached branch sync")
 	}
 }
 

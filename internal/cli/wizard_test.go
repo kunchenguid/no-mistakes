@@ -582,7 +582,7 @@ func TestAwaitDaemonRunRegistration_ErrorsWhenNoRunAppears(t *testing.T) {
 
 	// Use a short timeout - no run will ever register because nothing
 	// triggers one.
-	err = awaitDaemonRunRegistration(context.Background(), client, "no-such-repo", "feat/missing", 200*time.Millisecond)
+	err = awaitDaemonRunRegistration(context.Background(), client, "no-such-repo", "feat/missing", 200*time.Millisecond, snapshotNotifyPushLog(filepath.Join(p.RepoDir("no-such-repo"), "notify-push.log")))
 	if err == nil {
 		t.Fatal("expected error when no run registers within the timeout")
 	}
@@ -614,7 +614,7 @@ func TestAwaitDaemonRunRegistration_UsesNMHomeInTimeoutError(t *testing.T) {
 	}
 	defer client.Close()
 
-	err = awaitDaemonRunRegistration(context.Background(), client, "repo123", "feat/missing", 200*time.Millisecond)
+	err = awaitDaemonRunRegistration(context.Background(), client, "repo123", "feat/missing", 200*time.Millisecond, snapshotNotifyPushLog(filepath.Join(p.RepoDir("repo123"), "notify-push.log")))
 	if err == nil {
 		t.Fatal("expected timeout error")
 	}
@@ -628,7 +628,7 @@ func TestAwaitDaemonRunRegistration_UsesNMHomeInTimeoutError(t *testing.T) {
 	}
 }
 
-func TestAwaitDaemonRunRegistration_DoesNotAttributeUnrelatedFailure(t *testing.T) {
+func TestAwaitDaemonRunRegistration_QuotesOnlyNewMatchingFailure(t *testing.T) {
 	nmHome := makeSocketSafeTempDir(t)
 	t.Setenv("NM_HOME", nmHome)
 
@@ -655,16 +655,56 @@ func TestAwaitDaemonRunRegistration_DoesNotAttributeUnrelatedFailure(t *testing.
 	if err := os.MkdirAll(filepath.Dir(logPath), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	const failure = "no runnable agent found for configured agent copilot"
-	if err := os.WriteFile(logPath, []byte("[2026-12-28T08:00:00] notify-push failed for refs/heads/feat/other (exit 1)\n"+failure+"\n\n"), 0o644); err != nil {
+	entry := func(ref, text string) string {
+		return "[2026-12-28T08:00:00] notify-push failed for refs/heads/" + ref + " (exit 1)\n" + text + "\n\n"
+	}
+	const staleOther = "stale different-branch failure"
+	const staleSame = "stale same-branch failure"
+	const newOther = "new different-branch failure"
+	const newSame = "no runnable agent found for configured agent copilot"
+	for _, withMatch := range []bool{false, true} {
+		if err := os.WriteFile(logPath, []byte(entry("feat/other", staleOther)+entry("feat/missing", staleSame)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		baseline := snapshotNotifyPushLog(logPath)
+		f, err := os.OpenFile(logPath, os.O_WRONLY|os.O_APPEND, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		appended := ""
+		if withMatch {
+			appended = entry("feat/missing", newSame)
+		}
+		_, err = f.WriteString(appended + entry("feat/missing-other", newOther))
+		closeErr := f.Close()
+		if err != nil || closeErr != nil {
+			t.Fatalf("append log: write=%v close=%v", err, closeErr)
+		}
+		err = awaitDaemonRunRegistration(context.Background(), client, "repo123", "feat/missing", 200*time.Millisecond, baseline)
+		if err == nil || !strings.Contains(err.Error(), logPath) {
+			t.Fatalf("expected timeout with log path, got %v", err)
+		}
+		for _, unrelated := range []string{staleOther, staleSame, newOther} {
+			if strings.Contains(err.Error(), unrelated) {
+				t.Fatalf("timeout attributed an unrelated failure: %v", err)
+			}
+		}
+		if strings.Contains(err.Error(), newSame) != withMatch {
+			t.Fatalf("matching diagnostic should be present only when appended; withMatch=%v, got %v", withMatch, err)
+		}
+	}
+}
+
+func TestNotifyPushLogBoundsFailureExcerpt(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "notify-push.log")
+	baseline := snapshotNotifyPushLog(logPath)
+	body := "new matching failure: " + strings.Repeat("a", 2000) + " do not show the full body"
+	record := "[2026-12-28T08:00:00] notify-push failed for refs/heads/feat/missing (exit 1)\n" + body + "\n\n"
+	if err := os.WriteFile(logPath, []byte(record), 0o644); err != nil {
 		t.Fatal(err)
 	}
-
-	err = awaitDaemonRunRegistration(context.Background(), client, "repo123", "feat/missing", 200*time.Millisecond)
-	if err == nil {
-		t.Fatal("expected timeout error")
-	}
-	if !strings.Contains(err.Error(), logPath) || strings.Contains(err.Error(), failure) {
-		t.Fatalf("timeout should point to the log without quoting another push's failure: %v", err)
+	got := baseline.failureExcerpt("feat/missing")
+	if !strings.HasPrefix(got, "new matching failure: ") || !strings.HasSuffix(got, "…") || len([]rune(got)) > 1200 {
+		t.Fatalf("expected a bounded excerpt from the new log, got %q", got)
 	}
 }

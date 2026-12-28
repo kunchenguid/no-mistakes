@@ -292,17 +292,17 @@ func TestActiveRowsUseOneClockAtQuietBoundary(t *testing.T) {
 	}
 }
 
-func TestActiveRowsRespectCIReadiness(t *testing.T) {
+func TestActiveRowsNeverMarkCIMonitorStalled(t *testing.T) {
 	last := time.Now().Add(-time.Hour).Unix()
-	rv := runView{CIReady: true, Steps: []stepView{{
-		Name: "ci", Status: "running", LastActivityAt: &last, QuietWarning: 10 * time.Minute,
-	}}}
-	if row := rv.activeRows()[0]; row.Status != "running" || strings.HasPrefix(row.LastActivity, "quiet ") {
-		t.Fatalf("ready CI should not be flagged as stalled: %#v", row)
-	}
-	rv.CIReady = false
-	if row := rv.activeRows()[0]; row.Status != "stalled" || !strings.HasPrefix(row.LastActivity, "quiet ") {
-		t.Fatalf("non-ready CI should use normal stall presentation: %#v", row)
+	for _, status := range []string{"running", "fixing"} {
+		for _, ready := range []bool{false, true} {
+			rv := runView{CIReady: ready, Steps: []stepView{{
+				Name: "ci", Status: status, LastActivityAt: &last, QuietWarning: 90 * time.Second,
+			}}}
+			if row := rv.activeRows()[0]; row.Status != status || strings.HasPrefix(row.LastActivity, "quiet ") {
+				t.Fatalf("CI ready=%v must keep %q, got %#v", ready, status, row)
+			}
+		}
 	}
 }
 

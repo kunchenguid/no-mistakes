@@ -273,7 +273,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		gapped := m.applyEvent(msg.event)
-		m.refreshCachedSync()
+		if msg.event.Type != ipc.EventStepActivity && msg.event.Type != ipc.EventLogChunk {
+			m.refreshCachedSync()
+		}
 		cmds := m.drainDiffFetches()
 		if gapped {
 			// The daemon coalesced at least one state transition away.

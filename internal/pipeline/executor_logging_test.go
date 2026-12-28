@@ -247,12 +247,14 @@ func TestExecutor_EmitsPersistedStepActivityEvents(t *testing.T) {
 			if _, err := sctx.Agent.Run(sctx.Ctx, agent.RunOpts{Prompt: "work", CWD: sctx.WorkDir}); err != nil {
 				t.Fatalf("agent run: %v", err)
 			}
-			sctx.RecordActivity("provider responded")
+			sctx.LogChunk("first chunk\n")
+			sctx.LogChunk("second chunk\n")
 			return &StepOutcome{ExitCode: 0}, nil
 		},
 	}
 
-	var sawOutput, sawStart, sawProgress bool
+	var sawStart bool
+	activity := make(map[int64]bool)
 	onEvent := func(e ipc.Event) {
 		if e.Type != ipc.EventStepActivity && e.Type != ipc.EventStepStarted {
 			return
@@ -266,14 +268,12 @@ func TestExecutor_EmitsPersistedStepActivityEvents(t *testing.T) {
 		}
 		if e.Type == ipc.EventStepStarted {
 			sawStart = true
-		}
-		if e.Type == ipc.EventStepActivity && steps[0].LastActivity != nil {
-			switch *steps[0].LastActivity {
-			case "codex producing output":
-				sawOutput = true
-			case "provider responded":
-				sawProgress = true
+		} else {
+			at := *e.LastActivityAt
+			if activity[at] {
+				t.Fatalf("multiple activity events for persisted second %d", at)
 			}
+			activity[at] = true
 		}
 	}
 
@@ -281,8 +281,26 @@ func TestExecutor_EmitsPersistedStepActivityEvents(t *testing.T) {
 	if err := exec.Execute(context.Background(), run, repo, workDir); err != nil {
 		t.Fatalf("execute: %v", err)
 	}
-	if !sawStart || !sawOutput || !sawProgress {
-		t.Fatalf("expected step start, output-only activity, and explicit progress; start=%v, output=%v, progress=%v", sawStart, sawOutput, sawProgress)
+	if !sawStart || len(activity) == 0 {
+		t.Fatalf("expected a step start and live activity; start=%v, timestamps=%v", sawStart, activity)
+	}
+}
+
+func TestExecutor_ActivityPublisherDeliversEachNewSecond(t *testing.T) {
+	database, p, run, repo := setupTest(t)
+	var emitted []int64
+	exec := NewExecutor(database, p, nil, nil, nil, func(e ipc.Event) {
+		if e.Type != ipc.EventStepActivity || e.LastActivityAt == nil {
+			t.Fatalf("invalid activity event: %#v", e)
+		}
+		emitted = append(emitted, *e.LastActivityAt)
+	})
+	publish := exec.stepActivityPublisher(run, repo, types.StepReview)
+	for _, at := range []int64{10, 10, 11, 10, 11, 12} {
+		publish(at)
+	}
+	if fmt.Sprint(emitted) != "[10 11 12]" {
+		t.Fatalf("want one event for each new second, got %v", emitted)
 	}
 }
 

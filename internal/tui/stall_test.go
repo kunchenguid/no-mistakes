@@ -77,9 +77,18 @@ func TestRenderPipelineView_StalledFixFitsNarrowBox(t *testing.T) {
 		ReportedFindings: 8, FixedFindings: 4,
 	}}
 	stalls := map[types.StepName]time.Duration{types.StepReview: 2*24*time.Hour + 3*time.Hour}
-	for _, width := range []int{32, 80} {
+	for _, tc := range []struct {
+		width, fixed, reported int
+		label                  string
+	}{
+		{32, 4, 8, "4/8 fixed"},
+		{32, 10, 12, "10/12"},
+		{80, 10, 12, "10/12 fixed"},
+	} {
+		width := tc.width
+		steps[0].FixedFindings, steps[0].ReportedFindings = tc.fixed, tc.reported
 		out := stripANSI(renderPipelineView(run, steps, width, 0, 40, stalls))
-		if !strings.Contains(out, "Review") || !strings.Contains(out, "stalled") || !strings.Contains(out, "4/8 fixed") {
+		if !strings.Contains(out, "Review") || !strings.Contains(out, "stalled") || !strings.Contains(out, tc.label) || (tc.label == "10/12" && strings.Contains(out, "10/12 fixed")) {
 			t.Fatalf("width %d must retain the step, stall marker, and fixed count:\n%s", width, out)
 		}
 		if width == 80 && !strings.Contains(out, "stalled 2d3h") {
@@ -118,7 +127,7 @@ func TestModelBufferedStepEventsDoNotRefreshStallClock(t *testing.T) {
 	}
 }
 
-func TestModelReadyCIIsNotStalled(t *testing.T) {
+func TestModelCIMonitorIsNotStalled(t *testing.T) {
 	old := time.Now().Add(-11 * time.Minute).Unix()
 	step := types.StepCI
 	m := NewModel("", nil, &ipc.RunInfo{
@@ -129,9 +138,10 @@ func TestModelReadyCIIsNotStalled(t *testing.T) {
 	if out := m.View(); strings.Contains(out, "stalled") || !strings.Contains(out, setTerminalTitle("✓ Checks passed")) {
 		t.Fatalf("ready CI must keep its readiness presentation:\n%s", out)
 	}
+	m.quietWarning = 90 * time.Second
 	ready := false
 	m.applyEvent(ipc.Event{Type: ipc.EventCIReadinessChanged, CIReady: &ready})
-	if out := m.View(); !strings.Contains(out, "CI stalled") || !strings.Contains(out, "- stalled ") {
-		t.Fatalf("non-ready CI should use normal stall presentation:\n%s", out)
+	if out := m.View(); strings.Contains(out, "stalled") || strings.Contains(out, "✓ Checks passed") || !strings.Contains(out, "Monitoring CI checks") {
+		t.Fatalf("pending CI should keep its monitoring presentation:\n%s", out)
 	}
 }

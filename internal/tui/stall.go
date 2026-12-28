@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/kunchenguid/no-mistakes/internal/config"
+	"github.com/kunchenguid/no-mistakes/internal/display"
 	"github.com/kunchenguid/no-mistakes/internal/paths"
 	"github.com/kunchenguid/no-mistakes/internal/types"
 )
@@ -34,12 +35,11 @@ func activeStepStatus(status types.StepStatus) bool {
 func (m Model) stalledSteps(now int64) map[types.StepName]time.Duration {
 	var stalled map[types.StepName]time.Duration
 	for _, step := range m.steps {
-		if !activeStepStatus(step.Status) || step.LastActivityAt == nil ||
-			(step.StepName == types.StepCI && m.run != nil && m.run.CIReady) {
+		if !activeStepStatus(step.Status) || step.LastActivityAt == nil {
 			continue
 		}
 		age := time.Duration(now-*step.LastActivityAt) * time.Second
-		if age >= m.quietWarning {
+		if display.StepStalled(step.StepName, age, m.quietWarning) {
 			if stalled == nil {
 				stalled = make(map[types.StepName]time.Duration)
 			}

@@ -3,6 +3,8 @@ package display
 import (
 	"fmt"
 	"time"
+
+	"github.com/kunchenguid/no-mistakes/internal/types"
 )
 
 func CompactDuration(d time.Duration) string {
@@ -16,4 +18,8 @@ func CompactDuration(d time.Duration) string {
 	default:
 		return fmt.Sprintf("%dd%dh", int(d.Hours())/24, int(d.Hours())%24)
 	}
+}
+
+func StepStalled(step types.StepName, age, quietWarning time.Duration) bool {
+	return step != types.StepCI && quietWarning > 0 && age >= quietWarning
 }

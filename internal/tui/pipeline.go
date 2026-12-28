@@ -162,9 +162,10 @@ func renderPipelineView(run *ipc.RunInfo, steps []ipc.StepResultInfo, width int,
 		}
 
 		line := style.Render(icon) + " " + label
-		fixedLabel := ""
+		fixedCount, fixedLabel := "", ""
 		if step.ReportedFindings > 0 && (step.FixedFindings > 0 || step.Status == types.StepStatusFixing) {
-			fixedLabel = dimStyle.Render(fmt.Sprintf("%d/%d fixed", step.FixedFindings, step.ReportedFindings))
+			fixedCount = fmt.Sprintf("%d/%d", step.FixedFindings, step.ReportedFindings)
+			fixedLabel = fixedCount + " fixed"
 		}
 		duration := ""
 		if step.DurationMS != nil {
@@ -174,9 +175,12 @@ func renderPipelineView(run *ipc.RunInfo, steps []ipc.StepResultInfo, width int,
 			const stallLabel = " - stalled"
 			leftWidth := contentWidth
 			if fixedLabel != "" {
-				rightWidth := lipgloss.Width(fixedLabel) + 1
-				if lipgloss.Width(line)+len(stallLabel)+rightWidth <= contentWidth {
-					leftWidth -= rightWidth
+				available := contentWidth - lipgloss.Width(line) - len(stallLabel) - 1
+				if len(fixedLabel) > available {
+					fixedLabel = fixedCount
+				}
+				if len(fixedLabel) <= available {
+					leftWidth -= len(fixedLabel) + 1
 				} else {
 					fixedLabel = ""
 				}
@@ -214,7 +218,7 @@ func renderPipelineView(run *ipc.RunInfo, steps []ipc.StepResultInfo, width int,
 			}
 		}
 		if fixedLabel != "" {
-			line = appendRightLabel(line, fixedLabel, contentWidth)
+			line = appendRightLabel(line, dimStyle.Render(fixedLabel), contentWidth)
 		}
 
 		b.WriteString(line)

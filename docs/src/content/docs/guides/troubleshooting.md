@@ -334,7 +334,7 @@ Use `no-mistakes axi abort` only when you mean to cancel the whole active run.
 
 Symptom: `no-mistakes axi status` shows an active step with status `stalled` and `last_activity` prefixed by `quiet`; the TUI replaces the step's spinner with `stalled <duration>`; or a review/test/lint step appears to run for longer than expected.
 
-`stalled` and `quiet` mean the step has not recorded activity (a step-log line, native-agent lifecycle event, or successful CI monitor poll) for longer than [`step_quiet_warning`](/no-mistakes/reference/global-config/#step_quiet_warning).
+`stalled` and `quiet` mean the step has not recorded activity (a step-log line or native-agent lifecycle event) for longer than [`step_quiet_warning`](/no-mistakes/reference/global-config/#step_quiet_warning).
 It is only a liveness signal.
 It does not cancel the step, fail the run, or mean the pipeline is safe to bypass.
 New activity clears the stalled presentation.

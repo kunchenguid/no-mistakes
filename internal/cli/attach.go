@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/kunchenguid/no-mistakes/internal/daemon"
@@ -97,11 +98,13 @@ func attachRun(ctx context.Context, w io.Writer, runID string, rootDefault bool,
 		interactive := terminalInteractive()
 		if rootDefault && runID == "" && repo != nil && state != nil && (autoYes || interactive) {
 			startedViaWizard = true
+			const registrationWait = 5 * time.Second
+			pushLog := snapshotNotifyPushLog(filepath.Join(p.RepoDir(repo.ID), "notify-push.log"))
 			// waitFn blocks inside the wizard's alt screen until the daemon
 			// has the run registered, so the handoff to runTUI below is
 			// seamless rather than flashing the pre-wizard terminal.
 			waitFn := func(ctx context.Context, branch string) error {
-				return awaitDaemonRunRegistration(ctx, client, repo.ID, branch, 5*time.Second)
+				return awaitDaemonRunRegistration(ctx, client, repo.ID, branch, registrationWait, pushLog)
 			}
 			var res wizard.Result
 			var wErr error
@@ -118,12 +121,12 @@ func attachRun(ctx context.Context, w io.Writer, runID string, rootDefault bool,
 				return wErr
 			}
 			if res.Success {
-				run, err = waitForActiveRun(ctx, client, repo.ID, res.TargetBranch, 5*time.Second)
+				run, err = waitForActiveRun(ctx, client, repo.ID, res.TargetBranch, registrationWait)
 				if err != nil {
 					return fmt.Errorf("wait for active run: %w", err)
 				}
 				if autoYes && run == nil {
-					return fmt.Errorf("no active run appeared after pushing %q", res.TargetBranch)
+					return pushLog.registrationTimeout(res.TargetBranch, registrationWait)
 				}
 			}
 			if run == nil {

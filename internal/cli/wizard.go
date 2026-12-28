@@ -3,9 +3,12 @@ package cli
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"strings"
 	"sync"
 	"time"
 
@@ -317,19 +320,82 @@ func (discardWriter) Write(p []byte) (int, error) { return len(p), nil }
 // probably didn't fire (e.g. core.hookspath poisoning from husky, see
 // issue #122) or the daemon isn't receiving events. Surfacing this as an
 // error prevents the wizard from silently declaring success.
-func awaitDaemonRunRegistration(ctx context.Context, client *ipc.Client, repoID, branch string, timeout time.Duration) error {
+func awaitDaemonRunRegistration(ctx context.Context, client *ipc.Client, repoID, branch string, timeout time.Duration, pushLog notifyPushLog) error {
 	run, err := waitForActiveRun(ctx, client, repoID, branch, timeout)
 	if err != nil {
 		return err
 	}
 	if run == nil {
-		logPath := filepath.Join("~/.no-mistakes", "repos", repoID+".git", "notify-push.log")
-		if p, pathErr := paths.New(); pathErr == nil {
-			logPath = filepath.Join(p.RepoDir(repoID), "notify-push.log")
-		}
-		return fmt.Errorf("daemon did not register a pipeline run for %q within %s - the gate hook may not have fired (check %s and that the daemon is running)", branch, timeout, logPath)
+		return pushLog.registrationTimeout(branch, timeout)
 	}
 	return nil
+}
+
+type notifyPushLog struct {
+	path   string
+	before os.FileInfo
+	offset int64
+}
+
+func snapshotNotifyPushLog(path string) notifyPushLog {
+	log := notifyPushLog{path: path}
+	info, err := os.Stat(path)
+	switch {
+	case err == nil && info.Mode().IsRegular():
+		log.before, log.offset = info, info.Size()
+	case !os.IsNotExist(err):
+		log.offset = -1
+	}
+	return log
+}
+
+var notifyPushFailureHeader = regexp.MustCompile(`^\[(?:[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}|unknown)\] notify-push failed for (\S+) \(exit [1-9][0-9]*\)$`)
+
+func (log notifyPushLog) failureExcerpt(branch string) string {
+	if log.offset < 0 {
+		return ""
+	}
+	f, err := os.Open(log.path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() <= log.offset || (log.before != nil && !os.SameFile(log.before, info)) {
+		return ""
+	}
+	const maxReadBytes = 16 * 1024
+	data, err := io.ReadAll(io.NewSectionReader(f, log.offset, min(maxReadBytes, info.Size()-log.offset)))
+	if err != nil {
+		return ""
+	}
+	ref := "refs/heads/" + branch
+	var excerpt string
+	rest := strings.ReplaceAll(string(data), "\r\n", "\n")
+	for {
+		record, next, complete := strings.Cut(rest, "\n\n")
+		if !complete {
+			break
+		}
+		rest = next
+		header, body, _ := strings.Cut(record, "\n")
+		if match := notifyPushFailureHeader.FindStringSubmatch(header); match != nil && match[1] == ref {
+			excerpt = strings.TrimSpace(body)
+		}
+	}
+	const maxRunes = 1200
+	if runes := []rune(excerpt); len(runes) > maxRunes {
+		excerpt = string(runes[:maxRunes-1]) + "…"
+	}
+	return excerpt
+}
+
+func (log notifyPushLog) registrationTimeout(branch string, timeout time.Duration) error {
+	message := fmt.Sprintf("daemon did not register a pipeline run for %q within %s - the gate hook may not have fired (check %s and that the daemon is running)", branch, timeout, log.path)
+	if failure := log.failureExcerpt(branch); failure != "" {
+		message += "; notify-push failure: " + failure
+	}
+	return fmt.Errorf("%s", message)
 }
 
 // waitForActiveRun polls the daemon until an active run appears for the given

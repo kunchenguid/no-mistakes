@@ -1564,11 +1564,12 @@ func (e *Executor) executeStep(ctx context.Context, step Step, sr *db.StepResult
 			userIntentSource = *run.IntentSource
 		}
 	}
+	publishActivity := e.stepActivityPublisher(run, repo, stepName)
 	recordActivity := func(text string) {
 		if at, dbErr := e.db.TouchStepActivity(sr.ID, text); dbErr != nil {
 			slog.Warn("failed to touch step activity in db", "step", stepName, "error", dbErr)
 		} else {
-			e.emitStepActivity(run, repo, stepName, at)
+			publishActivity(at)
 		}
 	}
 	lastLogActivityAt := time.Time{}
@@ -1614,13 +1615,13 @@ func (e *Executor) executeStep(ctx context.Context, step Step, sr *db.StepResult
 			if at, dbErr := e.db.SetStepAgentActivity(sr.ID, text, &pid); dbErr != nil {
 				slog.Warn("failed to set step agent activity in db", "step", stepName, "error", dbErr)
 			} else {
-				e.emitStepActivity(run, repo, stepName, at)
+				publishActivity(at)
 			}
 		case agent.LifecyclePhaseExit:
 			if at, dbErr := e.db.SetStepAgentActivity(sr.ID, text, nil); dbErr != nil {
 				slog.Warn("failed to set step agent activity in db", "step", stepName, "error", dbErr)
 			} else {
-				e.emitStepActivity(run, repo, stepName, at)
+				publishActivity(at)
 			}
 		case agent.LifecyclePhaseActivity:
 			// Subprocess liveness, not narrative: record that the agent is still
@@ -1760,7 +1761,6 @@ func (e *Executor) executeStep(ctx context.Context, step Step, sr *db.StepResult
 			fmt.Fprintln(logFile, text)
 			touchLogActivity(text, true)
 		},
-		RecordActivity:     recordActivity,
 		CIReadinessChanged: ciReadinessChanged,
 		CIWake:             ciWake,
 		MarkRunning:        markRunning,
@@ -3323,14 +3323,24 @@ func (e *Executor) emitLogChunk(run *db.Run, repo *db.Repo, stepName types.StepN
 	})
 }
 
-func (e *Executor) emitStepActivity(run *db.Run, repo *db.Repo, stepName types.StepName, at int64) {
-	e.onEvent(ipc.Event{
-		Type:           ipc.EventStepActivity,
-		RunID:          run.ID,
-		RepoID:         repo.ID,
-		StepName:       &stepName,
-		LastActivityAt: &at,
-	})
+func (e *Executor) stepActivityPublisher(run *db.Run, repo *db.Repo, stepName types.StepName) func(int64) {
+	var mu sync.Mutex
+	var last int64
+	return func(at int64) {
+		mu.Lock()
+		defer mu.Unlock()
+		if at <= last {
+			return
+		}
+		last = at
+		e.onEvent(ipc.Event{
+			Type:           ipc.EventStepActivity,
+			RunID:          run.ID,
+			RepoID:         repo.ID,
+			StepName:       &stepName,
+			LastActivityAt: &at,
+		})
+	}
 }
 
 func (e *Executor) telemetryAgentName() string {
