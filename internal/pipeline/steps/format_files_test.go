@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/kunchenguid/no-mistakes/internal/agent"
@@ -91,6 +92,45 @@ commands:
 			}
 			if gitCmd(t, dir, "rev-parse", "HEAD^") != head || gitCmd(t, dir, "rev-parse", "HEAD") != sctx.Run.HeadSHA || gitCmd(t, dir, "status", "--porcelain") != "" {
 				t.Error("expected one recorded fixer commit and a clean worktree")
+			}
+		})
+	}
+}
+
+func TestFormatFilesRunsWindowsBatchFormatter(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows batch fixture")
+	}
+	t.Parallel()
+	bin := t.TempDir()
+	script := strings.Join([]string{"@echo off", `>"%~f1" echo formatted`, ""}, "\r\n")
+	formatter := filepath.Join(bin, "formatter.cmd")
+	if err := os.WriteFile(formatter, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, command string }{
+		{"absolute path", formatter},
+		{"bare name on PATH", "formatter"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, base, head := setupGitRepo(t)
+			gitCmd(t, dir, "checkout", "--detach", head)
+			sctx := newTestContextWithDBRecords(t, &mockAgent{name: "test"}, dir, base, head, config.Commands{FormatFiles: tc.command})
+			sctx.Env = []string{"PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH")}
+			sctx.Fixing = true
+			var logs []string
+			sctx.Log = func(line string) { logs = append(logs, line) }
+			if _, err := executeFixMode(sctx, types.StepReview, fixExecutionOptions{RunAgent: func(agent.RunOpts) (*agent.Result, error) {
+				writeFile(t, dir, "feature.txt", "malformed")
+				return &agent.Result{Output: json.RawMessage(`{"summary":"repair feature"}`)}, nil
+			}}); err != nil {
+				t.Fatal(err)
+			}
+			if got := gitCmd(t, dir, "show", "HEAD:feature.txt"); got != "formatted" {
+				t.Errorf("fixer commit contains %q, want formatted; logs = %q", got, logs)
+			}
+			if gitCmd(t, dir, "rev-parse", "HEAD^") != head || gitCmd(t, dir, "status", "--porcelain") != "" {
+				t.Error("expected one fixer commit and a clean worktree")
 			}
 		})
 	}
