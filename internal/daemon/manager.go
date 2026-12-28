@@ -219,11 +219,18 @@ func (m *RunManager) prepareRecoveredRun(ctx context.Context, run *db.Run) (*rec
 		return nil, err
 	}
 	workDir := worktrees.RecordedDir(m.paths, run.WorktreePath(), repo.ID, run.ID)
-	if info, err := os.Stat(workDir); err != nil || !info.IsDir() {
+	info, err := os.Stat(workDir)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("inspect worktree: %w", err)
+	}
+	if err != nil || !info.IsDir() {
 		return nil, fmt.Errorf("worktree is missing")
 	}
 	headSHA, err := git.HeadSHA(ctx, workDir)
-	if err != nil || headSHA != run.HeadSHA {
+	if err != nil {
+		return nil, fmt.Errorf("read worktree head: %w", err)
+	}
+	if headSHA != run.HeadSHA {
 		return nil, fmt.Errorf("worktree head does not match run head")
 	}
 	gateDir := m.paths.RepoDir(repo.ID)

@@ -2,9 +2,11 @@ package daemon
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -281,5 +283,85 @@ func TestRecoverOnStartup_NamesTheFetchFailureInsteadOfACrash(t *testing.T) {
 	}
 	if runErr, stepErr := failedErrors(executing.ID); runErr != crash || stepErr != crash {
 		t.Errorf("executing run errors = %q / %q, want %q", runErr, stepErr, crash)
+	}
+}
+
+// TestRecoverableParkedRuns_RefusalNamesTheUnderlyingFailure keeps a failed
+// read distinct from the state it was checking: a worktree, head, or round
+// history that could not be read is not reported as missing or mismatched.
+func TestRecoverableParkedRuns_RefusalNamesTheUnderlyingFailure(t *testing.T) {
+	replaceWorktree := func(t *testing.T, workDir string, create func() error) {
+		t.Helper()
+		if err := os.RemoveAll(workDir); err != nil {
+			t.Fatal(err)
+		}
+		if err := create(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const missing = "worktree is missing"
+	const mismatch = "worktree head does not match run head"
+	const noRound = "recovered approval gate has no complete round"
+	for _, tc := range []struct {
+		name    string
+		arrange func(t *testing.T, p *paths.Paths, d *db.DB, run *db.Run, workDir string)
+		want    string
+		reject  string
+	}{
+		{"worktree absent", func(t *testing.T, _ *paths.Paths, _ *db.DB, _ *db.Run, workDir string) {
+			replaceWorktree(t, workDir, func() error { return nil })
+		}, missing, ""},
+		{"worktree is a file", func(t *testing.T, _ *paths.Paths, _ *db.DB, _ *db.Run, workDir string) {
+			replaceWorktree(t, workDir, func() error { return os.WriteFile(workDir, nil, 0o644) })
+		}, missing, ""},
+		{"worktree cannot be inspected", func(t *testing.T, _ *paths.Paths, _ *db.DB, _ *db.Run, workDir string) {
+			if runtime.GOOS == "windows" {
+				t.Skip("needs a symlink loop")
+			}
+			replaceWorktree(t, workDir, func() error { return os.Symlink(workDir, workDir) })
+		}, "too many", missing},
+		{"head cannot be read", func(t *testing.T, _ *paths.Paths, _ *db.DB, _ *db.Run, workDir string) {
+			if err := os.WriteFile(filepath.Join(workDir, ".git"), []byte("gitdir: "+filepath.Join(workDir, "gone")+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}, "exit status 128", mismatch},
+		{"head moved", func(t *testing.T, _ *paths.Paths, d *db.DB, run *db.Run, _ string) {
+			if err := d.UpdateRunHeadSHA(run.ID, strings.Repeat("a", 40)); err != nil {
+				t.Fatal(err)
+			}
+		}, mismatch, ""},
+		{"rounds cannot be read", func(t *testing.T, p *paths.Paths, _ *db.DB, _ *db.Run, _ string) {
+			raw, err := sql.Open("sqlite", p.DB()+"?_pragma=busy_timeout(5000)")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer raw.Close()
+			if _, err := raw.Exec("DROP TABLE step_rounds"); err != nil {
+				t.Fatal(err)
+			}
+		}, "step_rounds", noRound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, d := newParkedRunEnv(t)
+			m := NewRunManager(d, p, func() []pipeline.Step {
+				return []pipeline.Step{&mockApprovalStep{name: types.StepDocument}, &mockPassStep{name: types.StepLint}}
+			})
+			t.Cleanup(m.Shutdown)
+			repo, head := setupTestGitRepo(t, p, d, "recovery-refusal")
+			run := insertParkedQueueTestRun(t, p, d, repo, "feature/parked", head)
+			tc.arrange(t, p, d, run, p.WorktreeDir(repo.ID, run.ID))
+
+			plans, refused := m.recoverableParkedRuns(context.Background())
+			if len(plans) != 0 {
+				t.Fatalf("recoverable plans = %d, want the run refused", len(plans))
+			}
+			reason := refused[run.ID]
+			if !strings.Contains(reason, tc.want) {
+				t.Errorf("refusal = %q, want it to contain %q", reason, tc.want)
+			}
+			if tc.reject != "" && strings.Contains(reason, tc.reject) {
+				t.Errorf("refusal = %q, want no %q", reason, tc.reject)
+			}
+		})
 	}
 }
