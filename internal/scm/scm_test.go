@@ -109,8 +109,19 @@ func TestDetectProvider_SSHHostNameIsAnAddress(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("GH_CONFIG_DIR", ghDir)
-	t.Setenv("GLAB_CONFIG_DIR", t.TempDir())
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("TEA_CONFIG_DIR", "")
+	writeGlabConfig(t, `hosts:
+    192.0.2.40:
+        token: xxx
+        api_host: 192.0.2.40
+`)
+	writeTeaConfig(t, `logins:
+    - name: work
+      url: https://192.0.2.50:3000
+      ssh_host: 192.0.2.50
+      user: someuser
+      token: xxx
+`)
 	t.Setenv("FORGEJO_BASE_URL", "")
 	t.Setenv("FORGEJO_SSH_DOMAIN", "")
 
@@ -128,6 +139,8 @@ func TestDetectProvider_SSHHostNameIsAnAddress(t *testing.T) {
 		{"codeberg.org pinned to an address", "git@codeberg.org:owner/repo.git", "217.197.84.140", "codeberg.org", ProviderForgejo},
 		{"configured address outranks a hosted name", "git@gitlab.com:group/repo.git", "192.0.2.20", "192.0.2.20", ProviderGitHub},
 		{"configured IPv6 address outranks a hosted name", "git@gitlab.com:group/repo.git", "2001:db8::20", "2001:db8::20", ProviderGitHub},
+		{"glab-only address outranks a hosted name", "git@github.com:owner/repo.git", "192.0.2.40", "192.0.2.40", ProviderGitLab},
+		{"tea-only address outranks a hosted name", "git@github.com:owner/repo.git", "192.0.2.50", "192.0.2.50", ProviderGitea},
 		{"gh-configured enterprise host pinned to an address", "git@ghe.example.com:org/repo.git", "192.0.2.10", "192.0.2.10", ProviderUnknown},
 		{"enterprise host pinned to a configured address", "git@ghe.example.com:org/repo.git", "192.0.2.20", "192.0.2.20", ProviderGitHub},
 		{"alias to a configured address", "git@work:org/repo.git", "192.0.2.20", "192.0.2.20", ProviderGitHub},

@@ -20,6 +20,7 @@ func isolateCLIConfigs(t *testing.T) {
 	t.Setenv("GLAB_CONFIG_DIR", t.TempDir())
 	t.Setenv("GH_CONFIG_DIR", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("TEA_CONFIG_DIR", "")
 }
 
 func fixedSSHHostname(hostname string) sshHostnameLookup {
