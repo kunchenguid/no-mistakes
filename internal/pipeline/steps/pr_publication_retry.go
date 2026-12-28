@@ -77,6 +77,10 @@ func updatePublicationPR(sctx *pipeline.StepContext, host scm.Host, pr *scm.PR, 
 			if !ok {
 				return nil, fmt.Errorf("cannot verify PR content before retrying update")
 			}
+			// Head verification may wait for propagation. Read the author's text afterwards.
+			if err := verifyPublishedPR(sctx, host, pr); err != nil {
+				return nil, err
+			}
 			current, err := reader.GetPRContent(sctx.Ctx, pr)
 			if err != nil {
 				return nil, err
@@ -86,9 +90,6 @@ func updatePublicationPR(sctx *pipeline.StepContext, host scm.Host, pr *scm.PR, 
 			}
 			if current != before {
 				return nil, fmt.Errorf("PR content changed before retrying update; refusing to overwrite newer text")
-			}
-			if err := verifyPublishedPR(sctx, host, pr); err != nil {
-				return nil, err
 			}
 		}
 		return host.UpdatePR(sctx.Ctx, pr, proposed)

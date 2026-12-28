@@ -154,3 +154,31 @@ func TestPRRetryCancellationAndOtherForges(t *testing.T) {
 		t.Fatalf("GitLab: calls=%d err=%v", calls, err)
 	}
 }
+
+type editingPRHost struct {
+	*retryPublicationHost
+	previous string
+}
+
+func (h *editingPRHost) VerifyPRHead(context.Context, *scm.PR, string, string) error {
+	h.calls = append(h.calls, "verify")
+	if h.previous != "" {
+		previous := h.previous
+		h.previous = ""
+		return &scm.PRHeadChangedError{HeadSHA: previous}
+	}
+	h.live.Body = "author edit while the head caught up"
+	return nil
+}
+
+func TestPRRetryProtectsEditDuringHeadVerification(t *testing.T) {
+	t.Parallel()
+	sctx, previous, _ := prLagPublishedContext(t, "new_run")
+	sctx.ForgeContext = &forgecontext.Context{Provider: scm.ProviderGitHub}
+	before := scm.PRContent{Body: "old"}
+	h := &editingPRHost{retryPublicationHost: &retryPublicationHost{live: before}, previous: previous}
+	_, err := updatePublicationPR(sctx, h, &scm.PR{BaseBranch: "main"}, before, scm.PRContent{Body: "new"})
+	if err == nil || h.live.Body != "author edit while the head caught up" || !slices.Equal(h.calls, []string{"update", "verify", "verify", "read"}) {
+		t.Fatalf("retry should preserve the edit: calls=%v live=%+v err=%v", h.calls, h.live, err)
+	}
+}
