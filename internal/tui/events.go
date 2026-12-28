@@ -100,7 +100,7 @@ func (m *Model) applyEvent(event ipc.Event) bool {
 
 	case ipc.EventStepActivity:
 		if event.RunID == m.runID && event.StepName != nil && event.LastActivityAt != nil {
-			m.setStepActivity(*event.StepName, *event.LastActivityAt)
+			m.noteStepActivity(*event.StepName, *event.LastActivityAt)
 		}
 
 	case ipc.EventStepCompleted:
@@ -219,13 +219,26 @@ func (m *Model) applySnapshot(run *ipc.RunInfo) bool {
 		return false
 	}
 	m.err = nil
+	sameRun := m.run != nil && run.ID == m.run.ID
+	if !sameRun {
+		m.observedActivity = make(map[types.StepName]int64)
+	}
 	steps := normalizePipelineSteps(run.ID, run.Status, run.Steps)
-	if m.run != nil && run.ID == m.run.ID && !run.Status.Terminal() {
+	if sameRun && !run.Status.Terminal() {
 		for i := range steps {
 			for _, old := range m.steps {
 				preserveStepActivity(&steps[i], old)
 			}
+			if activeStepStatus(steps[i].Status) {
+				if at, ok := m.observedActivity[steps[i].StepName]; ok && (steps[i].LastActivityAt == nil || at > *steps[i].LastActivityAt) {
+					t := at
+					steps[i].LastActivityAt = &t
+				}
+			}
 		}
+	}
+	if run.Status.Terminal() {
+		m.observedActivity = make(map[types.StepName]int64)
 	}
 	m.stateRev = run.StateRev
 	findings := make(map[types.StepName]string, len(steps))
@@ -365,6 +378,10 @@ func (m *Model) updateStepStatus(event ipc.Event, status types.StepStatus) {
 			step.Status = status
 			step.LastActivityAt = event.LastActivityAt
 			if activeStepStatus(status) {
+				if at, ok := m.observedActivity[name]; ok && (step.LastActivityAt == nil || at > *step.LastActivityAt) {
+					t := at
+					step.LastActivityAt = &t
+				}
 				step.RoundStartedAt = nil
 				if event.StepResultID != "" && event.RoundCount != nil {
 					step.ID = event.StepResultID
@@ -395,6 +412,21 @@ func (m *Model) setStepActivity(name types.StepName, at int64) {
 		m.steps[i].LastActivityAt = &at
 		return
 	}
+}
+
+// noteStepActivity records progress even before the matching active step row
+// reaches the model. A stream gap can hide a transition (or introduce a gate
+// row) while a heartbeat for the new execution is already arriving; retaining
+// the newest clock lets the following snapshot or transition consume it
+// instead of losing it.
+func (m *Model) noteStepActivity(name types.StepName, at int64) {
+	if m.observedActivity == nil {
+		m.observedActivity = make(map[types.StepName]int64)
+	}
+	if at > m.observedActivity[name] {
+		m.observedActivity[name] = at
+	}
+	m.setStepActivity(name, at)
 }
 
 func (m Model) hasStep(name types.StepName) bool {

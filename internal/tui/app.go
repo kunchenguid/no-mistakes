@@ -68,8 +68,9 @@ type Model struct {
 	logPartial          string // buffered partial line (no trailing newline yet)
 
 	// Timing.
-	stepStartTimes map[types.StepName]time.Time // when each step started running
-	quietWarning   time.Duration                // quiet threshold for the derived stalled presentation
+	stepStartTimes   map[types.StepName]time.Time // when each step started running
+	observedActivity map[types.StepName]int64     // newest progress clock seen in this run, even before the step row is active
+	quietWarning     time.Duration                // quiet threshold for the derived stalled presentation
 
 	// UI.
 	width            int
@@ -132,6 +133,7 @@ func NewModel(socketPath string, client *ipc.Client, run *ipc.RunInfo) Model {
 		findingInstructions: make(map[types.StepName]map[string]string),
 		addedFindings:       make(map[types.StepName][]types.Finding),
 		stepStartTimes:      make(map[types.StepName]time.Time),
+		observedActivity:    make(map[types.StepName]int64),
 		quietWarning:        defaultQuietWarning(),
 		syntheticSteps:      syntheticSteps,
 		yoloApproved:        make(map[types.StepName]bool),
@@ -273,8 +275,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		gapped := m.applyEvent(msg.event)
-		switch ipc.ClassOf(msg.event.Type) {
-		case ipc.ClassState, ipc.ClassControl:
+		if ipc.ClassOf(msg.event.Type) != ipc.ClassProgress {
 			m.refreshCachedSync()
 		}
 		cmds := m.drainDiffFetches()
@@ -309,6 +310,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.resubscribeTries = 0
 		}
 		cmds := m.drainDiffFetches()
+		if msg.err == nil {
+			cmds = append(cmds, m.startSpinnerIfNeeded())
+		}
 		// A gate only the snapshot carries gets no event to answer it.
 		if msg.err == nil && !m.done && !m.reconcileAgain {
 			cmds = append(cmds, m.maybeAutoApproveCmd())

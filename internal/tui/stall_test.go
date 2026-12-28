@@ -59,7 +59,7 @@ func TestModelProgressDuringGapRead(t *testing.T) {
 		wantFreshClock bool
 	}{
 		{"same execution", types.StepStatusFixing, 0, true},
-		{"missing fix transition", types.StepStatusFixReview, 41, false},
+		{"missing fix transition", types.StepStatusFixReview, 41, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			now := time.Now().Unix()
