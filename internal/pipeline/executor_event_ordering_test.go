@@ -55,6 +55,13 @@ func TestExecutor_StateEventsAreEmittedAfterTheirDatabaseWrite(t *testing.T) {
 						"%s(%s): event says %q but the row still says %q",
 						e.Type, *e.StepName, *e.Status, s.Status))
 				}
+				if e.Type == ipc.EventStepStarted {
+					rounds, err := database.GetRoundsByStep(s.ID)
+					if err != nil || e.RoundCount == nil || *e.RoundCount != len(rounds) || e.StepResultID != s.ID ||
+						e.RoundStartedAt == nil || s.RoundStartedAt == nil || *e.RoundStartedAt != *s.RoundStartedAt {
+						violations = append(violations, fmt.Sprintf("%s(%s): event lacks the persisted execution identity", e.Type, *e.StepName))
+					}
+				}
 			}
 			if !found {
 				violations = append(violations, fmt.Sprintf("%s: no row for step %s", e.Type, *e.StepName))

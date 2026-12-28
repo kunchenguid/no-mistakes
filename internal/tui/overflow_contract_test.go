@@ -1059,7 +1059,8 @@ func TestTUIOverflow_LateDiffFailureAfterGateLeavesIsIgnored(t *testing.T) {
 	m.drainDiffFetches()
 	requestID := m.stepDiffRequestID[types.StepReview]
 
-	m.updateStepStatus(types.StepReview, types.StepStatusCompleted, nil)
+	name := types.StepReview
+	m.updateStepStatus(ipc.Event{StepName: &name}, types.StepStatusCompleted)
 	updated, _ := m.Update(stepDiffMsg{
 		step: types.StepReview, err: fmt.Errorf("daemon gone"),
 		requestID: requestID, subscriptionID: m.subscriptionID,

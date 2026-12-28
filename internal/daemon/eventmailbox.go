@@ -17,10 +17,10 @@ import (
 //   - ClassActivity (log chunks) is droppable, and is the ONLY class ever
 //     dropped or evicted. Losing a log line cannot make a consumer render a
 //     state the daemon no longer holds.
-//   - ClassState is never silently lost. It is either delivered, or folded
+//   - ClassState and ClassProgress frames are either delivered or folded
 //     into a single sticky, coalescing gap signal that forces the subscriber
-//     to read authoritative state once. Folding is safe because every state
-//     event's payload is reconstructable from get_run.
+//     to read authoritative state once. Folded payload is reconstructable
+//     from get_run.
 //
 // Why a coalescing scalar and not a reserved slot: with a fixed bound, any
 // scheme that tries to preserve N distinct must-not-lose payloads fails at
@@ -55,7 +55,7 @@ type eventMailbox struct {
 
 	// Observability only; never affects delivery decisions.
 	droppedActivity uint64
-	coalescedState  uint64
+	coalescedEvents uint64
 
 	// signal is a capacity-1, data-free wakeup, so a publisher can always
 	// ping a waiting reader without blocking.
@@ -115,7 +115,7 @@ func (mb *eventMailbox) publish(e ipc.Event) {
 		return
 	}
 
-	// State (and any unrecognised type, which fails safe to state).
+	// State and progress (unrecognised types fail safe to state).
 	switch {
 	case mb.gap:
 		// A gap is already outstanding. Queuing a delta behind it would let
@@ -139,7 +139,7 @@ func (mb *eventMailbox) publish(e ipc.Event) {
 
 func (mb *eventMailbox) foldLocked(e ipc.Event) {
 	mb.gap = true
-	mb.coalescedState++
+	mb.coalescedEvents++
 	if e.StateRev > mb.gapRev {
 		mb.gapRev = e.StateRev
 	}
@@ -149,9 +149,9 @@ func (mb *eventMailbox) hasRoomLocked(size int) bool {
 	return len(mb.ring) < mailboxMaxEvents && mb.bytes+size <= mailboxMaxBytes
 }
 
-// evictActivityLocked frees room for a state frame by discarding queued
+// evictActivityLocked frees room for a state or progress frame by discarding queued
 // activity, oldest first. Only ClassActivity is ever evicted; a ring holding
-// nothing but state is left untouched and the caller folds into the gap.
+// only non-droppable frames is left untouched and the caller folds into the gap.
 func (mb *eventMailbox) evictActivityLocked(size int) {
 	for i := 0; i < len(mb.ring); {
 		if ipc.ClassOf(mb.ring[i].Type) != ipc.ClassActivity {
@@ -234,8 +234,8 @@ func (mb *eventMailbox) next(ctx context.Context) (ipc.Event, bool) {
 }
 
 // stats exposes mailbox occupancy for tests and diagnostics.
-func (mb *eventMailbox) stats() (queued, queuedBytes int, gapPending bool, droppedActivity, coalescedState uint64) {
+func (mb *eventMailbox) stats() (queued, queuedBytes int, gapPending bool, droppedActivity, coalescedEvents uint64) {
 	mb.mu.Lock()
 	defer mb.mu.Unlock()
-	return len(mb.ring), mb.bytes, mb.gap, mb.droppedActivity, mb.coalescedState
+	return len(mb.ring), mb.bytes, mb.gap, mb.droppedActivity, mb.coalescedEvents
 }

@@ -273,12 +273,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		gapped := m.applyEvent(msg.event)
-		if msg.event.Type != ipc.EventStepActivity && msg.event.Type != ipc.EventLogChunk {
+		switch ipc.ClassOf(msg.event.Type) {
+		case ipc.ClassState, ipc.ClassControl:
 			m.refreshCachedSync()
 		}
 		cmds := m.drainDiffFetches()
 		if gapped {
-			// The daemon coalesced at least one state transition away.
+			// The daemon coalesced at least one state or progress frame.
 			// Read authoritative state once instead of guessing.
 			cmds = append(cmds, m.reconcileCmd())
 		}

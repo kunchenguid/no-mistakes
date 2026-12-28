@@ -3247,8 +3247,17 @@ func (e *Executor) emitStepEventWithFindingsAndError(eventType ipc.EventType, ru
 			event.WorkScope = ipc.WorkScopeDocumentLintHousekeeping
 		}
 	}
-	stats, at := e.stepEventDetails(run.ID, stepName)
-	event.LastActivityAt = at
+	stats, step := e.stepEventDetails(run.ID, stepName)
+	if step != nil {
+		event.LastActivityAt = step.LastActivityAt
+		if step.Status == types.StepStatusRunning || step.Status == types.StepStatusFixing {
+			event.StepResultID = step.ID
+			event.RoundStartedAt = step.RoundStartedAt
+			if rounds, err := e.db.StepRoundStats(step.RoundsStepID()); err == nil {
+				event.RoundCount = &rounds.TotalRounds
+			}
+		}
+	}
 	if stats.ReportedFindings > 0 || stats.FixedFindings > 0 {
 		reported := stats.ReportedFindings
 		fixed := stats.FixedFindings
@@ -3283,7 +3292,7 @@ func (e *Executor) emitStepEventWithFindingsAndError(eventType ipc.EventType, ru
 	telemetry.Track("step", fields)
 }
 
-func (e *Executor) stepEventDetails(runID string, stepName types.StepName) (db.StepStats, *int64) {
+func (e *Executor) stepEventDetails(runID string, stepName types.StepName) (db.StepStats, *db.StepResult) {
 	steps, err := e.db.GetStepsByRun(runID)
 	if err != nil {
 		return db.StepStats{StepName: stepName}, nil
@@ -3294,9 +3303,9 @@ func (e *Executor) stepEventDetails(runID string, stepName types.StepName) (db.S
 		}
 		stats, err := e.db.StepFindingStats(step)
 		if err != nil {
-			return db.StepStats{StepName: stepName}, step.LastActivityAt
+			return db.StepStats{StepName: stepName}, step
 		}
-		return stats, step.LastActivityAt
+		return stats, step
 	}
 	return db.StepStats{StepName: stepName}, nil
 }

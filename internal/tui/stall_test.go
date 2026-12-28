@@ -34,14 +34,132 @@ func TestModelStepActivityReconcilesStallPresentation(t *testing.T) {
 	m.applyEvent(ipc.Event{
 		Type: ipc.EventStepActivity, RunID: m.runID, StepName: &step, LastActivityAt: &fresh, StateRev: 5,
 	})
-	if m.applySnapshot(&ipc.RunInfo{
+	if !m.applySnapshot(&ipc.RunInfo{
 		ID: m.runID, Status: types.RunRunning, SupportsStepActivity: true, StateRev: 4, Steps: []ipc.StepResultInfo{initial},
 	}) {
-		t.Fatal("snapshot sampled before the heartbeat must be rejected")
+		t.Fatal("progress from a revision-stamping daemon must not invalidate a snapshot")
 	}
 	if out := m.View(); strings.Contains(out, "stalled") || !strings.Contains(out, spinnerFrames[0]) {
 		t.Fatalf("an older snapshot must not undo fresh progress:\n%s", out)
 	}
+	m.applyEvent(ipc.Event{
+		Type: ipc.EventStepStarted, RunID: m.runID, StepName: &step, StateRev: 5,
+		StepResultID: initial.ID, RoundStartedAt: &old, RoundCount: &initial.RoundCount, LastActivityAt: &old,
+	})
+	if out := m.View(); strings.Contains(out, "stalled") || !strings.Contains(out, spinnerFrames[0]) {
+		t.Fatalf("a buffered start for the same execution must not undo fresh progress:\n%s", out)
+	}
+}
+
+func TestModelProgressDuringGapRead(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		initialStatus  types.StepStatus
+		progressRev    int64
+		wantFreshClock bool
+	}{
+		{"same execution", types.StepStatusFixing, 0, true},
+		{"missing fix transition", types.StepStatusFixReview, 41, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			now := time.Now().Unix()
+			old, fresh := now-660, now-30
+			step := types.StepReview
+			initial := ipc.StepResultInfo{
+				ID: "step-1", RunID: "run-1", StepName: step, Status: types.StepStatusRunning,
+			}
+			m := NewModel("", nil, &ipc.RunInfo{
+				ID: "run-1", Status: types.RunRunning, StateRev: 38, SupportsStepActivity: true, Steps: []ipc.StepResultInfo{initial},
+			})
+			m.fetchStepDiff = func(types.StepName) (string, error) { return "", nil }
+			snapshotStep := initial
+			snapshotStep.Status = types.StepStatusFixing
+			snapshotStep.RoundCount = 2
+			snapshotStep.RoundStartedAt, snapshotStep.LastActivityAt = &old, &old
+			status := string(tc.initialStatus)
+			m.applyEvent(ipc.Event{
+				Type: ipc.EventStepCompleted, RunID: m.runID, StateRev: 39, StepName: &step, Status: &status,
+				StepResultID: initial.ID, RoundStartedAt: &old, RoundCount: &snapshotStep.RoundCount, LastActivityAt: &old,
+			})
+			reads := 0
+			m.reconcile = func(context.Context) (*ipc.RunInfo, error) {
+				reads++
+				return &ipc.RunInfo{
+					ID: "run-1", Status: types.RunRunning, StateRev: 40, SupportsStepActivity: true,
+					Steps: []ipc.StepResultInfo{snapshotStep},
+				}, nil
+			}
+			updated, cmd := m.Update(eventMsg{
+				event: ipc.Event{Type: ipc.EventStreamGap, RunID: m.runID, StateRev: 40}, subscriptionID: m.subscriptionID,
+			})
+			m = updated.(Model)
+			result := reconciledFrom(t, cmd)
+			updated, _ = m.Update(eventMsg{
+				event:          ipc.Event{Type: ipc.EventStepActivity, RunID: m.runID, StepName: &step, LastActivityAt: &fresh, StateRev: tc.progressRev},
+				subscriptionID: m.subscriptionID,
+			})
+			m = updated.(Model)
+			updated, _ = m.Update(result)
+			m = updated.(Model)
+			if m.stateRev != 40 || m.reconcilePending || m.reconcileAgain || reads != 1 {
+				t.Fatalf("heartbeat interrupted gap recovery: rev=%d, pending=%t, again=%t, reads=%d", m.stateRev, m.reconcilePending, m.reconcileAgain, reads)
+			}
+			wantClock := old
+			if tc.wantFreshClock {
+				wantClock = fresh
+			}
+			current := findStepResult(t, m, step)
+			if current.Status != types.StepStatusFixing || current.LastActivityAt == nil || *current.LastActivityAt != wantClock {
+				t.Fatalf("expected the recovered fix with activity at %d, got %#v", wantClock, current)
+			}
+		})
+	}
+}
+
+func TestModelSnapshotResetsProgressAcrossExecutions(t *testing.T) {
+	started, previous, next := int64(100), int64(150), int64(120)
+	step := ipc.StepResultInfo{
+		ID: "step-1", StepName: types.StepReview, Status: types.StepStatusFixing,
+		RoundCount: 1, RoundStartedAt: &started, LastActivityAt: &previous,
+	}
+	for _, boundary := range []string{"same-second round", "different round start", "different step result", "different run"} {
+		t.Run(boundary, func(t *testing.T) {
+			m := NewModel("", nil, &ipc.RunInfo{
+				ID: "run-1", Status: types.RunRunning, StateRev: 1, SupportsStepActivity: true, Steps: []ipc.StepResultInfo{step},
+			})
+			nextRun, nextStep := "run-1", step
+			nextStep.LastActivityAt = &next
+			switch boundary {
+			case "same-second round":
+				nextStep.RoundCount++
+			case "different round start":
+				nextStep.RoundStartedAt = &next
+			case "different step result":
+				nextStep.ID = "step-2"
+			case "different run":
+				nextRun = "run-2"
+			}
+			if !m.applySnapshot(&ipc.RunInfo{
+				ID: nextRun, Status: types.RunRunning, StateRev: 2, SupportsStepActivity: true, Steps: []ipc.StepResultInfo{nextStep},
+			}) {
+				t.Fatal("expected the new execution to be accepted")
+			}
+			if got := findStepResult(t, m, step.StepName).LastActivityAt; got == nil || *got != next {
+				t.Fatalf("new execution inherited the previous clock: got %v, want %d", got, next)
+			}
+		})
+	}
+}
+
+func findStepResult(t *testing.T, m Model, step types.StepName) ipc.StepResultInfo {
+	t.Helper()
+	for _, result := range m.steps {
+		if result.StepName == step {
+			return result
+		}
+	}
+	t.Fatalf("missing step %s", step)
+	return ipc.StepResultInfo{}
 }
 
 func TestModelStallRequiresLiveActivitySupport(t *testing.T) {

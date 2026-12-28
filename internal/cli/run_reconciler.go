@@ -304,7 +304,7 @@ func (r *runReconciler) clearSubscription() {
 }
 
 func stateReconcileEvent(event ipc.Event, runID string) bool {
-	if event.Type == ipc.EventStepActivity || (event.RunID != "" && event.RunID != runID) {
+	if event.RunID != "" && event.RunID != runID {
 		return false
 	}
 	switch ipc.ClassOf(event.Type) {

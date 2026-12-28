@@ -11,7 +11,7 @@ import (
 // applyEvent applies one stream frame and reports whether the model must read
 // authoritative state.
 //
-// A stream gap means the daemon coalesced at least one state transition away
+// A stream gap means the daemon coalesced at least one state or progress frame
 // under buffer pressure; the only correct response is one authoritative read,
 // because the lost payload is unknowable from the stream.
 //
@@ -94,12 +94,12 @@ func (m *Model) applyEvent(event ipc.Event) bool {
 		m.err = nil
 		m.syntheticSteps = false
 		if event.StepName != nil {
-			m.updateStepStatus(*event.StepName, types.StepStatusRunning, event.LastActivityAt)
+			m.updateStepStatus(event, types.StepStatusRunning)
 			m.stepStartTimes[*event.StepName] = time.Now()
 		}
 
 	case ipc.EventStepActivity:
-		if event.StepName != nil && event.LastActivityAt != nil {
+		if event.RunID == m.runID && event.StepName != nil && event.LastActivityAt != nil {
 			m.setStepActivity(*event.StepName, *event.LastActivityAt)
 		}
 
@@ -108,7 +108,7 @@ func (m *Model) applyEvent(event ipc.Event) bool {
 		m.syntheticSteps = false
 		m.flushPartialLog()
 		if event.StepName != nil && event.Status != nil {
-			m.updateStepStatus(*event.StepName, types.StepStatus(*event.Status), event.LastActivityAt)
+			m.updateStepStatus(event, types.StepStatus(*event.Status))
 		}
 		if event.StepName != nil && event.Error != nil {
 			m.setStepError(*event.StepName, event.Error)
@@ -220,6 +220,13 @@ func (m *Model) applySnapshot(run *ipc.RunInfo) bool {
 	}
 	m.err = nil
 	steps := normalizePipelineSteps(run.ID, run.Status, run.Steps)
+	if m.run != nil && run.ID == m.run.ID && !run.Status.Terminal() {
+		for i := range steps {
+			for _, old := range m.steps {
+				preserveStepActivity(&steps[i], old)
+			}
+		}
+	}
 	m.stateRev = run.StateRev
 	findings := make(map[types.StepName]string, len(steps))
 	for _, step := range steps {
@@ -340,11 +347,32 @@ func (m Model) reviewRetryError() error {
 	return m.reviewDiffErr
 }
 
-func (m *Model) updateStepStatus(name types.StepName, status types.StepStatus, at *int64) {
+func preserveStepActivity(step *ipc.StepResultInfo, old ipc.StepResultInfo) {
+	if activeStepStatus(step.Status) && step.ID != "" && step.ID == old.ID && step.StepName == old.StepName &&
+		step.Status == old.Status && step.RoundCount == old.RoundCount &&
+		step.RoundStartedAt != nil && old.RoundStartedAt != nil && *step.RoundStartedAt == *old.RoundStartedAt &&
+		old.LastActivityAt != nil && (step.LastActivityAt == nil || *old.LastActivityAt > *step.LastActivityAt) {
+		step.LastActivityAt = old.LastActivityAt
+	}
+}
+
+func (m *Model) updateStepStatus(event ipc.Event, status types.StepStatus) {
+	name := *event.StepName
 	for i := range m.steps {
 		if m.steps[i].StepName == name {
-			m.steps[i].Status = status
-			m.steps[i].LastActivityAt = at
+			step := &m.steps[i]
+			old := *step
+			step.Status = status
+			step.LastActivityAt = event.LastActivityAt
+			if activeStepStatus(status) {
+				step.RoundStartedAt = nil
+				if event.StepResultID != "" && event.RoundCount != nil {
+					step.ID = event.StepResultID
+					step.RoundCount = *event.RoundCount
+					step.RoundStartedAt = event.RoundStartedAt
+					preserveStepActivity(step, old)
+				}
+			}
 			if status != types.StepStatusAwaitingApproval && status != types.StepStatusFixReview {
 				delete(m.yoloAnswered, name)
 			}
