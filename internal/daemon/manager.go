@@ -166,30 +166,41 @@ type recoveredRunPlan struct {
 	forge   *forgecontext.Context
 }
 
-func (m *RunManager) recoverableParkedRuns(ctx context.Context) []recoveredRunPlan {
+// recoverableParkedRuns plans the parked runs that can resume. The second
+// result maps each parked run it refused to the error that run should fail
+// with. A run that was not parked is absent from both and keeps the generic
+// crash error, because no recovery was refused for it.
+func (m *RunManager) recoverableParkedRuns(ctx context.Context) ([]recoveredRunPlan, map[string]string) {
 	runs, err := m.db.GetActiveRuns()
 	if err != nil {
 		slog.Error("failed to list active runs for recovery", "error", err)
-		return nil
+		return nil, nil
 	}
 	plans := make([]recoveredRunPlan, 0, len(runs))
+	refused := make(map[string]string)
+	refuse := func(run *db.Run, reason error) {
+		slog.Warn("active run cannot be safely resumed", "run_id", run.ID, "error", reason)
+		if run.Status == types.RunRunning && run.AwaitingAgentSince != nil {
+			refused[run.ID] = safeurl.RedactText(fmt.Sprintf("parked run could not be resumed after daemon restart: %v", reason))
+		}
+	}
 	branchCounts := make(map[string]int, len(runs))
 	for _, run := range runs {
 		branchCounts[run.RepoID+"\x00"+run.Branch]++
 	}
 	for _, run := range runs {
 		if branchCounts[run.RepoID+"\x00"+run.Branch] != 1 {
-			slog.Warn("active run cannot be safely resumed", "run_id", run.ID, "error", "conflicting active run for branch")
+			refuse(run, errors.New("conflicting active run for branch"))
 			continue
 		}
 		plan, err := m.prepareRecoveredRun(ctx, run)
 		if err != nil {
-			slog.Warn("active run cannot be safely resumed", "run_id", run.ID, "error", err)
+			refuse(run, err)
 			continue
 		}
 		plans = append(plans, *plan)
 	}
-	return plans
+	return plans, refused
 }
 
 func (m *RunManager) prepareRecoveredRun(ctx context.Context, run *db.Run) (*recoveredRunPlan, error) {
@@ -304,12 +315,15 @@ func (m *RunManager) loadRecoveredConfig(ctx context.Context, run *db.Run, repo 
 		return nil, fmt.Errorf("load repo config: %w", err)
 	}
 	var trustedSHA string
+	var trustedErr error
 	if repo.DefaultBranch != "" {
 		fetchCtx, cancel := context.WithTimeout(ctx, recoveredConfigFetchTimeout)
 		defer cancel()
 		if err := fetchRecoveredIntegrationBranch(fetchCtx, workDir, repo); err != nil {
+			trustedErr = err
 			slog.Warn("failed to fetch default branch while recovering run; trusted config disabled", "run_id", run.ID, "branch", repo.DefaultBranch, "error", err)
 		} else if sha, err := git.ResolveRef(ctx, workDir, integrationBranchRef(repo, repo.DefaultBranch)); err != nil {
+			trustedErr = err
 			slog.Warn("failed to resolve default branch while recovering run; trusted config disabled", "run_id", run.ID, "branch", repo.DefaultBranch, "error", err)
 		} else {
 			trustedSHA = sha
@@ -318,6 +332,9 @@ func (m *RunManager) loadRecoveredConfig(ctx context.Context, run *db.Run, repo 
 	// SECURITY: a trusted-config fetch failure must abort, not silently disable
 	// the disable_project_settings opt-out (see assertGateTrustedConfigReadable).
 	if err := assertGateTrustedConfigReadable(ctx, workDir, repo.DefaultBranch, trustedSHA); err != nil {
+		if trustedErr != nil {
+			return nil, fmt.Errorf("%w: %w", err, trustedErr)
+		}
 		return nil, err
 	}
 	trustedRepoCfg := loadTrustedRepoConfig(ctx, workDir, trustedSHA, run.ID)

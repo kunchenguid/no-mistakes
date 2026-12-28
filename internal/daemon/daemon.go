@@ -443,7 +443,7 @@ func recoverOnStartup(d *db.DB, p *paths.Paths, mgr *RunManager, layout *worktre
 	}
 
 	parkedStarted := time.Now()
-	plans := mgr.recoverableParkedRuns(context.Background())
+	plans, refused := mgr.recoverableParkedRuns(context.Background())
 	preserved := make(map[string]struct{}, len(plans))
 	for _, plan := range plans {
 		preserved[plan.run.ID] = struct{}{}
@@ -457,7 +457,7 @@ func recoverOnStartup(d *db.DB, p *paths.Paths, mgr *RunManager, layout *worktre
 	preserveStaleRunHeads(d, p, preserved)
 
 	staleStarted := time.Now()
-	count, err := d.RecoverStaleRunsExcept("daemon crashed during execution", preserved)
+	count, err := d.RecoverStaleRunsWithErrors("daemon crashed during execution", preserved, refused)
 	if err != nil {
 		slog.Error("failed to recover stale runs", "error", err)
 		logStartupPhase("stale_runs", staleStarted, "failed", true)
@@ -467,7 +467,7 @@ func recoverOnStartup(d *db.DB, p *paths.Paths, mgr *RunManager, layout *worktre
 		return
 	}
 	if count > 0 {
-		slog.Info("recovered stale runs from previous crash", "count", count)
+		slog.Info("recovered stale runs from previous daemon", "count", count)
 	}
 	logStartupPhase("stale_runs", staleStarted, "recovered", count)
 

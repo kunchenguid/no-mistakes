@@ -1512,6 +1512,14 @@ func (d *DB) RecoverStaleRuns(errMsg string) (int, error) {
 // in preserved. Callers use preserved only after independently proving a run
 // can be reconstructed safely.
 func (d *DB) RecoverStaleRunsExcept(errMsg string, preserved map[string]struct{}) (int, error) {
+	return d.RecoverStaleRunsWithErrors(errMsg, preserved, nil)
+}
+
+// RecoverStaleRunsWithErrors is RecoverStaleRunsExcept with a specific error,
+// keyed by run ID, for runs whose failure cause is known. It replaces errMsg on
+// the run and its failed steps, and has no effect on a run recovered as
+// anything other than failed.
+func (d *DB) RecoverStaleRunsWithErrors(errMsg string, preserved map[string]struct{}, runErrors map[string]string) (int, error) {
 	ts := now()
 
 	tx, err := d.sql.Begin()
@@ -1659,6 +1667,29 @@ func (d *DB) RecoverStaleRunsExcept(errMsg string, preserved map[string]struct{}
 	count, err := result.RowsAffected()
 	if err != nil {
 		return 0, fmt.Errorf("rows affected: %w", err)
+	}
+
+	// Matching errMsg and ts limits this to the rows the two updates above
+	// just failed.
+	for id, runErr := range runErrors {
+		result, err := tx.Exec(
+			`UPDATE runs SET error = ? WHERE id = ? AND status = ? AND error = ? AND updated_at = ?`,
+			runErr, id, types.RunFailed, errMsg, ts,
+		)
+		if err != nil {
+			return 0, fmt.Errorf("record stale run error: %w", err)
+		}
+		if updated, err := result.RowsAffected(); err != nil {
+			return 0, fmt.Errorf("stale run error rows affected: %w", err)
+		} else if updated == 0 {
+			continue
+		}
+		if _, err := tx.Exec(
+			`UPDATE step_results SET error = ? WHERE run_id = ? AND status = ? AND error = ? AND completed_at = ?`,
+			runErr, id, types.StepStatusFailed, errMsg, ts,
+		); err != nil {
+			return 0, fmt.Errorf("record stale step error: %w", err)
+		}
 	}
 
 	if err := tx.Commit(); err != nil {

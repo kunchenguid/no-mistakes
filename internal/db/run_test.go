@@ -1774,6 +1774,77 @@ func TestRecoverStaleRunsExceptPreservesOnlyValidatedRuns(t *testing.T) {
 	}
 }
 
+// A run-specific error replaces the generic one only on the run it names, and
+// never on a CI monitor that recovery records as interrupted, not failed.
+func TestRecoverStaleRunsWithErrorsNamesOnlyFailedRuns(t *testing.T) {
+	d := openTestDB(t)
+	repo, err := d.InsertRepo("/home/user/recovery-errors", "git@github.com:user/recovery-errors.git", "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	insert := func(branch string, step types.StepName) (string, string) {
+		t.Helper()
+		run, err := d.InsertRun(repo.ID, branch, "aaa", "bbb")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := d.UpdateRunStatus(run.ID, types.RunRunning); err != nil {
+			t.Fatal(err)
+		}
+		result, err := d.InsertStepResult(run.ID, step)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := d.StartStep(result.ID); err != nil {
+			t.Fatal(err)
+		}
+		return run.ID, result.ID
+	}
+	named, namedStep := insert("feat-named", types.StepReview)
+	other, otherStep := insert("feat-other", types.StepReview)
+	ci, ciStep := insert("feat-ci", types.StepCI)
+	if err := d.UpdateRunPRURL(ci, "https://github.com/user/recovery-errors/pull/1"); err != nil {
+		t.Fatal(err)
+	}
+
+	const generic, specific = "daemon crashed", "fetch failed"
+	count, err := d.RecoverStaleRunsWithErrors(generic, nil, map[string]string{named: specific, ci: specific})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if count != 3 {
+		t.Fatalf("recovered count = %d, want 3", count)
+	}
+	for _, want := range []struct {
+		runID, stepID string
+		status        types.RunStatus
+		stepStatus    types.StepStatus
+		err           string
+	}{
+		{named, namedStep, types.RunFailed, types.StepStatusFailed, specific},
+		{other, otherStep, types.RunFailed, types.StepStatusFailed, generic},
+		{ci, ciStep, types.RunCIMonitorInterrupted, types.StepStatusSkipped, types.RunCIMonitorInterruptedReason},
+	} {
+		run, err := d.GetRun(want.runID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		step, err := d.GetStepResult(want.stepID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if run.Error == nil || step.Error == nil {
+			t.Fatalf("%s: run error %v, step error %v, want both set", run.Branch, run.Error, step.Error)
+		}
+		if run.Status != want.status || *run.Error != want.err {
+			t.Errorf("%s: run = %s %q, want %s %q", run.Branch, run.Status, *run.Error, want.status, want.err)
+		}
+		if step.Status != want.stepStatus || *step.Error != want.err {
+			t.Errorf("%s: step = %s %q, want %s %q", run.Branch, step.Status, *step.Error, want.stepStatus, want.err)
+		}
+	}
+}
+
 func TestRecoverStaleRunsMarksStepsFailed(t *testing.T) {
 	d := openTestDB(t)
 	repo, _ := d.InsertRepo("/home/user/project2", "git@github.com:user/project2.git", "main")
