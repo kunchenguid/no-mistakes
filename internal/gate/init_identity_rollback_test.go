@@ -2,6 +2,7 @@ package gate
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -14,6 +15,16 @@ import (
 	gitpkg "github.com/kunchenguid/no-mistakes/internal/git"
 	"github.com/kunchenguid/no-mistakes/internal/paths"
 )
+
+func expectedRepoID(t *testing.T, workDir string) string {
+	t.Helper()
+	absPath, err := filepath.Abs(workDir)
+	if err != nil {
+		t.Fatalf("absolute checkout path: %v", err)
+	}
+	h := sha256.Sum256([]byte(absPath))
+	return fmt.Sprintf("%x", h[:6])
+}
 
 func runGateTestGit(t *testing.T, dir string, args ...string) string {
 	t.Helper()
@@ -51,6 +62,7 @@ func assertGateKeepRef(t *testing.T, ctx context.Context, gateDir, wantSHA strin
 // the moved checkout's gate and its refs intact.
 func TestInitRefusesCollidingIDOfRelocatedRepository(t *testing.T) {
 	workDir := setupTestRepo(t)
+	wantID := expectedRepoID(t, workDir)
 	upstream := runGateTestGit(t, workDir, "remote", "get-url", "origin")
 	p := paths.WithRoot(t.TempDir())
 	if err := p.EnsureDirs(); err != nil {
@@ -63,7 +75,10 @@ func TestInitRefusesCollidingIDOfRelocatedRepository(t *testing.T) {
 	if err != nil || !created {
 		t.Fatalf("first init = %+v, created %v, err %v", first, created, err)
 	}
-	gateDir := p.RepoDir(first.ID)
+	if first.ID != wantID {
+		t.Fatalf("first init ID = %s, want %s", first.ID, wantID)
+	}
+	gateDir := p.RepoDir(wantID)
 	keepSHA := seedGateKeepRef(t, workDir, gateDir)
 
 	movedDir := filepath.Join(filepath.Dir(workDir), "moved")
@@ -127,6 +142,7 @@ func TestInitRefusesCollidingIDOfRelocatedRepository(t *testing.T) {
 // failure must leave that directory and its refs alone.
 func TestInitProvisionFailureKeepsExistingGate(t *testing.T) {
 	workDir := setupTestRepo(t)
+	wantID := expectedRepoID(t, workDir)
 	p := paths.WithRoot(t.TempDir())
 	if err := p.EnsureDirs(); err != nil {
 		t.Fatal(err)
@@ -134,8 +150,7 @@ func TestInitProvisionFailureKeepsExistingGate(t *testing.T) {
 	d := openTestDB(t, p)
 	ctx := context.Background()
 
-	id := repoID(workDir)
-	gateDir := p.RepoDir(id)
+	gateDir := p.RepoDir(wantID)
 	if out, err := exec.Command("git", "init", "--bare", gateDir).CombinedOutput(); err != nil {
 		t.Fatalf("create pre-existing gate: %v: %s", err, out)
 	}
@@ -175,8 +190,8 @@ func TestInitProvisionFailureKeepsExistingGate(t *testing.T) {
 	if err != nil || !created {
 		t.Fatalf("retry init = %+v, created %v, err %v", recovered, created, err)
 	}
-	if recovered.ID != id {
-		t.Fatalf("retry registered ID %s, want %s", recovered.ID, id)
+	if recovered.ID != wantID {
+		t.Fatalf("retry registered ID %s, want %s", recovered.ID, wantID)
 	}
 	assertGateKeepRef(t, ctx, gateDir, keepSHA)
 }
@@ -185,6 +200,7 @@ func TestInitProvisionFailureKeepsExistingGate(t *testing.T) {
 // fails; keeping pre-existing gates must not leave fresh debris behind.
 func TestInitRollbackRemovesGateItCreated(t *testing.T) {
 	workDir := setupTestRepo(t)
+	wantID := expectedRepoID(t, workDir)
 	p := paths.WithRoot(t.TempDir())
 	if err := p.EnsureDirs(); err != nil {
 		t.Fatal(err)
@@ -202,7 +218,7 @@ func TestInitRollbackRemovesGateItCreated(t *testing.T) {
 	if err == nil || created {
 		t.Fatalf("init = created %v, err %v; want a failed fresh init", created, err)
 	}
-	gateDir := p.RepoDir(repoID(workDir))
+	gateDir := p.RepoDir(wantID)
 	if _, statErr := os.Stat(gateDir); !os.IsNotExist(statErr) {
 		t.Fatalf("failed fresh init left its gate directory behind: %v", statErr)
 	}
@@ -220,6 +236,7 @@ func TestInitRollbackRemovesGateItCreated(t *testing.T) {
 // rollback must not delete the existing gate either.
 func TestInitInsertFailureKeepsExistingGate(t *testing.T) {
 	workDir := setupTestRepo(t)
+	wantID := expectedRepoID(t, workDir)
 	p := paths.WithRoot(t.TempDir())
 	if err := p.EnsureDirs(); err != nil {
 		t.Fatal(err)
@@ -227,8 +244,7 @@ func TestInitInsertFailureKeepsExistingGate(t *testing.T) {
 	d := openTestDB(t, p)
 	ctx := context.Background()
 
-	id := repoID(workDir)
-	gateDir := p.RepoDir(id)
+	gateDir := p.RepoDir(wantID)
 	if out, err := exec.Command("git", "init", "--bare", gateDir).CombinedOutput(); err != nil {
 		t.Fatalf("create pre-existing gate: %v: %s", err, out)
 	}
@@ -240,7 +256,7 @@ func TestInitInsertFailureKeepsExistingGate(t *testing.T) {
 	}
 	t.Cleanup(func() { raw.Close() })
 	trigger := fmt.Sprintf(`CREATE TRIGGER init_insert_failure BEFORE INSERT ON repos
-		WHEN NEW.id = '%s' BEGIN SELECT RAISE(ABORT, 'injected insert failure'); END`, id)
+		WHEN NEW.id = '%s' BEGIN SELECT RAISE(ABORT, 'injected insert failure'); END`, wantID)
 	if _, err := raw.Exec(trigger); err != nil {
 		t.Fatalf("install insert-failure trigger: %v", err)
 	}
@@ -274,8 +290,8 @@ func TestInitInsertFailureKeepsExistingGate(t *testing.T) {
 	if err != nil || !created {
 		t.Fatalf("retry init = %+v, created %v, err %v", recovered, created, err)
 	}
-	if recovered.ID != id {
-		t.Fatalf("retry registered ID %s, want %s", recovered.ID, id)
+	if recovered.ID != wantID {
+		t.Fatalf("retry registered ID %s, want %s", recovered.ID, wantID)
 	}
 	assertGateKeepRef(t, ctx, gateDir, keepSHA)
 }
