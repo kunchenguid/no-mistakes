@@ -279,7 +279,7 @@ func detectCursorOriginWeb(remote string) bool {
 // the original remote URL for all Git operations. The SSH-over-HTTPS endpoints
 // ssh.github.com and altssh.gitlab.com are returned as github.com and gitlab.com.
 // An IP address HostName yields to the remote's own name when that name is a
-// public hosted forge.
+// public hosted forge and no forge CLI is configured for the address.
 func ResolveHost(ctx context.Context, remote string) string {
 	return resolveHost(ctx, remote, lookupSSHHostname)
 }
@@ -297,8 +297,8 @@ func resolveHost(ctx context.Context, remote string, lookup sshHostnameLookup) s
 	resolved = strings.ToLower(strings.TrimSpace(resolved))
 	// A bare address must never reach stripPort, which reads the last group of
 	// an IPv6 address as a port.
-	if net.ParseIP(canonicalSSHHost(resolved)) != nil {
-		if name := canonicalProviderHost(host); isPublicForgeHost(name) {
+	if address := canonicalSSHHost(resolved); net.ParseIP(address) != nil {
+		if name := canonicalProviderHost(host); isPublicForgeHost(name) && !forgeCLIKnowsHost(address) {
 			return name
 		}
 	}
@@ -315,6 +315,11 @@ func resolveHost(ctx context.Context, remote string, lookup sshHostnameLookup) s
 // with no CLI configuration consulted.
 func isPublicForgeHost(host string) bool {
 	return detectHostedProvider(host) != ProviderUnknown || host == "codeberg.org"
+}
+
+// forgeCLIKnowsHost reports whether host is configured in glab, gh, or tea.
+func forgeCLIKnowsHost(host string) bool {
+	return glabKnowsHost(host) || ghKnowsHost(host) || teaKnowsHost(host)
 }
 
 // canonicalProviderHost maps the two provider SSH-over-HTTPS endpoints back

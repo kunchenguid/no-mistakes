@@ -101,7 +101,8 @@ func TestDetectProvider_SSHHostAlias(t *testing.T) {
 
 // Intent (bug report): a git@github.com: origin whose ssh -G HostName is an IP
 // address was classified unknown, so the PR and CI steps were skipped. Only public
-// hosted names outrank the address; every other remote still resolves to it.
+// hosted names outrank the address, and only while no forge CLI is configured for
+// the address; every other remote still resolves to it.
 func TestDetectProvider_SSHHostNameIsAnAddress(t *testing.T) {
 	ghDir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(ghDir, "hosts.yml"), []byte("ghe.example.com:\n  user: a\n192.0.2.20:\n  user: a\n\"2001:db8::20\":\n  user: a\n"), 0o600); err != nil {
@@ -125,7 +126,8 @@ func TestDetectProvider_SSHHostNameIsAnAddress(t *testing.T) {
 		{"SSH-over-HTTPS name pinned to an address", "ssh://git@ssh.github.com:443/owner/repo.git", "140.82.116.35", "github.com", ProviderGitHub},
 		{"gitlab.com pinned to an address", "git@gitlab.com:group/repo.git", "172.65.251.78", "gitlab.com", ProviderGitLab},
 		{"codeberg.org pinned to an address", "git@codeberg.org:owner/repo.git", "217.197.84.140", "codeberg.org", ProviderForgejo},
-		{"hosted name outranks a configured address", "git@gitlab.com:group/repo.git", "192.0.2.20", "gitlab.com", ProviderGitLab},
+		{"configured address outranks a hosted name", "git@gitlab.com:group/repo.git", "192.0.2.20", "192.0.2.20", ProviderGitHub},
+		{"configured IPv6 address outranks a hosted name", "git@gitlab.com:group/repo.git", "2001:db8::20", "2001:db8::20", ProviderGitHub},
 		{"gh-configured enterprise host pinned to an address", "git@ghe.example.com:org/repo.git", "192.0.2.10", "192.0.2.10", ProviderUnknown},
 		{"enterprise host pinned to a configured address", "git@ghe.example.com:org/repo.git", "192.0.2.20", "192.0.2.20", ProviderGitHub},
 		{"alias to a configured address", "git@work:org/repo.git", "192.0.2.20", "192.0.2.20", ProviderGitHub},
