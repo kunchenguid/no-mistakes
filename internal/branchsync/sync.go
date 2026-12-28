@@ -3094,7 +3094,11 @@ func (s *Service) classifyCustodyReturned(ctx context.Context, state *State, run
 func (s *Service) localHeadKnownPublished(ctx context.Context, state State, run *db.Run) bool {
 	wd := s.workDir()
 	tracks := func(remote string) bool {
-		head, exists, err := git.ExactRefTarget(ctx, wd, "refs/remotes/"+remote+"/"+state.Local.Branch)
+		ref := trackingRef(ctx, wd, remote, state.Local.Branch)
+		if ref == "" {
+			return false
+		}
+		head, exists, err := git.ExactRefTarget(ctx, wd, ref)
 		return err == nil && exists && head == state.Local.Head
 	}
 	if strings.TrimSpace(s.Repo.ForkURL) == "" && run.Integration != nil {
@@ -3113,6 +3117,69 @@ func (s *Service) localHeadKnownPublished(ctx context.Context, state State, run 
 		}
 	}
 	return false
+}
+
+// trackingRef returns the remote-tracking ref that records branch of remote, or
+// "" unless the configured fetch refspecs prove that nothing else is fetched
+// into it. Other remotes' refspecs count too, since they can write the same ref.
+func trackingRef(ctx context.Context, wd, remote, branch string) string {
+	out, err := git.Run(ctx, wd, "config", "--null", "--get-regexp", `^remote\..*\.fetch$`)
+	if err != nil {
+		return ""
+	}
+	type refspec struct {
+		own      bool
+		src, dst string
+	}
+	var specs []refspec
+	source, tracking := "refs/heads/"+branch, ""
+	for _, entry := range strings.Split(strings.TrimSuffix(out, "\x00"), "\x00") {
+		key, value, _ := strings.Cut(entry, "\n")
+		own := key == "remote."+remote+".fetch"
+		if excluded, negative := strings.CutPrefix(value, "^"); negative {
+			if _, matches := mapRef(excluded, excluded, source); own && matches {
+				return ""
+			}
+			continue
+		}
+		src, dst, stores := strings.Cut(strings.TrimPrefix(value, "+"), ":")
+		if value != "" && (!stores || dst == "") {
+			continue // fetched into FETCH_HEAD only
+		}
+		// Git expands a short destination and rejects unbalanced patterns.
+		if !strings.HasPrefix(dst, "refs/") || strings.Count(src, "*") != strings.Count(dst, "*") || strings.Count(src, "*") > 1 {
+			return ""
+		}
+		specs = append(specs, refspec{own, src, dst})
+		if ref, maps := mapRef(src, dst, source); own && maps {
+			if tracking != "" && tracking != ref {
+				return ""
+			}
+			tracking = ref
+		}
+	}
+	// A mirror refspec maps onto local branches, which record no remote state.
+	if !strings.HasPrefix(tracking, "refs/remotes/") {
+		return ""
+	}
+	for _, spec := range specs {
+		if writer, writes := mapRef(spec.dst, spec.src, tracking); writes && (!spec.own || writer != source) {
+			return ""
+		}
+	}
+	return tracking
+}
+
+// mapRef maps name through one refspec from its from side to its to side.
+func mapRef(from, to, name string) (string, bool) {
+	prefix, suffix, pattern := strings.Cut(from, "*")
+	if !pattern {
+		return to, name == from
+	}
+	if len(name) < len(prefix)+len(suffix) || !strings.HasPrefix(name, prefix) || !strings.HasSuffix(name, suffix) {
+		return "", false
+	}
+	return strings.Replace(to, "*", name[len(prefix):len(name)-len(suffix)], 1), true
 }
 
 // adoptableLane is the read-only verdict on a custody-returned branch's gate

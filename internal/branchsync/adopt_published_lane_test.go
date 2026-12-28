@@ -10,7 +10,10 @@ import (
 	"github.com/kunchenguid/no-mistakes/internal/types"
 )
 
-const recoverBranchRef = "refs/heads/feature/recover"
+const (
+	recoverBranchRef   = "refs/heads/feature/recover"
+	recoverTrackingRef = "refs/remotes/origin/feature/recover"
+)
 
 // publishedRewriteOverSubmittedLane recreates issue #1915: the run ended
 // before its first push, custody returned with --keep-local so the gate lane
@@ -51,6 +54,15 @@ func requireAdoptOffered(t *testing.T, state State) {
 	t.Helper()
 	if state.State != StateCustodyReturned || state.NextAction == nil || state.NextAction.Code != "adopt_published" {
 		t.Fatalf("status = %#v, want an adopt_published offer", state)
+	}
+}
+
+// requireTrackingRefAtHead proves a misleading ref is really in place, so a
+// fresh-run recommendation cannot come from the ref simply being absent.
+func requireTrackingRefAtHead(t *testing.T, f *recoverFixture) {
+	t.Helper()
+	if got, head := mustRun(t, f.local, "rev-parse", recoverTrackingRef), mustRun(t, f.local, "rev-parse", "HEAD"); got != head {
+		t.Fatalf("tracking ref = %s, want local head %s", got, head)
 	}
 }
 
@@ -267,6 +279,43 @@ func TestStatusOffersAFreshRunUntilTheRebasedHeadIsKnownPublished(t *testing.T) 
 		{"published to the push target under another remote name", true, func(t *testing.T, f *recoverFixture) {
 			mustRun(t, f.local, "remote", "rename", "origin", "company")
 			mustRun(t, f.local, "push", "company", "HEAD:"+recoverBranchRef)
+		}},
+		{"another branch maps onto the tracking ref", false, func(t *testing.T, f *recoverFixture) {
+			mustRun(t, f.local, "config", "--replace-all", "remote.origin.fetch", "+refs/heads/other:"+recoverTrackingRef)
+			mustRun(t, f.local, "push", "origin", "HEAD:refs/heads/other")
+			mustRun(t, f.local, "fetch", "origin")
+			requireTrackingRefAtHead(t, f)
+		}},
+		{"another branch also maps onto the tracking ref", false, func(t *testing.T, f *recoverFixture) {
+			mustRun(t, f.local, "config", "--add", "remote.origin.fetch", "+refs/heads/other:"+recoverTrackingRef)
+			mustRun(t, f.local, "push", "origin", "HEAD:refs/heads/other")
+			mustRun(t, f.local, "fetch", "origin")
+			requireTrackingRefAtHead(t, f)
+		}},
+		{"an unrelated remote maps onto the tracking ref", false, func(t *testing.T, f *recoverFixture) {
+			foreign := filepath.Join(t.TempDir(), "foreign.git")
+			mustRun(t, f.local, "init", "--bare", foreign)
+			mustRun(t, f.local, "remote", "add", "foreign", foreign)
+			mustRun(t, f.local, "config", "--replace-all", "remote.foreign.fetch", "+refs/heads/*:refs/remotes/origin/*")
+			mustRun(t, f.local, "push", "foreign", "HEAD:"+recoverBranchRef)
+			mustRun(t, f.local, "fetch", "foreign")
+			requireTrackingRefAtHead(t, f)
+		}},
+		{"the branch is not fetched", false, func(t *testing.T, f *recoverFixture) {
+			mustRun(t, f.local, "config", "--replace-all", "remote.origin.fetch", "+refs/heads/main:refs/remotes/origin/main")
+			mustRun(t, f.local, "update-ref", recoverTrackingRef, "HEAD")
+		}},
+		{"a negative refspec excludes the branch", false, func(t *testing.T, f *recoverFixture) {
+			mustRun(t, f.local, "config", "--add", "remote.origin.fetch", "^refs/heads/feature/*")
+			mustRun(t, f.local, "update-ref", recoverTrackingRef, "HEAD")
+		}},
+		{"a mirror refspec maps the branch onto itself", false, func(t *testing.T, f *recoverFixture) {
+			mustRun(t, f.local, "config", "--replace-all", "remote.origin.fetch", "+refs/*:refs/*")
+		}},
+		{"published through a custom mapping", true, func(t *testing.T, f *recoverFixture) {
+			mustRun(t, f.local, "config", "--replace-all", "remote.origin.fetch", "+refs/heads/feature/*:refs/remotes/company/topics/*")
+			mustRun(t, f.local, "config", "--add", "remote.origin.fetch", "+refs/heads/other:"+recoverTrackingRef)
+			mustRun(t, f.local, "push", "origin", "HEAD:"+recoverBranchRef)
 		}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

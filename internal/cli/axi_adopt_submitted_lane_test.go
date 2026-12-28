@@ -270,7 +270,10 @@ func TestAxiSyncCheckSendsAnUnpublishedRebaseToAFreshRun(t *testing.T) {
 		t.Errorf("check offers an adoption that can only refuse:\n%s", out)
 	}
 
-	env, fresh, _ := newFreshRunEnv(t, f, p, d, head)
+	env, fresh, reruns := newFreshRunEnv(t, f, p, d, head)
+	// Report the run as already active, as a gate hook would, so the trigger
+	// does not wait out its timeout. The lane checks below prove the push.
+	*reruns = 1
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	runID, err := triggerRun(ctx, env, "feature/recover", nil, "validate rebase", "", false, "", nil)

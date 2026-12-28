@@ -332,6 +332,11 @@ func TestIntegrationRemoteSyncAdoptsPublishedSelectedHead(t *testing.T) {
 		t.Fatalf("status trusted an unselected remote: %#v", status)
 	}
 	mustRun(t, f.local, "update-ref", "refs/remotes/custom/feature/recover", rebased)
+	mustRun(t, f.local, "config", "--add", "remote.custom.fetch", "+refs/heads/other:refs/remotes/custom/feature/recover")
+	if status := f.service.Refresh(f.ctx); status.Safety != SafetyGateLaneRunReconciles || status.NextAction == nil || status.NextAction.Code != "run_pipeline" {
+		t.Fatalf("status trusted a ref another branch can write: %#v", status)
+	}
+	mustRun(t, f.local, "config", "--replace-all", "remote.custom.fetch", "+refs/heads/*:refs/remotes/custom/*")
 	requireAdoptOffered(t, f.service.Refresh(f.ctx))
 	state := f.service.AdoptPublished(f.ctx)
 	if !state.Changed || state.Safety != "gate_ready" {
