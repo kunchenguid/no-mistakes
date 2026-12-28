@@ -81,6 +81,7 @@ Configured repository gates appear immediately after their anchor under names su
 When no lint command is configured, the Document row is labeled `Document + Lint housekeeping`; its duration is the shared documentation-and-lint agent invocation, while Lint shows only its cached-result handoff duration.
 Steps with fixed findings, and steps currently fixing reported findings, show a right-aligned count such as `2/3 fixed` or `0/3 fixed`.
 The first number counts completed fixes, not findings selected for an in-progress fix.
+When an active step reaches the [`step_quiet_warning`](/no-mistakes/reference/global-config/#step_quiet_warning) threshold, the TUI replaces its spinner with a `⚠` icon and a `stalled` label and uses `stalled` in the terminal title for that step. The row shows the time since the last activity when space permits; in narrow layouts, the fix count can appear as `2/3` without `fixed`. When attached to an older daemon without live activity updates, the TUI does not show this warning.
 Connectors (`│`) between steps are hidden when the terminal height is under 30 lines.
 
 ### Findings panel
