@@ -37,7 +37,7 @@ func (m Model) View() string {
 	if !useResponsiveLayout && (m.showHelp || hasCI) && (pipelineHeight == 0 || pipelineHeight >= 30) {
 		pipelineHeight = cappedPipelineHeight
 	}
-	pipelineView := renderPipelineView(m.run, pipelineSteps, leftWidth, m.spinnerFrame, pipelineHeight)
+	pipelineView := renderPipelineView(m.run, pipelineSteps, leftWidth, m.spinnerFrame, pipelineHeight, m.quietWarning)
 	banner := renderOutcomeBanner(m.run, m.steps)
 	localBranch := renderLocalBranchStatus(m.branchSync, m.syncRefreshing, leftWidth)
 

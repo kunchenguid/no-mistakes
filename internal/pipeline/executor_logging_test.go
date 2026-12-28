@@ -222,6 +222,73 @@ func TestExecutor_AgentLifecycleLoggedAndClearsPID(t *testing.T) {
 	}
 }
 
+type activityLifecycleTestAgent struct{}
+
+func (activityLifecycleTestAgent) Name() string { return "codex" }
+
+func (activityLifecycleTestAgent) Run(_ context.Context, opts agent.RunOpts) (*agent.Result, error) {
+	if opts.OnLifecycle != nil {
+		opts.OnLifecycle(agent.LifecycleEvent{Agent: "codex", Phase: agent.LifecyclePhaseStart, PID: 4242, Message: "codex started pid=4242"})
+		opts.OnLifecycle(agent.LifecycleEvent{Agent: "codex", Phase: agent.LifecyclePhaseActivity, Message: "codex producing output"})
+		opts.OnLifecycle(agent.LifecycleEvent{Agent: "codex", Phase: agent.LifecyclePhaseExit, PID: 4242, Message: "codex exited pid=4242 status=success"})
+	}
+	return &agent.Result{Text: "ok"}, nil
+}
+
+func (activityLifecycleTestAgent) Close() error { return nil }
+
+func TestExecutor_EmitsPersistedStepActivityEvents(t *testing.T) {
+	database, p, run, repo := setupTest(t)
+	workDir := t.TempDir()
+
+	step := &adaptiveCallStep{
+		name: types.StepReview,
+		fn: func(sctx *StepContext) (*StepOutcome, error) {
+			if _, err := sctx.Agent.Run(sctx.Ctx, agent.RunOpts{Prompt: "work", CWD: sctx.WorkDir}); err != nil {
+				t.Fatalf("agent run: %v", err)
+			}
+			return &StepOutcome{ExitCode: 0}, nil
+		},
+	}
+
+	var mu sync.Mutex
+	var activityEvents []ipc.Event
+	onEvent := func(e ipc.Event) {
+		if e.Type != ipc.EventStepActivity {
+			return
+		}
+		mu.Lock()
+		activityEvents = append(activityEvents, e)
+		mu.Unlock()
+	}
+
+	exec := NewExecutor(database, p, nil, activityLifecycleTestAgent{}, []Step{step}, onEvent)
+	if err := exec.Execute(context.Background(), run, repo, workDir); err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	var observed bool
+	for _, event := range activityEvents {
+		if event.StepName == nil || *event.StepName != types.StepReview {
+			continue
+		}
+		if event.LastActivityAt == nil || event.LastActivity == nil {
+			t.Fatalf("activity event missing persisted fields: %#v", event)
+		}
+		if *event.LastActivity == "codex producing output" {
+			observed = true
+		}
+		if event.StateRev != 0 {
+			t.Fatalf("activity event must remain revisionless: %#v", event)
+		}
+	}
+	if !observed {
+		t.Fatalf("no activity event carried the lifecycle message; got %#v", activityEvents)
+	}
+}
+
 func TestExecutor_LogVsLogChunk(t *testing.T) {
 	database, p, run, repo := setupTest(t)
 	workDir := t.TempDir()

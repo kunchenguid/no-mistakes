@@ -378,13 +378,21 @@ func (rv runView) fixRows() []fixRow {
 
 func (rv runView) activeRows() []activeStepRow {
 	var rows []activeStepRow
+	now := nowUnix()
 	for _, s := range rv.Steps {
 		if s.Status != string(types.StepStatusRunning) && s.Status != string(types.StepStatusFixing) {
 			continue
 		}
+		status := s.Status
+		if s.stalled(now) {
+			// A quiet active step is still running in the stored state, but at
+			// this threshold it should not keep presenting itself as a healthy
+			// living pass path. Keep the distinction visible in its status.
+			status = "stalled"
+		}
 		rows = append(rows, activeStepRow{
 			Step:           s.Name,
-			Status:         s.Status,
+			Status:         status,
 			ActiveFor:      s.activeFor(),
 			RoundActiveFor: s.roundActiveFor(),
 			LastActivity:   s.lastActivitySummary(),
@@ -393,6 +401,22 @@ func (rv runView) activeRows() []activeStepRow {
 		})
 	}
 	return rows
+}
+
+func (s stepView) stalled(now int64) bool {
+	switch s.Status {
+	case string(types.StepStatusRunning), string(types.StepStatusFixing):
+	default:
+		return false
+	}
+	if s.QuietWarning <= 0 || s.LastActivityAt == nil {
+		return false
+	}
+	secs := now - *s.LastActivityAt
+	if secs < 0 {
+		secs = 0
+	}
+	return time.Duration(secs)*time.Second >= s.QuietWarning
 }
 
 func (s stepView) activeFor() string {

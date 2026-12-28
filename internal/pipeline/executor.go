@@ -1574,6 +1574,8 @@ func (e *Executor) executeStep(ctx context.Context, step Step, sr *db.StepResult
 			lastLogActivityAt = now
 			if dbErr := e.db.TouchStepActivity(sr.ID, activity); dbErr != nil {
 				slog.Warn("failed to touch step activity in db", "step", stepName, "error", dbErr)
+			} else {
+				e.emitStepActivity(run, repo, stepName, now, activity)
 			}
 		}
 	}
@@ -1608,10 +1610,14 @@ func (e *Executor) executeStep(ctx context.Context, step Step, sr *db.StepResult
 			pid := event.PID
 			if dbErr := e.db.SetStepAgentActivity(sr.ID, text, &pid); dbErr != nil {
 				slog.Warn("failed to set step agent activity in db", "step", stepName, "error", dbErr)
+			} else {
+				e.emitStepActivity(run, repo, stepName, time.Now(), text)
 			}
 		case agent.LifecyclePhaseExit:
 			if dbErr := e.db.SetStepAgentActivity(sr.ID, text, nil); dbErr != nil {
 				slog.Warn("failed to set step agent activity in db", "step", stepName, "error", dbErr)
+			} else {
+				e.emitStepActivity(run, repo, stepName, time.Now(), text)
 			}
 		case agent.LifecyclePhaseActivity:
 			// Subprocess liveness, not narrative: record that the agent is still
@@ -1620,6 +1626,8 @@ func (e *Executor) executeStep(ctx context.Context, step Step, sr *db.StepResult
 			// emits these every few seconds and the log is what an operator reads.
 			if dbErr := e.db.TouchStepActivity(sr.ID, text); dbErr != nil {
 				slog.Warn("failed to touch step activity in db", "step", stepName, "error", dbErr)
+			} else {
+				e.emitStepActivity(run, repo, stepName, time.Now(), text)
 			}
 			return
 		case agent.LifecyclePhaseQuotaSwitch:
@@ -1636,6 +1644,8 @@ func (e *Executor) executeStep(ctx context.Context, step Step, sr *db.StepResult
 		default:
 			if dbErr := e.db.TouchStepActivity(sr.ID, text); dbErr != nil {
 				slog.Warn("failed to touch step activity in db", "step", stepName, "error", dbErr)
+			} else {
+				e.emitStepActivity(run, repo, stepName, time.Now(), text)
 			}
 		}
 		writeLog(text)
@@ -3313,6 +3323,22 @@ func (e *Executor) emitLogChunk(run *db.Run, repo *db.Repo, stepName types.StepN
 		RepoID:   repo.ID,
 		StepName: &stepName,
 		Content:  &content,
+	})
+}
+
+// emitStepActivity forwards persisted progress to live observers. It is a
+// lossy activity frame, not a state transition: the step row already holds the
+// authoritative values, and a dropped frame is recovered by the normal stream
+// gap reconciliation.
+func (e *Executor) emitStepActivity(run *db.Run, repo *db.Repo, stepName types.StepName, at time.Time, text string) {
+	atUnix := at.Unix()
+	e.onEvent(ipc.Event{
+		Type:           ipc.EventStepActivity,
+		RunID:          run.ID,
+		RepoID:         repo.ID,
+		StepName:       &stepName,
+		LastActivityAt: &atUnix,
+		LastActivity:   &text,
 	})
 }
 

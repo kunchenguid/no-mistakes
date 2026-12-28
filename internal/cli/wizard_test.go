@@ -627,3 +627,44 @@ func TestAwaitDaemonRunRegistration_UsesNMHomeInTimeoutError(t *testing.T) {
 		t.Fatalf("timeout error should not contain placeholder repo id: %q", err.Error())
 	}
 }
+
+func TestAwaitDaemonRunRegistration_SurfacesNotifyPushFailure(t *testing.T) {
+	nmHome := makeSocketSafeTempDir(t)
+	t.Setenv("NM_HOME", nmHome)
+
+	p := paths.WithRoot(nmHome)
+	if err := p.EnsureDirs(); err != nil {
+		t.Fatal(err)
+	}
+
+	d, err := db.Open(p.DB())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+
+	startTestDaemon(t, p, d)
+
+	client, err := ipc.Dial(p.Socket())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	logPath := filepath.Join(p.RepoDir("repo123"), "notify-push.log")
+	if err := os.MkdirAll(filepath.Dir(logPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const failure = "no runnable agent found for configured agent copilot"
+	if err := os.WriteFile(logPath, []byte("[2026-12-28T08:00:00] notify-push failed for refs/heads/feat/missing (exit 1)\n"+failure+"\n\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	err = awaitDaemonRunRegistration(context.Background(), client, "repo123", "feat/missing", 200*time.Millisecond)
+	if err == nil {
+		t.Fatal("expected timeout error")
+	}
+	if !strings.Contains(err.Error(), failure) {
+		t.Fatalf("timeout error should include the recorded registration failure, got: %v", err)
+	}
+}

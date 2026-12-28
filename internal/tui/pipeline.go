@@ -117,10 +117,15 @@ func formatDuration(ms int64) string {
 
 // renderPipelineView renders the step list with status indicators inside a boxed section.
 // When height < 30, connector lines between steps are suppressed to save vertical space.
-func renderPipelineView(run *ipc.RunInfo, steps []ipc.StepResultInfo, width int, spinnerFrame int, height int) string {
+func renderPipelineView(run *ipc.RunInfo, steps []ipc.StepResultInfo, width int, spinnerFrame int, height int, quietWarnings ...time.Duration) string {
 	if run == nil {
 		return "No active run."
 	}
+	quietWarning := defaultQuietWarning()
+	if len(quietWarnings) > 0 && quietWarnings[0] > 0 {
+		quietWarning = quietWarnings[0]
+	}
+	now := time.Now()
 
 	boxWidth := width
 	if boxWidth < 20 {
@@ -150,6 +155,11 @@ func renderPipelineView(run *ipc.RunInfo, steps []ipc.StepResultInfo, width int,
 	for i, step := range steps {
 		icon := stepStatusIndicator(step.Status, spinnerFrame)
 		style := stepStatusStyle(step.Status)
+		stalled := stepStalledAt(step, quietWarning, now)
+		if stalled {
+			icon = "⚠"
+			style = lipgloss.NewStyle().Foreground(lipgloss.Color(ansiYellow))
+		}
 		label := stepLabel(step.StepName)
 		if step.WorkScope == ipc.WorkScopeDocumentLintHousekeeping {
 			label = "Document + Lint housekeeping"
@@ -160,6 +170,10 @@ func renderPipelineView(run *ipc.RunInfo, steps []ipc.StepResultInfo, width int,
 		// Add duration if completed.
 		if step.DurationMS != nil {
 			line += "  " + dimStyle.Render(formatDuration(*step.DurationMS))
+		}
+		if stalled {
+			stallStyle := lipgloss.NewStyle().Foreground(lipgloss.Color(ansiYellow))
+			line += " " + stallStyle.Render("- stalled "+formatStalledFor(now.Sub(time.Unix(*step.LastActivityAt, 0))))
 		}
 
 		// Add status suffix for non-obvious states (dim per Typography Scale "Meta").

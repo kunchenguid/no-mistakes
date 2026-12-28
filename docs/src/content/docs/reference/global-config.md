@@ -714,7 +714,7 @@ Legacy alias: `babysit_timeout`.
 
 ### step_quiet_warning
 
-How long a running or fixing step can go without recorded step-log or native-agent lifecycle activity before AXI status marks the step as quiet.
+How long a running or fixing step can go without recorded step-log or native-agent lifecycle activity before status surfaces report it as stalled.
 
 |         |                        |
 | ------- | ---------------------- |
@@ -726,7 +726,9 @@ Non-positive values are ignored and keep the default.
 
 This is observability only.
 It does not cancel the step, change auto-fix behavior, or mark the run failed.
-AXI renders the quiet signal in the `active_steps` table as part of `last_activity`, for example `quiet 12m3s ago: codex started pid=4242`.
+Once the threshold passes, AXI reports the active step's `status` as `stalled` and prefixes its `last_activity` with `quiet`, for example `quiet 12m3s ago: codex started pid=4242`.
+An attached TUI replaces that step's spinner with `stalled <duration>`.
+New activity returns the step to its `running` or `fixing` presentation.
 For older active runs that do not yet have activity rows, AXI falls back to the step log file's modification time.
 
 ### agent_crash_retries

@@ -232,13 +232,42 @@ func TestRunObjectRendersActiveStepDiagnostics(t *testing.T) {
 
 	for _, want := range []string{
 		"active_steps[1]{step,status,active_for,round_active_for,last_activity,agent_pid,round}:\n",
-		"review,fixing,20m0s,30s",
+		"review,stalled,20m0s,30s",
 		"quiet 11m0s ago: codex started pid=4242",
 		`,"4242",auto-fix 1/3`,
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("active diagnostics missing %q in:\n%s", want, out)
 		}
+	}
+}
+
+func TestRunObjectKeepsWorkingActiveStepStatus(t *testing.T) {
+	restore := nowUnix
+	nowUnix = func() int64 { return 1_000_000 }
+	defer func() { nowUnix = restore }()
+
+	started := int64(1_000_000 - 20*60)
+	last := int64(1_000_000 - 30)
+	rv := runView{
+		ID:      "run-1",
+		Branch:  "feature/x",
+		Status:  string(types.RunRunning),
+		HeadSHA: "abcdef1234567890",
+		Steps: []stepView{{
+			Name:           "review",
+			Status:         string(types.StepStatusRunning),
+			StartedAt:      &started,
+			LastActivityAt: &last,
+			QuietWarning:   10 * time.Minute,
+		}},
+	}
+	out := axiDoc(runObjectField(rv))
+	if !strings.Contains(out, "review,running,20m0s") {
+		t.Fatalf("fresh active step should retain its working status:\n%s", out)
+	}
+	if strings.Contains(out, "review,stalled,") {
+		t.Fatalf("fresh active step must not be labeled stalled:\n%s", out)
 	}
 }
 

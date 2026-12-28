@@ -98,6 +98,11 @@ func (m *Model) applyEvent(event ipc.Event) bool {
 			m.stepStartTimes[*event.StepName] = time.Now()
 		}
 
+	case ipc.EventStepActivity:
+		if event.StepName != nil && event.LastActivityAt != nil {
+			m.setStepActivity(*event.StepName, *event.LastActivityAt, event.LastActivity)
+		}
+
 	case ipc.EventStepCompleted:
 		m.err = nil
 		m.syntheticSteps = false
@@ -168,6 +173,12 @@ func (m *Model) applyEvent(event ipc.Event) bool {
 
 	case ipc.EventLogChunk:
 		if event.Content != nil && *event.Content != "" {
+			if event.StepName != nil {
+				// A log chunk is also visible progress. A daemon that predates
+				// step_activity events still sends these, so keep the local
+				// stall clock fresh without requiring an authoritative read.
+				m.setStepActivity(*event.StepName, time.Now().Unix(), nil)
+			}
 			if m.logPartial != "" && len(m.logs) > 0 && m.logs[len(m.logs)-1] == m.logPartial {
 				m.logs = m.logs[:len(m.logs)-1]
 			}
@@ -339,6 +350,10 @@ func (m *Model) updateStepStatus(name types.StepName, status types.StepStatus) {
 	for i := range m.steps {
 		if m.steps[i].StepName == name {
 			m.steps[i].Status = status
+			if status == types.StepStatusRunning || status == types.StepStatusFixing {
+				now := time.Now().Unix()
+				m.steps[i].LastActivityAt = &now
+			}
 			if status != types.StepStatusAwaitingApproval && status != types.StepStatusFixReview {
 				delete(m.yoloAnswered, name)
 			}
@@ -347,6 +362,23 @@ func (m *Model) updateStepStatus(name types.StepName, status types.StepStatus) {
 			}
 			return
 		}
+	}
+}
+
+func (m *Model) setStepActivity(name types.StepName, at int64, activity *string) {
+	for i := range m.steps {
+		if m.steps[i].StepName != name {
+			continue
+		}
+		if m.steps[i].LastActivityAt != nil && *m.steps[i].LastActivityAt > at {
+			return
+		}
+		m.steps[i].LastActivityAt = &at
+		if activity != nil {
+			value := *activity
+			m.steps[i].LastActivity = &value
+		}
+		return
 	}
 }
 

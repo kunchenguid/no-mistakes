@@ -70,6 +70,7 @@ type Model struct {
 
 	// Timing.
 	stepStartTimes map[types.StepName]time.Time // when each step started running
+	quietWarning   time.Duration                // quiet threshold for the derived stalled presentation
 
 	// UI.
 	width            int
@@ -132,6 +133,7 @@ func NewModel(socketPath string, client *ipc.Client, run *ipc.RunInfo) Model {
 		findingInstructions: make(map[types.StepName]map[string]string),
 		addedFindings:       make(map[types.StepName][]types.Finding),
 		stepStartTimes:      make(map[types.StepName]time.Time),
+		quietWarning:        defaultQuietWarning(),
 		syntheticSteps:      syntheticSteps,
 		yoloApproved:        make(map[types.StepName]bool),
 		yoloFixed:           make(map[types.StepName]bool),
@@ -488,6 +490,9 @@ func (m Model) terminalTitle() string {
 			if s.StepName == types.StepCI && activity.Ready {
 				return "✓ Checks passed" + suffix
 			}
+			if m.stepStalled(s) {
+				return "⚠ " + stepLabel(s.StepName) + " stalled" + suffix
+			}
 			return icon + " " + stepLabel(s.StepName) + suffix
 		case types.StepStatusAwaitingApproval, types.StepStatusFixReview:
 			return icon + " " + stepLabel(s.StepName) + suffix
@@ -512,6 +517,7 @@ func (m *Model) resetForRun(run *ipc.RunInfo) {
 	fresh.subscriptionID = nextSubscriptionID
 	fresh.rerunRequestID = m.rerunRequestID
 	fresh.latestVersion = latestVersion
+	fresh.quietWarning = m.quietWarning
 	*m = fresh
 }
 
@@ -534,6 +540,7 @@ func (m *Model) refreshCachedSync() {
 func Run(socketPath string, client *ipc.Client, run *ipc.RunInfo, latestVersion string) error {
 	model := NewModel(socketPath, client, run)
 	model.latestVersion = latestVersion
+	model.quietWarning = configuredQuietWarning()
 	if service, closeFn, err := branchsync.OpenCurrent(); err == nil {
 		defer closeFn()
 		model.syncService = service
