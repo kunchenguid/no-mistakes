@@ -278,6 +278,8 @@ func detectCursorOriginWeb(remote string) bool {
 // honors HostName mappings from the user's SSH configuration while preserving
 // the original remote URL for all Git operations. The SSH-over-HTTPS endpoints
 // ssh.github.com and altssh.gitlab.com are returned as github.com and gitlab.com.
+// An IP address HostName yields to the remote's own name when only the name
+// identifies a forge.
 func ResolveHost(ctx context.Context, remote string) string {
 	return resolveHost(ctx, remote, lookupSSHHostname)
 }
@@ -292,11 +294,26 @@ func resolveHost(ctx context.Context, remote string, lookup sshHostnameLookup) s
 	if err != nil {
 		return host
 	}
-	resolved = strings.ToLower(strings.TrimSpace(stripPort(resolved)))
+	resolved = strings.ToLower(strings.TrimSpace(resolved))
+	// Tested before stripPort, which reads the last group of a bare IPv6
+	// address as a port.
+	if address := canonicalSSHHost(resolved); net.ParseIP(address) != nil {
+		if name := canonicalProviderHost(host); identifiesForge(name) && !identifiesForge(address) {
+			return name
+		}
+	}
+	resolved = stripPort(resolved)
 	if resolved == "" {
 		return host
 	}
 	return canonicalProviderHost(resolved)
+}
+
+// identifiesForge reports whether host alone names a forge: a hosted service or
+// a host configured in gh, glab, or tea.
+func identifiesForge(host string) bool {
+	return detectHostedProvider(host) != ProviderUnknown || host == "codeberg.org" ||
+		glabKnowsHost(host) || ghKnowsHost(host) || teaKnowsHost(host)
 }
 
 // canonicalProviderHost maps the two provider SSH-over-HTTPS endpoints back

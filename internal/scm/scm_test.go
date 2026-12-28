@@ -99,6 +99,51 @@ func TestDetectProvider_SSHHostAlias(t *testing.T) {
 	}
 }
 
+// Intent (bug report): a git@github.com: origin whose ssh -G HostName is an IP
+// address was classified unknown, so the PR and CI steps were skipped. SSH host
+// aliases and forges configured by address must keep resolving as before.
+func TestDetectProvider_SSHHostNameIsAnAddress(t *testing.T) {
+	ghDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(ghDir, "hosts.yml"), []byte("ghe.example.com:\n  user: a\n192.0.2.20:\n  user: a\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GH_CONFIG_DIR", ghDir)
+	t.Setenv("GLAB_CONFIG_DIR", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("FORGEJO_BASE_URL", "")
+	t.Setenv("FORGEJO_SSH_DOMAIN", "")
+
+	tests := []struct {
+		name     string
+		url      string
+		hostname string
+		wantHost string
+		want     Provider
+	}{
+		{"github.com pinned to IPv4", "git@github.com:owner/repo.git", "140.82.116.3", "github.com", ProviderGitHub},
+		{"github.com pinned to IPv6", "git@github.com:owner/repo.git", "2606:50c0:8000::153", "github.com", ProviderGitHub},
+		{"SSH-over-HTTPS name pinned to an address", "ssh://git@ssh.github.com:443/owner/repo.git", "140.82.116.35", "github.com", ProviderGitHub},
+		{"gitlab.com pinned to an address", "git@gitlab.com:group/repo.git", "172.65.251.78", "gitlab.com", ProviderGitLab},
+		{"codeberg.org pinned to an address", "git@codeberg.org:owner/repo.git", "217.197.84.140", "codeberg.org", ProviderForgejo},
+		{"gh-configured enterprise host pinned to an address", "git@ghe.example.com:org/repo.git", "192.0.2.10", "ghe.example.com", ProviderGitHub},
+		{"configured address outranks the name", "git@github.com:org/repo.git", "192.0.2.20", "192.0.2.20", ProviderGitHub},
+		{"alias to a configured address", "git@work:org/repo.git", "192.0.2.20", "192.0.2.20", ProviderGitHub},
+		{"alias to an unconfigured address", "git@work:owner/repo.git", "192.0.2.30", "192.0.2.30", ProviderUnknown},
+		{"real alias name still resolves", "git@github-personal:owner/repo.git", "github.com", "github.com", ProviderGitHub},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			lookup := func(context.Context, string) (string, error) { return tt.hostname, nil }
+			if got := resolveHost(context.Background(), tt.url, lookup); got != tt.wantHost {
+				t.Errorf("resolveHost() = %q, want %q", got, tt.wantHost)
+			}
+			if got := detectProvider(context.Background(), tt.url, lookup); got != tt.want {
+				t.Errorf("detectProvider() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestResolveHost_SSHConfigLookup(t *testing.T) {
 	t.Run("canonical hostname", func(t *testing.T) {
 		got := resolveHost(context.Background(), "git@github-personal:owner/repo.git", func(_ context.Context, alias string) (string, error) {

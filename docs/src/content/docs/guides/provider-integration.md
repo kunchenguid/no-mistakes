@@ -331,6 +331,8 @@ SSH remotes that use a host alias from your SSH configuration (for example `git@
 
 If `ssh -G` is unavailable or the alias does not resolve, detection falls back to the literal host in the remote URL rather than failing the run.
 
+`HostName` can also be a bare IP address, for example when your SSH configuration pins `github.com` to one. An address does not name a forge, so `no-mistakes` keeps the name written in the remote when that name is `github.com`, `gitlab.com`, `bitbucket.org`, `codeberg.org`, another recognized hosted domain, or a host configured in `gh`, `glab`, or `tea`. A forge you configured under the address itself still wins. An SSH alias such as `github-personal` whose `HostName` is an unconfigured address names no forge either way, so give it the forge's domain name as `HostName`.
+
 ## Custom hosts with provider plugins
 
 For a host no-mistakes does not ship a provider for - a company-internal forge,
