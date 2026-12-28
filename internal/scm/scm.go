@@ -295,14 +295,16 @@ func resolveHost(ctx context.Context, remote string, lookup sshHostnameLookup) s
 		return host
 	}
 	resolved = strings.ToLower(strings.TrimSpace(resolved))
-	// Tested before stripPort, which reads the last group of a bare IPv6
-	// address as a port.
+	// A bare address must never reach stripPort, which reads the last group of
+	// an IPv6 address as a port.
 	if net.ParseIP(canonicalSSHHost(resolved)) != nil {
 		if name := canonicalProviderHost(host); isPublicForgeHost(name) {
 			return name
 		}
 	}
-	resolved = stripPort(resolved)
+	if net.ParseIP(resolved) == nil {
+		resolved = stripPort(resolved)
+	}
 	if resolved == "" {
 		return host
 	}
@@ -409,7 +411,7 @@ func forgejoBaseMatchesResolvedRemote(baseRaw, remoteRaw, resolvedHost string) b
 	if err != nil {
 		return false
 	}
-	if !strings.EqualFold(stripPort(resolvedHost), base.Hostname()) {
+	if !strings.EqualFold(resolvedHost, base.Hostname()) {
 		return false
 	}
 	_, remotePath, _, ok := providerRemoteParts(remoteRaw)

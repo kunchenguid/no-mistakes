@@ -207,6 +207,20 @@ func TestDetectProvider_DeclaredForgejoSSHDomainAcceptsSSHRemotes(t *testing.T) 
 			domain:   "[2001:db8::1]",
 			resolved: "[2001:db8::1]",
 		},
+		{
+			// ssh -G prints an alias's IPv6 HostName without brackets.
+			name:     "alias resolved to a declared bare IPv6 address",
+			base:     sshDomainBase,
+			remote:   "git@forgejo-work:git/octo/widgets.git",
+			domain:   "[2001:db8::20]",
+			resolved: "2001:db8::20",
+		},
+		{
+			name:     "alias resolved to the base URL's IPv6 address",
+			base:     "http://[2001:db8::20]:3000/git",
+			remote:   "git@forgejo-work:git/octo/widgets.git",
+			resolved: "2001:db8::20",
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			got := detectProviderWithForgejo(

@@ -104,7 +104,7 @@ func TestDetectProvider_SSHHostAlias(t *testing.T) {
 // hosted names outrank the address; every other remote still resolves to it.
 func TestDetectProvider_SSHHostNameIsAnAddress(t *testing.T) {
 	ghDir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(ghDir, "hosts.yml"), []byte("ghe.example.com:\n  user: a\n192.0.2.20:\n  user: a\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(ghDir, "hosts.yml"), []byte("ghe.example.com:\n  user: a\n192.0.2.20:\n  user: a\n\"2001:db8::20\":\n  user: a\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("GH_CONFIG_DIR", ghDir)
@@ -129,6 +129,7 @@ func TestDetectProvider_SSHHostNameIsAnAddress(t *testing.T) {
 		{"gh-configured enterprise host pinned to an address", "git@ghe.example.com:org/repo.git", "192.0.2.10", "192.0.2.10", ProviderUnknown},
 		{"enterprise host pinned to a configured address", "git@ghe.example.com:org/repo.git", "192.0.2.20", "192.0.2.20", ProviderGitHub},
 		{"alias to a configured address", "git@work:org/repo.git", "192.0.2.20", "192.0.2.20", ProviderGitHub},
+		{"alias to a configured IPv6 address", "git@work:org/repo.git", "2001:db8::20", "2001:db8::20", ProviderGitHub},
 		{"alias to an unconfigured address", "git@work:owner/repo.git", "192.0.2.30", "192.0.2.30", ProviderUnknown},
 		{"real alias name still resolves", "git@github-personal:owner/repo.git", "github.com", "github.com", ProviderGitHub},
 	}
