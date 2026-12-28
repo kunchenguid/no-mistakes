@@ -478,7 +478,7 @@ Optional dependency-preparation command for isolated run worktrees. Run via the 
 | Type | `string` |
 | Default | Empty (no preparation command) |
 
-When set, no-mistakes runs this command before the first configured Test, Lint, or Format command that the pipeline reaches, including machine-local additional Test or Lint checks.
+When set, no-mistakes runs this command before the first configured Test, Lint, or Format command, or [`commands.format_files`](#commandsformat_files) run, that the pipeline reaches, including machine-local additional Test or Lint checks.
 By default, it is a lazy command hook rather than an additional pipeline step: when no configured command needs it and both [`test.prepare`](#testprepare) and [`review.prepare`](#reviewprepare) are false, `commands.prepare` alone does nothing.
 Trusted `test.prepare: true` instead triggers it eagerly before agent-only Test while leaving `commands.test` unset, and trusted `review.prepare: true` triggers it before the first Review fix turn.
 A successful result is shared by all later configured commands in that isolated worktree, including after daemon recovery.
