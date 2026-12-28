@@ -67,16 +67,13 @@ func formatStagedFixFiles(sctx *pipeline.StepContext, step types.StepName, base 
 		return fmt.Errorf("prepare formatter dependencies: %w", err)
 	}
 	// Launch directly with one argument per path. Windows still interprets
-	// batch files through cmd.exe, which can expand metacharacters.
+	// batch files through cmd.exe, which can expand metacharacters. Anything
+	// not named .exe or .com may resolve to a batch file at launch.
 	args := strings.Fields(sctx.Config.Commands.FormatFiles)
 	cmd := stepCmd(sctx, args[0], append(args[1:], files...)...)
-	if ext := strings.ToLower(filepath.Ext(cmd.Path)); runtime.GOOS == "windows" && (ext == ".cmd" || ext == ".bat") {
-		for _, file := range files {
-			if strings.ContainsAny(file, "&|<>()^%!\"\r\n") {
-				sctx.Log(fmt.Sprintf("warning: skipping format_files for unsafe Windows batch path %q", file))
-				return nil
-			}
-		}
+	if file := unsafeBatchPath(runtime.GOOS, cmd.Path, files); file != "" {
+		sctx.Log(fmt.Sprintf("warning: skipping format_files for unsafe Windows batch path %q", file))
+		return nil
 	}
 	before, err := formatterWorktreeChanges(sctx)
 	if err != nil {
@@ -104,6 +101,19 @@ func formatStagedFixFiles(sctx *pipeline.StepContext, step types.StepName, base 
 		return fmt.Errorf("stage formatted %s fixes: %w", step, err)
 	}
 	return nil
+}
+
+func unsafeBatchPath(goos, command string, files []string) string {
+	ext := strings.ToLower(filepath.Ext(command))
+	if goos != "windows" || ext == ".exe" || ext == ".com" {
+		return ""
+	}
+	for _, file := range files {
+		if strings.ContainsAny(file, "&|<>()^%!\"\r\n") {
+			return file
+		}
+	}
+	return ""
 }
 
 // A formatter may follow imports, even on failure. Restore only new

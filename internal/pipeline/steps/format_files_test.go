@@ -206,3 +206,25 @@ func TestFormatFilesPreservesExistingChangesAndWarnsOnNewFiles(t *testing.T) {
 		t.Errorf("unexpected untracked file warning: %q", logs)
 	}
 }
+
+func TestUnsafeBatchPath(t *testing.T) {
+	t.Parallel()
+	const safe, unsafe = "./src/a.js", "./a&calc.js"
+	for _, tc := range []struct {
+		name, goos, command string
+		files               []string
+		want                string
+	}{
+		{"relative without extension", "windows", "node_modules/.bin/prettier", []string{safe, unsafe}, unsafe},
+		{"batch file", "windows", "prettier.cmd", []string{unsafe}, unsafe},
+		{"native executable", "windows", "PRETTIER.EXE", []string{unsafe}, ""},
+		{"safe path", "windows", "node_modules/.bin/prettier", []string{safe}, ""},
+		{"other system", "linux", "node_modules/.bin/prettier", []string{unsafe}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := unsafeBatchPath(tc.goos, tc.command, tc.files); got != tc.want {
+				t.Errorf("unsafeBatchPath() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

@@ -542,7 +542,7 @@ Optional in-place formatter for Review and Test fixes. Each step includes the fo
 
 For example, `format_files: "prettier --write --ignore-unknown"` runs Prettier once per fix with the changed regular files. Paths are relative to the worktree root, start with `./`, and each occupies one argument, even with spaces. A rename supplies only its destination. Deleted files, symlinks, submodules and unchanged files are excluded. With no eligible files the formatter does not run.
 
-The executable and fixed arguments are separated by whitespace and run directly without shell expansion or quoting. On Windows, `.cmd` and `.bat` files run through `cmd.exe`, so the step warns and skips formatting for the round if a path contains shell metacharacters such as `&` or `%`. Use a wrapper script for more complex commands or to filter file types.
+The executable and fixed arguments are separated by whitespace and run directly without shell expansion or quoting. On Windows, `.cmd` and `.bat` files run through `cmd.exe`, so unless the executable resolves to a name ending in `.exe` or `.com`, the step warns and skips formatting for the round if a path contains shell metacharacters such as `&` or `%`. A relative path without an extension, such as `node_modules/.bin/prettier`, is treated as a possible batch file. Use a wrapper script for more complex commands or to filter file types.
 
 [`commands.prepare`](#commandsprepare) runs first when configured. The formatter should edit only the supplied paths. If the formatter is missing or exits with an error, the step logs a warning and continues with any edits to those paths.
 
