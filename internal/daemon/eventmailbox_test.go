@@ -3,11 +3,13 @@ package daemon
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/kunchenguid/no-mistakes/internal/db"
 	"github.com/kunchenguid/no-mistakes/internal/ipc"
 	"github.com/kunchenguid/no-mistakes/internal/types"
 )
@@ -133,8 +135,26 @@ func TestMailbox_LifecycleSurvivesFullActivityBuffer(t *testing.T) {
 func TestMailbox_ProgressSurvivesOverflow(t *testing.T) {
 	for _, stateOnly := range []bool{false, true} {
 		t.Run(fmt.Sprintf("state_only=%v", stateOnly), func(t *testing.T) {
-			m := NewRunManager(nil, nil, nil)
-			const runID = "run-1"
+			database, err := db.Open(filepath.Join(t.TempDir(), "test.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer database.Close()
+			repo, err := database.InsertRepoWithID("repo-1", t.TempDir(), "", "main")
+			if err != nil {
+				t.Fatal(err)
+			}
+			run, err := database.InsertRun(repo.ID, "feature", "abc", "def")
+			if err != nil {
+				t.Fatal(err)
+			}
+			step := types.StepReview
+			row, err := database.InsertStepResult(run.ID, step)
+			if err != nil {
+				t.Fatal(err)
+			}
+			m := NewRunManager(database, nil, nil)
+			runID := run.ID
 			sub := subscribeDrained(t, m, runID)
 			defer sub.Close()
 
@@ -146,10 +166,29 @@ func TestMailbox_ProgressSurvivesOverflow(t *testing.T) {
 				fillActivity(m, runID)
 			}
 			wantRev := m.StateRev(runID) + 1
-			at, step := int64(100), types.StepReview
+			const progress = "review producing output"
+			at, err := database.TouchStepActivity(row.ID, progress)
+			if err != nil {
+				t.Fatal(err)
+			}
 			m.broadcast(ipc.Event{Type: ipc.EventStepActivity, RunID: runID, StepName: &step, LastActivityAt: &at})
 			for _, e := range drainReady(t, sub) {
 				if stateOnly && e.Type == ipc.EventStreamGap && e.StateRev >= wantRev {
+					info, err := runSnapshot(m, runID, func(id string) (*ipc.RunInfo, error) {
+						steps, err := database.GetStepsByRun(id)
+						if err != nil {
+							return nil, err
+						}
+						return runToInfo(database, run, steps), nil
+					})
+					if err != nil {
+						t.Fatal(err)
+					}
+					if info.StateRev < e.StateRev || len(info.Steps) != 1 ||
+						info.Steps[0].LastActivityAt == nil || *info.Steps[0].LastActivityAt != at ||
+						info.Steps[0].LastActivity == nil || *info.Steps[0].LastActivity != progress {
+						t.Fatalf("gap revision %d did not recover persisted progress: %#v", e.StateRev, info)
+					}
 					return
 				}
 				if !stateOnly && e.Type == ipc.EventStepActivity && e.LastActivityAt != nil && *e.LastActivityAt == at {

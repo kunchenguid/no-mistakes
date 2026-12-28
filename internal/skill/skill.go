@@ -176,8 +176,8 @@ Run the pipeline and decide on its findings as they come up:
    ` + "`active_steps`" + ` with step-scoped ` + "`active_for`" + `, current-round ` + "`round_active_for`" + `,
    ` + "`last_activity`" + `, a native ` + "`agent_pid`" + ` when a subprocess agent is running, and the current round such as ` + "`round 1`" + `,
    ` + "`auto-fix 1/3`" + `, or ` + "`fix 2`" + `. If that row's ` + "`status`" + ` is ` + "`stalled`" + ` and
-   its ` + "`last_activity`" + ` is prefixed with ` + "`quiet`" + `, no step log or native-agent lifecycle
-   activity has arrived for longer than ` + "`step_quiet_warning`" + `. Treat that as a liveness clue, not as
+   its ` + "`last_activity`" + ` is prefixed with ` + "`quiet`" + `, no step log, native-agent lifecycle
+   activity, or successful CI poll has been recorded for longer than ` + "`step_quiet_warning`" + `. Treat that as a liveness clue, not as
    permission to cancel, rerun, or edit the worktree yourself.
 2. If the output contains a ` + "`gate:`" + ` object, the pipeline is waiting on you.
    Read its ` + "`findings`" + ` table. Each finding has an ` + "`id`" + `, ` + "`severity`" + `,

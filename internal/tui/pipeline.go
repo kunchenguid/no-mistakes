@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/charmbracelet/lipgloss"
+	"github.com/kunchenguid/no-mistakes/internal/display"
 	"github.com/kunchenguid/no-mistakes/internal/ipc"
 	"github.com/kunchenguid/no-mistakes/internal/types"
 )
@@ -161,14 +162,40 @@ func renderPipelineView(run *ipc.RunInfo, steps []ipc.StepResultInfo, width int,
 		}
 
 		line := style.Render(icon) + " " + label
-
-		// Add duration if completed.
+		fixedLabel := ""
+		if step.ReportedFindings > 0 && (step.FixedFindings > 0 || step.Status == types.StepStatusFixing) {
+			fixedLabel = dimStyle.Render(fmt.Sprintf("%d/%d fixed", step.FixedFindings, step.ReportedFindings))
+		}
+		duration := ""
 		if step.DurationMS != nil {
-			line += "  " + dimStyle.Render(formatDuration(*step.DurationMS))
+			duration = "  " + dimStyle.Render(formatDuration(*step.DurationMS))
 		}
 		if stalled {
-			stallStyle := lipgloss.NewStyle().Foreground(lipgloss.Color(ansiYellow))
-			line += " " + stallStyle.Render("- stalled "+formatStalledFor(age))
+			const stallLabel = " - stalled"
+			leftWidth := contentWidth
+			if fixedLabel != "" {
+				rightWidth := lipgloss.Width(fixedLabel) + 1
+				if lipgloss.Width(line)+len(stallLabel)+rightWidth <= contentWidth {
+					leftWidth -= rightWidth
+				} else {
+					fixedLabel = ""
+				}
+			}
+			if lipgloss.Width(line)+len(stallLabel) > leftWidth {
+				label, _ = cutText(label, leftWidth-lipgloss.Width(icon)-1-len(stallLabel))
+				line = style.Render(icon) + " " + label
+			}
+			suffix := stallLabel
+			ageLabel := " " + display.CompactDuration(age)
+			if lipgloss.Width(line)+len(suffix)+len(ageLabel) <= leftWidth {
+				suffix += ageLabel
+			}
+			if lipgloss.Width(line)+len(suffix)+lipgloss.Width(duration) <= leftWidth {
+				line += duration
+			}
+			line += style.Render(suffix)
+		} else {
+			line += duration
 		}
 
 		// Add status suffix for non-obvious states (dim per Typography Scale "Meta").
@@ -186,8 +213,7 @@ func renderPipelineView(run *ipc.RunInfo, steps []ipc.StepResultInfo, width int,
 				line += " " + dimStyle.Render(errText)
 			}
 		}
-		if step.ReportedFindings > 0 && (step.FixedFindings > 0 || step.Status == types.StepStatusFixing) {
-			fixedLabel := dimStyle.Render(fmt.Sprintf("%d/%d fixed", step.FixedFindings, step.ReportedFindings))
+		if fixedLabel != "" {
 			line = appendRightLabel(line, fixedLabel, contentWidth)
 		}
 

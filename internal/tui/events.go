@@ -220,22 +220,6 @@ func (m *Model) applySnapshot(run *ipc.RunInfo) bool {
 	}
 	m.err = nil
 	steps := normalizePipelineSteps(run.ID, run.Status, run.Steps)
-	if run.StateRev == m.stateRev {
-		for i := range steps {
-			step := &steps[i]
-			if !activeStepStatus(step.Status) {
-				continue
-			}
-			for _, old := range m.steps {
-				if old.StepName == step.StepName && old.ID == step.ID && old.Status == step.Status &&
-					sameTimestamp(old.StartedAt, step.StartedAt) && sameTimestamp(old.RoundStartedAt, step.RoundStartedAt) &&
-					old.LastActivityAt != nil && (step.LastActivityAt == nil || *old.LastActivityAt > *step.LastActivityAt) {
-					step.LastActivityAt = old.LastActivityAt
-					break
-				}
-			}
-		}
-	}
 	m.stateRev = run.StateRev
 	findings := make(map[types.StepName]string, len(steps))
 	for _, step := range steps {
@@ -268,10 +252,6 @@ func (m *Model) applySnapshot(run *ipc.RunInfo) bool {
 		m.done = true
 	}
 	return true
-}
-
-func sameTimestamp(a, b *int64) bool {
-	return a == b || (a != nil && b != nil && *a == *b)
 }
 
 func (m *Model) reconcileGateState(steps []ipc.StepResultInfo, oldFindings, findings map[types.StepName]string) {

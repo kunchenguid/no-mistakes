@@ -11,6 +11,7 @@ import (
 
 	"github.com/kunchenguid/no-mistakes/internal/agentcfg"
 	"github.com/kunchenguid/no-mistakes/internal/db"
+	"github.com/kunchenguid/no-mistakes/internal/display"
 	"github.com/kunchenguid/no-mistakes/internal/ipc"
 	"github.com/kunchenguid/no-mistakes/internal/pipeline"
 	"github.com/kunchenguid/no-mistakes/internal/pipeline/steps"
@@ -406,21 +407,21 @@ func (s stepView) activeFor(now int64) string {
 	if s.StartedAt == nil {
 		return ""
 	}
-	return formatCompactDuration(elapsedSince(*s.StartedAt, now))
+	return display.CompactDuration(elapsedSince(*s.StartedAt, now))
 }
 
 func (s stepView) roundActiveFor(now int64) string {
 	if s.RoundStartedAt == nil {
 		return ""
 	}
-	return formatCompactDuration(elapsedSince(*s.RoundStartedAt, now))
+	return display.CompactDuration(elapsedSince(*s.RoundStartedAt, now))
 }
 
 func (s stepView) lastActivitySummary(now int64, stalled bool) string {
 	if s.LastActivityAt == nil {
 		return "unknown"
 	}
-	prefix := formatCompactDuration(elapsedSince(*s.LastActivityAt, now)) + " ago"
+	prefix := display.CompactDuration(elapsedSince(*s.LastActivityAt, now)) + " ago"
 	if stalled {
 		prefix = "quiet " + prefix
 	}
@@ -464,24 +465,11 @@ func (s stepView) roundSummary() string {
 }
 
 func formatDurationSince(sinceUnix int64) string {
-	return formatCompactDuration(elapsedSince(sinceUnix, nowUnix()))
+	return display.CompactDuration(elapsedSince(sinceUnix, nowUnix()))
 }
 
 func elapsedSince(since, now int64) time.Duration {
 	return time.Duration(max(0, now-since)) * time.Second
-}
-
-func formatCompactDuration(d time.Duration) string {
-	switch {
-	case d < time.Minute:
-		return fmt.Sprintf("%ds", int(d.Seconds()))
-	case d < time.Hour:
-		return fmt.Sprintf("%dm%ds", int(d.Minutes()), int(d.Seconds())%60)
-	case d < 24*time.Hour:
-		return fmt.Sprintf("%dh%dm", int(d.Hours()), int(d.Minutes())%60)
-	default:
-		return fmt.Sprintf("%dd%dh", int(d.Hours())/24, int(d.Hours())%24)
-	}
 }
 
 func joinComma(parts []string) string {

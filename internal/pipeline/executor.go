@@ -1564,6 +1564,13 @@ func (e *Executor) executeStep(ctx context.Context, step Step, sr *db.StepResult
 			userIntentSource = *run.IntentSource
 		}
 	}
+	recordActivity := func(text string) {
+		if at, dbErr := e.db.TouchStepActivity(sr.ID, text); dbErr != nil {
+			slog.Warn("failed to touch step activity in db", "step", stepName, "error", dbErr)
+		} else {
+			e.emitStepActivity(run, repo, stepName, at)
+		}
+	}
 	lastLogActivityAt := time.Time{}
 	touchLogActivity := func(text string, force bool) {
 		if activity := stepActivityFromLog(text); activity != "" {
@@ -1572,11 +1579,7 @@ func (e *Executor) executeStep(ctx context.Context, step Step, sr *db.StepResult
 				return
 			}
 			lastLogActivityAt = now
-			if at, dbErr := e.db.TouchStepActivity(sr.ID, activity); dbErr != nil {
-				slog.Warn("failed to touch step activity in db", "step", stepName, "error", dbErr)
-			} else {
-				e.emitStepActivity(run, repo, stepName, at)
-			}
+			recordActivity(activity)
 		}
 	}
 	writeLog := func(text string) {
@@ -1624,11 +1627,7 @@ func (e *Executor) executeStep(ctx context.Context, step Step, sr *db.StepResult
 			// producing bytes so `axi status` can distinguish a working fix round
 			// from a wedged one, but never write it to the step log. A long turn
 			// emits these every few seconds and the log is what an operator reads.
-			if at, dbErr := e.db.TouchStepActivity(sr.ID, text); dbErr != nil {
-				slog.Warn("failed to touch step activity in db", "step", stepName, "error", dbErr)
-			} else {
-				e.emitStepActivity(run, repo, stepName, at)
-			}
+			recordActivity(text)
 			return
 		case agent.LifecyclePhaseQuotaSwitch:
 			// The quota-aware mid-run switch already happened in the agent
@@ -1642,11 +1641,7 @@ func (e *Executor) executeStep(ctx context.Context, step Step, sr *db.StepResult
 				At:     time.Now(),
 			})
 		default:
-			if at, dbErr := e.db.TouchStepActivity(sr.ID, text); dbErr != nil {
-				slog.Warn("failed to touch step activity in db", "step", stepName, "error", dbErr)
-			} else {
-				e.emitStepActivity(run, repo, stepName, at)
-			}
+			recordActivity(text)
 		}
 		writeLog(text)
 	}
@@ -1765,6 +1760,7 @@ func (e *Executor) executeStep(ctx context.Context, step Step, sr *db.StepResult
 			fmt.Fprintln(logFile, text)
 			touchLogActivity(text, true)
 		},
+		RecordActivity:     recordActivity,
 		CIReadinessChanged: ciReadinessChanged,
 		CIWake:             ciWake,
 		MarkRunning:        markRunning,

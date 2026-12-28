@@ -1,10 +1,12 @@
 package tui
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/charmbracelet/lipgloss"
 	"github.com/kunchenguid/no-mistakes/internal/ipc"
 	"github.com/kunchenguid/no-mistakes/internal/types"
 )
@@ -32,23 +34,62 @@ func TestModelStepActivityReconcilesStallPresentation(t *testing.T) {
 	m.applyEvent(ipc.Event{
 		Type: ipc.EventStepActivity, RunID: m.runID, StepName: &step, LastActivityAt: &fresh, StateRev: 5,
 	})
-	if !m.applySnapshot(&ipc.RunInfo{
-		ID: m.runID, Status: types.RunRunning, StateRev: 5, Steps: []ipc.StepResultInfo{initial},
+	if m.applySnapshot(&ipc.RunInfo{
+		ID: m.runID, Status: types.RunRunning, StateRev: 4, Steps: []ipc.StepResultInfo{initial},
 	}) {
-		t.Fatal("equal-revision snapshot should reconcile")
+		t.Fatal("snapshot sampled before the heartbeat must be rejected")
 	}
-	m.applyEvent(ipc.Event{Type: ipc.EventStepActivity, RunID: m.runID, StepName: &step, LastActivityAt: &old, StateRev: 4})
 	if out := m.View(); strings.Contains(out, "stalled") || !strings.Contains(out, spinnerFrames[0]) {
-		t.Fatalf("an older snapshot or heartbeat must not undo fresh progress:\n%s", out)
+		t.Fatalf("an older snapshot must not undo fresh progress:\n%s", out)
 	}
+}
 
-	otherRound := old + 1
-	initial.RoundStartedAt = &otherRound
-	m.applySnapshot(&ipc.RunInfo{
-		ID: m.runID, Status: types.RunRunning, StateRev: 5, Steps: []ipc.StepResultInfo{initial},
+func TestModelGapReconcilesStepActivity(t *testing.T) {
+	now := time.Now().Unix()
+	old, fresh := now-660, now-30
+	step := ipc.StepResultInfo{
+		ID: "step-1", RunID: "run-1", StepName: types.StepReview, Status: types.StepStatusRunning, LastActivityAt: &old,
+	}
+	m := NewModel("", nil, &ipc.RunInfo{ID: "run-1", Status: types.RunRunning, Steps: []ipc.StepResultInfo{step}})
+	if out := m.View(); !strings.Contains(out, "Review stalled") {
+		t.Fatalf("expected a stalled step before the heartbeat, got:\n%s", out)
+	}
+	step.LastActivityAt = &fresh
+	m.reconcile = func(context.Context) (*ipc.RunInfo, error) {
+		return &ipc.RunInfo{ID: "run-1", Status: types.RunRunning, StateRev: 5, Steps: []ipc.StepResultInfo{step}}, nil
+	}
+	updated, cmd := m.Update(eventMsg{
+		event: ipc.Event{Type: ipc.EventStreamGap, RunID: "run-1", StateRev: 5}, subscriptionID: m.subscriptionID,
 	})
-	if out := m.View(); !strings.Contains(out, "Review stalled") || !strings.Contains(out, "- stalled ") {
-		t.Fatalf("another execution must not inherit the previous execution's activity:\n%s", out)
+	m = updated.(Model)
+	updated, _ = m.Update(reconciledFrom(t, cmd))
+	m = updated.(Model)
+	if out := m.View(); strings.Contains(out, "stalled") || !strings.Contains(out, spinnerFrames[0]) {
+		t.Fatalf("reconciliation must pick up the coalesced heartbeat:\n%s", out)
+	}
+}
+
+func TestRenderPipelineView_StalledFixFitsNarrowBox(t *testing.T) {
+	run := &ipc.RunInfo{ID: "run-1", Branch: "feature", Status: types.RunRunning}
+	elapsed := int64((45 * time.Minute) / time.Millisecond)
+	steps := []ipc.StepResultInfo{{
+		RunID: run.ID, StepName: types.StepReview, Status: types.StepStatusFixing, DurationMS: &elapsed,
+		ReportedFindings: 8, FixedFindings: 4,
+	}}
+	stalls := map[types.StepName]time.Duration{types.StepReview: 2*24*time.Hour + 3*time.Hour}
+	for _, width := range []int{32, 80} {
+		out := stripANSI(renderPipelineView(run, steps, width, 0, 40, stalls))
+		if !strings.Contains(out, "Review") || !strings.Contains(out, "stalled") || !strings.Contains(out, "4/8 fixed") {
+			t.Fatalf("width %d must retain the step, stall marker, and fixed count:\n%s", width, out)
+		}
+		if width == 80 && !strings.Contains(out, "stalled 2d3h") {
+			t.Fatalf("wide row must retain the compact stall age:\n%s", out)
+		}
+		for _, line := range strings.Split(out, "\n") {
+			if got := lipgloss.Width(line); got != width {
+				t.Fatalf("box width %d, row width %d: %q", width, got, line)
+			}
+		}
 	}
 }
 

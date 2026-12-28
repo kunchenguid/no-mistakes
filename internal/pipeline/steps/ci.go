@@ -734,6 +734,9 @@ func (s *CIStep) Execute(sctx *pipeline.StepContext) (outcome *pipeline.StepOutc
 			}
 			return nil, err
 		}
+		if sctx.RecordActivity != nil && (err == nil || errors.Is(err, scm.ErrHeadChanged)) {
+			sctx.RecordActivity("CI checks polled")
+		}
 		if err != nil {
 			if errors.Is(err, scm.ErrHeadChanged) {
 				// The provider answered, but nothing it offered is evidence for

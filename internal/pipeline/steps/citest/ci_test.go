@@ -42,6 +42,8 @@ func TestCIStep_PendingChecksUseAdaptivePollIntervals(t *testing.T) {
 	started := time.Date(2026, time.January, 1, 12, 0, 0, 0, time.UTC)
 	current := started
 	var waits []time.Duration
+	var pollActivity []time.Time
+	sctx.RecordActivity = func(string) { pollActivity = append(pollActivity, current) }
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -66,6 +68,16 @@ func TestCIStep_PendingChecksUseAdaptivePollIntervals(t *testing.T) {
 	_, err := step.Execute(sctx)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected cancellation after observing adaptive waits, got %v", err)
+	}
+
+	wantActivity := []time.Time{started, started.Add(5 * time.Minute), started.Add(15 * time.Minute)}
+	if len(pollActivity) != len(wantActivity) {
+		t.Fatalf("three unchanged successful polls must each record progress; got %v", pollActivity)
+	}
+	for i, want := range wantActivity {
+		if !pollActivity[i].Equal(want) {
+			t.Fatalf("poll %d recorded activity at %v, want %v", i, pollActivity[i], want)
+		}
 	}
 
 	want := []time.Duration{30 * time.Second, 60 * time.Second, 120 * time.Second}

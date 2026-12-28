@@ -247,11 +247,12 @@ func TestExecutor_EmitsPersistedStepActivityEvents(t *testing.T) {
 			if _, err := sctx.Agent.Run(sctx.Ctx, agent.RunOpts{Prompt: "work", CWD: sctx.WorkDir}); err != nil {
 				t.Fatalf("agent run: %v", err)
 			}
+			sctx.RecordActivity("provider responded")
 			return &StepOutcome{ExitCode: 0}, nil
 		},
 	}
 
-	var sawOutput, sawStart bool
+	var sawOutput, sawStart, sawProgress bool
 	onEvent := func(e ipc.Event) {
 		if e.Type != ipc.EventStepActivity && e.Type != ipc.EventStepStarted {
 			return
@@ -266,8 +267,13 @@ func TestExecutor_EmitsPersistedStepActivityEvents(t *testing.T) {
 		if e.Type == ipc.EventStepStarted {
 			sawStart = true
 		}
-		if e.Type == ipc.EventStepActivity && steps[0].LastActivity != nil && *steps[0].LastActivity == "codex producing output" {
-			sawOutput = true
+		if e.Type == ipc.EventStepActivity && steps[0].LastActivity != nil {
+			switch *steps[0].LastActivity {
+			case "codex producing output":
+				sawOutput = true
+			case "provider responded":
+				sawProgress = true
+			}
 		}
 	}
 
@@ -275,8 +281,8 @@ func TestExecutor_EmitsPersistedStepActivityEvents(t *testing.T) {
 	if err := exec.Execute(context.Background(), run, repo, workDir); err != nil {
 		t.Fatalf("execute: %v", err)
 	}
-	if !sawStart || !sawOutput {
-		t.Fatalf("expected both step start and output-only activity; start=%v, output=%v", sawStart, sawOutput)
+	if !sawStart || !sawOutput || !sawProgress {
+		t.Fatalf("expected step start, output-only activity, and explicit progress; start=%v, output=%v, progress=%v", sawStart, sawOutput, sawProgress)
 	}
 }
 
