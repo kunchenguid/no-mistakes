@@ -102,21 +102,17 @@ func TestFormatFilesRunsWindowsBatchFormatter(t *testing.T) {
 		t.Skip("Windows batch fixture")
 	}
 	t.Parallel()
-	bin := t.TempDir()
 	script := strings.Join([]string{"@echo off", `>"%~f1" echo formatted`, ""}, "\r\n")
-	formatter := filepath.Join(bin, "formatter.cmd")
-	if err := os.WriteFile(formatter, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
 	for _, tc := range []struct{ name, command string }{
-		{"absolute path", formatter},
+		{"relative path", `.git\formatter.cmd`},
 		{"bare name on PATH", "formatter"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir, base, head := setupGitRepo(t)
 			gitCmd(t, dir, "checkout", "--detach", head)
+			writeFile(t, dir, ".git/formatter.cmd", script)
 			sctx := newTestContextWithDBRecords(t, &mockAgent{name: "test"}, dir, base, head, config.Commands{FormatFiles: tc.command})
-			sctx.Env = []string{"PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH")}
+			sctx.Env = []string{"PATH=" + filepath.Join(dir, ".git") + string(os.PathListSeparator) + os.Getenv("PATH")}
 			sctx.Fixing = true
 			var logs []string
 			sctx.Log = func(line string) { logs = append(logs, line) }
