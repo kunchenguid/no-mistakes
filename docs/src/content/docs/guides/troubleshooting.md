@@ -332,7 +332,7 @@ Use `no-mistakes axi abort` only when you mean to cancel the whole active run.
 
 ## Step looks quiet or wedged
 
-Symptom: `no-mistakes axi status` shows an active step with status `stalled` and `last_activity` prefixed by `quiet`; the TUI replaces the step's spinner with `stalled <duration>`; or a review/test/lint step appears to run for longer than expected.
+Symptom: `no-mistakes axi status` shows an active step with status `stalled` and `last_activity` prefixed by `quiet`; the TUI replaces the step's spinner with `stalled <duration>` (when the daemon supports live activity updates); or a review/test/lint step appears to run for longer than expected.
 
 `stalled` and `quiet` mean the step has not recorded activity (a step-log line or native-agent lifecycle event) for longer than [`step_quiet_warning`](/no-mistakes/reference/global-config/#step_quiet_warning).
 It is only a liveness signal.

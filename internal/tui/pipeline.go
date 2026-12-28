@@ -175,11 +175,11 @@ func renderPipelineView(run *ipc.RunInfo, steps []ipc.StepResultInfo, width int,
 			const stallLabel = " - stalled"
 			leftWidth := contentWidth
 			if fixedLabel != "" {
-				available := contentWidth - lipgloss.Width(line) - len(stallLabel) - 1
-				if len(fixedLabel) > available {
+				if lipgloss.Width(line)+len(stallLabel)+1+len(fixedLabel) > contentWidth {
 					fixedLabel = fixedCount
 				}
-				if len(fixedLabel) <= available {
+				minLineWidth := lipgloss.Width(icon) + 1 + min(2, lipgloss.Width(label))
+				if minLineWidth+len(stallLabel)+1+len(fixedLabel) <= contentWidth {
 					leftWidth -= len(fixedLabel) + 1
 				} else {
 					fixedLabel = ""

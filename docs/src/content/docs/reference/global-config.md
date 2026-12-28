@@ -727,7 +727,7 @@ Non-positive values are ignored and keep the default.
 This is observability only.
 It does not cancel the step, change auto-fix behavior, or mark the run failed.
 Once the threshold passes, AXI reports the active step's `status` as `stalled` and prefixes its `last_activity` with `quiet`, for example `quiet 12m3s ago: codex started pid=4242`.
-An attached TUI replaces that step's spinner with `stalled <duration>`.
+An attached TUI replaces that step's spinner with `stalled <duration>` when the daemon supports live activity updates. With an older daemon, it keeps the spinner.
 New activity returns the step to its `running` or `fixing` presentation.
 For older active runs that do not yet have activity rows, AXI falls back to the step log file's modification time.
 

@@ -286,6 +286,48 @@ func TestExecutor_EmitsPersistedStepActivityEvents(t *testing.T) {
 	}
 }
 
+func TestExecutor_CIRecordsActivityWithoutPublishingHeartbeats(t *testing.T) {
+	database, p, run, repo := setupTest(t)
+	step := &adaptiveCallStep{
+		name: types.StepCI,
+		fn: func(sctx *StepContext) (*StepOutcome, error) {
+			if _, err := sctx.Agent.Run(sctx.Ctx, agent.RunOpts{Prompt: "repair", CWD: sctx.WorkDir}); err != nil {
+				t.Fatalf("agent run: %v", err)
+			}
+			steps, err := database.GetStepsByRun(run.ID)
+			if err != nil || len(steps) != 1 || steps[0].LastActivityAt == nil || steps[0].LastActivity == nil ||
+				!strings.Contains(*steps[0].LastActivity, "codex exited pid=4242") || steps[0].AgentPID != nil {
+				t.Fatalf("CI agent exit activity was not persisted: %v, err=%v", steps, err)
+			}
+			sctx.LogChunk("repair finished\n")
+			steps, err = database.GetStepsByRun(run.ID)
+			if err != nil || len(steps) != 1 || steps[0].LastActivityAt == nil || steps[0].LastActivity == nil ||
+				*steps[0].LastActivity != "log: repair finished" {
+				t.Fatalf("CI log activity was not persisted: %v, err=%v", steps, err)
+			}
+			return &StepOutcome{ExitCode: 0}, nil
+		},
+	}
+	var transitions []ipc.EventType
+	exec := NewExecutor(database, p, nil, activityLifecycleTestAgent{}, []Step{step}, func(e ipc.Event) {
+		if e.Type == ipc.EventStepActivity {
+			t.Fatalf("CI must not publish heartbeat-only events: %#v", e)
+		}
+		if e.Type == ipc.EventStepStarted || e.Type == ipc.EventStepCompleted {
+			if e.StepName == nil || *e.StepName != types.StepCI || e.LastActivityAt == nil {
+				t.Fatalf("expected timestamped CI transition: %#v", e)
+			}
+			transitions = append(transitions, e.Type)
+		}
+	})
+	if err := exec.Execute(context.Background(), run, repo, t.TempDir()); err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+	if len(transitions) != 2 || transitions[0] != ipc.EventStepStarted || transitions[1] != ipc.EventStepCompleted {
+		t.Fatalf("expected CI start and completion, got %v", transitions)
+	}
+}
+
 func TestExecutor_ActivityPublisherDeliversEachNewSecond(t *testing.T) {
 	database, p, run, repo := setupTest(t)
 	var emitted []int64

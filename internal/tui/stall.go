@@ -33,6 +33,9 @@ func activeStepStatus(status types.StepStatus) bool {
 }
 
 func (m Model) stalledSteps(now int64) map[types.StepName]time.Duration {
+	if m.run == nil || !m.run.SupportsStepActivity {
+		return nil
+	}
 	var stalled map[types.StepName]time.Duration
 	for _, step := range m.steps {
 		if !activeStepStatus(step.Status) || step.LastActivityAt == nil {

@@ -3324,6 +3324,9 @@ func (e *Executor) emitLogChunk(run *db.Run, repo *db.Repo, stepName types.StepN
 }
 
 func (e *Executor) stepActivityPublisher(run *db.Run, repo *db.Repo, stepName types.StepName) func(int64) {
+	if stepName == types.StepCI {
+		return func(int64) {}
+	}
 	var mu sync.Mutex
 	var last int64
 	return func(at int64) {

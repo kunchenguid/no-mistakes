@@ -36,6 +36,9 @@ func TestRunToInfoIncludesImmutableSubmittedHead(t *testing.T) {
 	run.PRTitleFresh, run.PRBodyFresh = true, false
 
 	info := runToInfo(d, run, nil)
+	if !info.SupportsStepActivity {
+		t.Fatal("run snapshot does not advertise live step activity")
+	}
 	if info.HeadSHA != "pipeline-fix-head" {
 		t.Fatalf("head = %q, want pipeline-fix-head", info.HeadSHA)
 	}

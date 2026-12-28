@@ -295,7 +295,7 @@ While the executor is paused at an approval or fix-review gate, it persists a ru
 That timestamp is observability only and does not alter approval behavior.
 When the wait ends, it atomically clears the marker and adds the elapsed wall time to the run's local parked-time total, so a crash cannot leave that time undercounted.
 While a step is running or fixing, the executor also records the latest meaningful step activity from log lines and native subprocess lifecycle events.
-AXI renders that activity in `active_steps`, reporting the row as `stalled` with a `quiet` last-activity prefix when no activity has arrived for longer than the configured `step_quiet_warning`; the TUI shows the step as `stalled <duration>` and stops its spinner. Fresh activity clears the presentation. The CI monitor is excluded from this warning because it can intentionally wait between polls or for a merge.
+AXI renders that activity in `active_steps`, reporting the row as `stalled` with a `quiet` last-activity prefix when no activity has arrived for longer than the configured `step_quiet_warning`; the TUI shows the step as `stalled <duration>` and stops its spinner when attached to a daemon that supports live activity updates. Fresh activity clears the presentation. The CI monitor is excluded from this warning because it can intentionally wait between polls or for a merge.
 
 ### IPC
 

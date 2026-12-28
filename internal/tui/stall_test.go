@@ -20,7 +20,7 @@ func TestModelStepActivityReconcilesStallPresentation(t *testing.T) {
 		RoundStartedAt: &old, LastActivityAt: &old,
 	}
 	m := NewModel("", nil, &ipc.RunInfo{
-		ID: "run-1", Status: types.RunRunning, StateRev: 4, Steps: []ipc.StepResultInfo{initial},
+		ID: "run-1", Status: types.RunRunning, SupportsStepActivity: true, StateRev: 4, Steps: []ipc.StepResultInfo{initial},
 	})
 	for _, width := range []int{80, 160} {
 		m.width = width
@@ -35,7 +35,7 @@ func TestModelStepActivityReconcilesStallPresentation(t *testing.T) {
 		Type: ipc.EventStepActivity, RunID: m.runID, StepName: &step, LastActivityAt: &fresh, StateRev: 5,
 	})
 	if m.applySnapshot(&ipc.RunInfo{
-		ID: m.runID, Status: types.RunRunning, StateRev: 4, Steps: []ipc.StepResultInfo{initial},
+		ID: m.runID, Status: types.RunRunning, SupportsStepActivity: true, StateRev: 4, Steps: []ipc.StepResultInfo{initial},
 	}) {
 		t.Fatal("snapshot sampled before the heartbeat must be rejected")
 	}
@@ -44,19 +44,54 @@ func TestModelStepActivityReconcilesStallPresentation(t *testing.T) {
 	}
 }
 
+func TestModelStallRequiresLiveActivitySupport(t *testing.T) {
+	old := time.Now().Add(-11 * time.Minute).Unix()
+	legacy := ipc.RunInfo{
+		ID: "run-1", Status: types.RunRunning, Steps: []ipc.StepResultInfo{{
+			StepName: types.StepReview, Status: types.StepStatusRunning, LastActivityAt: &old,
+		}},
+	}
+	m := NewModel("", nil, &legacy)
+	checkSpinner := func() {
+		t.Helper()
+		out := m.View()
+		body, hasTitle := strings.CutPrefix(out, setTerminalTitle(spinnerFrames[0]+" Review"))
+		if !hasTitle || strings.Contains(body, "stalled") || !strings.Contains(stripANSI(body), spinnerFrames[0]+" Review") {
+			t.Fatalf("legacy daemon must keep the active title and row spinners:\n%s", out)
+		}
+	}
+	checkSpinner()
+
+	capable := legacy
+	capable.SupportsStepActivity = true
+	capable.StateRev = 1
+	if !m.applySnapshot(&capable) {
+		t.Fatal("expected the capable snapshot to be accepted")
+	}
+	if out := m.View(); !strings.Contains(out, "Review stalled") || !strings.Contains(out, "- stalled ") {
+		t.Fatalf("capable daemon must allow a quiet step to show as stalled:\n%s", out)
+	}
+
+	legacy.StateRev = 2
+	if !m.applySnapshot(&legacy) {
+		t.Fatal("expected the legacy snapshot to be accepted")
+	}
+	checkSpinner()
+}
+
 func TestModelGapReconcilesStepActivity(t *testing.T) {
 	now := time.Now().Unix()
 	old, fresh := now-660, now-30
 	step := ipc.StepResultInfo{
 		ID: "step-1", RunID: "run-1", StepName: types.StepReview, Status: types.StepStatusRunning, LastActivityAt: &old,
 	}
-	m := NewModel("", nil, &ipc.RunInfo{ID: "run-1", Status: types.RunRunning, Steps: []ipc.StepResultInfo{step}})
+	m := NewModel("", nil, &ipc.RunInfo{ID: "run-1", Status: types.RunRunning, SupportsStepActivity: true, Steps: []ipc.StepResultInfo{step}})
 	if out := m.View(); !strings.Contains(out, "Review stalled") {
 		t.Fatalf("expected a stalled step before the heartbeat, got:\n%s", out)
 	}
 	step.LastActivityAt = &fresh
 	m.reconcile = func(context.Context) (*ipc.RunInfo, error) {
-		return &ipc.RunInfo{ID: "run-1", Status: types.RunRunning, StateRev: 5, Steps: []ipc.StepResultInfo{step}}, nil
+		return &ipc.RunInfo{ID: "run-1", Status: types.RunRunning, SupportsStepActivity: true, StateRev: 5, Steps: []ipc.StepResultInfo{step}}, nil
 	}
 	updated, cmd := m.Update(eventMsg{
 		event: ipc.Event{Type: ipc.EventStreamGap, RunID: "run-1", StateRev: 5}, subscriptionID: m.subscriptionID,
@@ -76,20 +111,30 @@ func TestRenderPipelineView_StalledFixFitsNarrowBox(t *testing.T) {
 		RunID: run.ID, StepName: types.StepReview, Status: types.StepStatusFixing, DurationMS: &elapsed,
 		ReportedFindings: 8, FixedFindings: 4,
 	}}
-	stalls := map[types.StepName]time.Duration{types.StepReview: 2*24*time.Hour + 3*time.Hour}
 	for _, tc := range []struct {
 		width, fixed, reported int
-		label                  string
+		step                   types.StepName
+		prefix, count          string
 	}{
-		{32, 4, 8, "4/8 fixed"},
-		{32, 10, 12, "10/12"},
-		{80, 10, 12, "10/12 fixed"},
+		{32, 4, 8, types.StepReview, "Review", "4/8 fixed"},
+		{32, 10, 12, types.StepReview, "Review", "10/12"},
+		{32, 10, 12, "gate.review.policy-check", "gate.rev", "10/12"},
+		{80, 10, 12, types.StepReview, "Review", "10/12 fixed"},
 	} {
 		width := tc.width
+		steps[0].StepName = tc.step
 		steps[0].FixedFindings, steps[0].ReportedFindings = tc.fixed, tc.reported
+		stalls := map[types.StepName]time.Duration{tc.step: 2*24*time.Hour + 3*time.Hour}
 		out := stripANSI(renderPipelineView(run, steps, width, 0, 40, stalls))
-		if !strings.Contains(out, "Review") || !strings.Contains(out, "stalled") || !strings.Contains(out, tc.label) || (tc.label == "10/12" && strings.Contains(out, "10/12 fixed")) {
-			t.Fatalf("width %d must retain the step, stall marker, and fixed count:\n%s", width, out)
+		var row string
+		for _, line := range strings.Split(out, "\n") {
+			if strings.Contains(line, tc.prefix) {
+				row = line
+				break
+			}
+		}
+		if !strings.Contains(row, "stalled") || !strings.Contains(row, tc.count) || (tc.count == "10/12" && strings.Contains(row, "10/12 fixed")) {
+			t.Fatalf("width %d must retain the step, stall marker, and fixed count on one row:\n%s", width, out)
 		}
 		if width == 80 && !strings.Contains(out, "stalled 2d3h") {
 			t.Fatalf("wide row must retain the compact stall age:\n%s", out)
@@ -106,7 +151,7 @@ func TestModelBufferedStepEventsDoNotRefreshStallClock(t *testing.T) {
 	old := time.Now().Add(-11 * time.Minute).Unix()
 	step := types.StepReview
 	m := NewModel("", nil, &ipc.RunInfo{
-		ID: "run-1", Status: types.RunRunning, Steps: []ipc.StepResultInfo{{
+		ID: "run-1", Status: types.RunRunning, SupportsStepActivity: true, Steps: []ipc.StepResultInfo{{
 			ID: "step-1", StepName: step, Status: types.StepStatusPending,
 		}},
 	})
@@ -131,7 +176,7 @@ func TestModelCIMonitorIsNotStalled(t *testing.T) {
 	old := time.Now().Add(-11 * time.Minute).Unix()
 	step := types.StepCI
 	m := NewModel("", nil, &ipc.RunInfo{
-		ID: "run-1", Status: types.RunRunning, CIReady: true, Steps: []ipc.StepResultInfo{{
+		ID: "run-1", Status: types.RunRunning, SupportsStepActivity: true, CIReady: true, Steps: []ipc.StepResultInfo{{
 			ID: "step-1", StepName: step, Status: types.StepStatusRunning, LastActivityAt: &old,
 		}},
 	})

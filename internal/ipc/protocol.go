@@ -596,6 +596,7 @@ type ShutdownResult struct {
 
 // RunInfo is the IPC representation of a pipeline run.
 type RunInfo struct {
+	SupportsStepActivity     bool                       `json:"supports_step_activity,omitempty"`
 	CallerRestrictionsDigest string                     `json:"caller_restrictions_digest,omitempty"`
 	ReviewerProfile          *agentcfg.ReviewerProfile  `json:"reviewer_profile,omitempty"`
 	VerificationPlan         *verificationplan.Snapshot `json:"verification_plan"`
