@@ -70,7 +70,7 @@ Every invocation carries all five, mirroring `forgejo-axi`'s `--repo`:
 | --- | --- |
 | `--plugin` | The `provider_plugins` key, so one executable can serve several entries. |
 | `--repo` | The repository path in the remote, without `.git` (for example `my-project/my-repo`). |
-| `--host` | The remote's host after SSH `HostName` resolution. |
+| `--host` | The remote's host after SSH `HostName` resolution (see [SSH host aliases](/no-mistakes/guides/provider-integration/#ssh-host-aliases)). |
 | `--raw-host` | The literal host token in the remote (an SSH alias for alias remotes). |
 | `--remote-url` | The run's upstream remote with any credentials redacted. |
 
