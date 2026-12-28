@@ -147,6 +147,9 @@ func InitWithFork(ctx context.Context, d *db.DB, p *paths.Paths, workDir, forkUR
 	// hold work even when it has no registration row.
 	gateCreated := false
 	if existing == nil {
+		if err := os.MkdirAll(p.ReposDir(), 0o755); err != nil {
+			return nil, false, fmt.Errorf("claim gate directory: %w", err)
+		}
 		if err := os.Mkdir(bareDir, 0o755); err == nil {
 			gateCreated = true
 		} else if !os.IsExist(err) {

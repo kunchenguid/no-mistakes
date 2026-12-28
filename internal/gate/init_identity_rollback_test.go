@@ -56,6 +56,26 @@ func assertGateKeepRef(t *testing.T, ctx context.Context, gateDir, wantSHA strin
 	}
 }
 
+// Init creates the gate's parent directory itself; callers are not required to
+// create p.ReposDir() before asking for a fresh gate.
+func TestInitCreatesMissingReposDirectory(t *testing.T) {
+	workDir := setupTestRepo(t)
+	p := paths.WithRoot(t.TempDir())
+	if _, err := os.Stat(p.ReposDir()); !os.IsNotExist(err) {
+		t.Fatalf("test setup: repos directory already exists or cannot be inspected: %v", err)
+	}
+	d := openTestDB(t, p)
+	ctx := context.Background()
+
+	repo, created, err := Init(ctx, d, p, workDir)
+	if err != nil || !created {
+		t.Fatalf("init without a pre-created repos directory = %+v, created %v, err %v", repo, created, err)
+	}
+	if _, err := os.Stat(p.RepoDir(repo.ID)); err != nil {
+		t.Fatalf("init did not leave a gate at %s: %v", p.RepoDir(repo.ID), err)
+	}
+}
+
 // A checkout at a previously used path gets the same deterministic repo ID as
 // the checkout that was moved away from it. Init must refuse that collision
 // before provisioning anything, name the current owner of the ID, and leave
