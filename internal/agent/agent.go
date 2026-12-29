@@ -262,7 +262,8 @@ type Result struct {
 	// Output is structured JSON returned by the agent. Text-parsed fallback
 	// results are validated before return, and optional fields may be
 	// nullable there. On a rejected native exit this may contain an
-	// observation for OnAttempt. It never establishes success with an error.
+	// observation for OnAttempt that breaks the schema. It never establishes
+	// success with an error.
 	Output json.RawMessage
 	// Text is the raw text output.
 	Text string
@@ -381,13 +382,17 @@ func failedResult(usage TokenUsage, sessionID string) *Result {
 }
 
 // A failed native check can still have reported a structured observation
-// before exit. Keep only validated output alongside the original failure,
-// including when the adapter had no usage to report.
-func (opts RunOpts) failedCheckResult(partial *Result, finalize func() (*Result, error)) *Result {
+// before exit. Keep it alongside the original failure, including when the
+// adapter had no usage to report. An answer that breaks the schema is still an
+// observation as long as it is one JSON object.
+func (opts RunOpts) failedCheckResult(partial *Result, finalize func(schema json.RawMessage) (*Result, error)) *Result {
 	if !opts.RequireCompletedChildren || len(opts.JSONSchema) == 0 {
 		return partial
 	}
-	res, err := finalize()
+	res, err := finalize(opts.JSONSchema)
+	if err != nil {
+		res, err = finalize(json.RawMessage(`{"type":"object"}`))
+	}
 	if err != nil || res == nil || len(res.Output) == 0 {
 		return partial
 	}

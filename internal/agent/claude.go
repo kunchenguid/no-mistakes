@@ -209,8 +209,8 @@ func (a *claudeAgent) runOnce(ctx context.Context, opts RunOpts) (*Result, error
 			if result == nil {
 				return resultFromUsage(usage), retErr
 			}
-			return opts.failedCheckResult(resultFromUsage(usage), func() (*Result, error) {
-				return finalizeClaudeResult(result, opts.JSONSchema, usage)
+			return opts.failedCheckResult(resultFromUsage(usage), func(schema json.RawMessage) (*Result, error) {
+				return finalizeClaudeResult(result, schema, usage)
 			}), retErr
 		}
 		if opts.OnChunk != nil {

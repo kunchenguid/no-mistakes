@@ -87,8 +87,8 @@ func (a *copilotAgent) runOnce(ctx context.Context, opts RunOpts) (*Result, erro
 			retErr = fmt.Errorf("%w: %s", retErr, detail)
 		}
 		emitAgentExited(opts, "copilot", pid, retErr)
-		return opts.failedCheckResult(resultFromUsage(usage), func() (*Result, error) {
-			return finalizeCopilotResult(messages, opts.JSONSchema, usage)
+		return opts.failedCheckResult(resultFromUsage(usage), func(schema json.RawMessage) (*Result, error) {
+			return finalizeCopilotResult(messages, schema, usage)
 		}), retErr
 	}
 

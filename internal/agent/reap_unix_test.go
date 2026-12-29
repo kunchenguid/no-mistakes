@@ -373,6 +373,17 @@ func TestNativeAgents_FinishedResultSurvivesEscapedStdoutHolder(t *testing.T) {
 }
 
 func TestNativeAgents_RejectedExitRetainsStructuredObservation(t *testing.T) {
+	// The second schema requires a field the answer lacks: the slip must not
+	// hide what the agent reported.
+	for name, schema := range map[string]string{
+		"valid":         `{"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"]}`,
+		"contract slip": `{"type":"object","properties":{"ok":{"type":"boolean"},"reason":{"type":"string"}},"required":["ok","reason"]}`,
+	} {
+		t.Run(name, func(t *testing.T) { testRejectedExitObservation(t, schema) })
+	}
+}
+
+func testRejectedExitObservation(t *testing.T, schema string) {
 	const structured = `{"type":"result","subtype":"success","is_error":false,"result":"ok","structured_output":{"ok":true}}`
 	for _, tc := range []struct {
 		newAgent func(string) Agent
@@ -398,7 +409,7 @@ func TestNativeAgents_RejectedExitRetainsStructuredObservation(t *testing.T) {
 			var attempt Attempt
 			_, err := tc.newAgent(bin).Run(t.Context(), RunOpts{
 				CWD: dir, Prompt: "p", RequireCompletedChildren: true,
-				JSONSchema: json.RawMessage(`{"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"]}`),
+				JSONSchema: json.RawMessage(schema),
 				OnAttempt:  func(a Attempt) { attempt = a },
 			})
 			if err == nil || !strings.Contains(err.Error(), "exited: exit status 1") || attempt.Err == nil {

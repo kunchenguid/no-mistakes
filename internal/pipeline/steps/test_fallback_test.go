@@ -184,7 +184,7 @@ func TestTestAnalyzerFallbackAcrossCorrection(t *testing.T) {
 	}}
 	ag := agent.NewFallback([]agent.Agent{first, testProvider("replacement", `{}`, nil)})
 	got, err := runTestAnalyzer(&pipeline.StepContext{Ctx: t.Context(), Agent: ag, Log: func(string) {}}, "gather evidence")
-	if err != nil || calls != 2 || got.Verdict != "inconclusive" || len(got.Scenarios) != 2 {
+	if err != nil || calls != 2 || got.Verdict != "inconclusive" || len(got.Scenarios) != 2 || !hasAskUserFinding(got, "primary attempt 1", "missing account") {
 		t.Fatalf("correction lost the unresolved scenario: %+v, err %v", got, err)
 	}
 }
@@ -300,6 +300,7 @@ func TestTestAnalyzerFallbackKeepsReportWithContractSlip(t *testing.T) {
 	const blank = `{"severity":"error","action":"auto-fix","description":" "}`
 	unproven := strings.Replace(nativePass, `"live":true`, `"live":false`, 1)
 	noEvidence := strings.Replace(nativePass, "launch transcript", " ", 1)
+	const failed = `{"name":"native launch","result":"fail","live":true,"evidence":"launch crashed","reason":""}`
 	for _, tc := range []struct {
 		name, first  string
 		wantQuestion string
@@ -310,6 +311,13 @@ func TestTestAnalyzerFallbackKeepsReportWithContractSlip(t *testing.T) {
 		{"pass not driven live", fallbackReport("inconclusive", unproven+","+nativeGap, question), "Should native launch require consent?", true},
 		{"only a pass not driven live", fallbackReport("inconclusive", unproven, ""), "native launch remains unverified", true},
 		{"pass without evidence beside a cleared gap", fallbackReport("inconclusive", noEvidence+","+strings.Replace(nativeGap, "native launch", "grader", 1), ""), "native launch remains unverified", true},
+		{"no findings key beside a failed check", `{"scenarios":[` + failed + `],"verdict":"no-go"}`, "launch crashed", true},
+		{"null findings beside a failed check", `{"findings":null,"scenarios":[` + failed + `],"verdict":"no-go"}`, "launch crashed", true},
+		{"null scenarios beside a question", `{"findings":[` + question + `],"scenarios":null,"verdict":"inconclusive"}`, "Should native launch require consent?", false},
+		{"wrong-typed line", fallbackReport("inconclusive", nativeGap, strings.Replace(question, "{", `{"line":"12",`, 1)), "Should native launch require consent?", true},
+		{"wrong-typed finding beside a question", fallbackReport("inconclusive", nativeGap, `"broken",`+question), "Should native launch require consent?", true},
+		{"wrong-typed scenario field", fallbackReport("no-go", strings.Replace(failed, `"live":true`, `"live":"yes"`, 1), ""), "launch crashed", true},
+		{"wrong-typed scenario beside a failed check", fallbackReport("no-go", `"broken",`+failed, ""), "launch crashed", true},
 		{"untested without a reason", fallbackReport("inconclusive", strings.Replace(nativeGap, "missing account", "", 1), ""), "no reason given", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

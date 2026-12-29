@@ -422,8 +422,37 @@ const testAnalyzerMaxAttempts = 3
 
 // failedTestAttempt is the report of an attempt whose completion was rejected.
 type failedTestAttempt struct {
-	source string
-	report Findings
+	provider testProviderCandidate
+	// replaced reports that another provider answered after this attempt.
+	replaced bool
+	source   string
+	report   Findings
+}
+
+type testProviderCandidate struct{ agent, model string }
+
+// parseFailedTestReport reads a rejected report without the contract checks,
+// so one slip cannot hide the questions beside it. It reports false when the
+// output holds neither findings nor scenarios.
+func parseFailedTestReport(raw []byte) (Findings, bool) {
+	// The plain type drops Finding's own decoder, which stops at the first
+	// wrong-typed field.
+	type plainFinding Finding
+	var wire struct {
+		Items     []plainFinding       `json:"findings"`
+		Scenarios []types.TestScenario `json:"scenarios"`
+		Verdict   string               `json:"verdict"`
+	}
+	// Unmarshal skips a value of the wrong type and still decodes the rest.
+	_ = json.Unmarshal(raw, &wire)
+	if wire.Items == nil && wire.Scenarios == nil {
+		return Findings{}, false
+	}
+	report := Findings{Scenarios: wire.Scenarios, Verdict: cmp.Or(wire.Verdict, "unstated")}
+	for _, item := range wire.Items {
+		report.Items = append(report.Items, Finding(item))
+	}
+	return report, true
 }
 
 // runTestAnalyzer returns the validated evidence report. With an error, the
@@ -436,17 +465,19 @@ func runTestAnalyzer(sctx *pipeline.StepContext, prompt string) (Findings, error
 	var attemptNumber int
 	observe := func(a agent.Attempt) {
 		attemptNumber++
+		provider := testProviderCandidate{a.Agent, a.ConfiguredModel}
+		for i := range failed {
+			failed[i].replaced = failed[i].replaced || failed[i].provider != provider
+		}
 		if a.Err == nil || a.Result == nil || agent.IsStructuredOutputRejected(a.Err) {
 			return
 		}
-		// Read without the contract checks: one slip must not hide the questions
-		// beside it, and a failed attempt never supplies a pass.
-		report, err := types.ParseFindingsJSON(string(a.Result.Output))
-		if err != nil || report.Items == nil {
+		report, ok := parseFailedTestReport(a.Result.Output)
+		if !ok {
 			return
 		}
 		source := fmt.Sprintf("Failed %s attempt %d (%s)", a.Agent, attemptNumber, report.Verdict)
-		failed = append(failed, failedTestAttempt{source, report})
+		failed = append(failed, failedTestAttempt{provider: provider, source: source, report: report})
 	}
 	unresolved := func() Findings {
 		var open Findings
@@ -488,7 +519,8 @@ func runTestAnalyzer(sctx *pipeline.StepContext, prompt string) (Findings, error
 			var findings Findings
 			findings, valErr = parseTestAnalyzerOutput(result)
 			if valErr == nil {
-				carryFailedTestAttempts(&findings, failed)
+				// A provider's own retry replaces its failed attempt.
+				carryFailedTestAttempts(&findings, slices.DeleteFunc(failed, func(f failedTestAttempt) bool { return !f.replaced }))
 				return findings, nil
 			}
 		}

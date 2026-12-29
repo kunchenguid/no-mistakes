@@ -160,11 +160,11 @@ func (a *codexAgent) runOnce(ctx context.Context, opts RunOpts) (*Result, error)
 		emitAgentExited(opts, "codex", pid, retErr)
 		return partialResult(), retErr
 	}
-	finalize := func() (*Result, error) {
+	finalize := func(schema json.RawMessage) (*Result, error) {
 		// Codex can omit optional fields made nullable by the strict schema.
 		// Materialize them before validation on both successful and failed exits.
 		text := codexFillNullableRequiredFields(lastMessage, opts.JSONSchema)
-		return finalizeTextResult("codex", text, validationSchema, usage)
+		return finalizeTextResult("codex", text, schema, usage)
 	}
 	if waitErr != nil {
 		detail := strings.TrimSpace(codexErr)
@@ -179,7 +179,7 @@ func (a *codexAgent) runOnce(ctx context.Context, opts RunOpts) (*Result, error)
 		return opts.failedCheckResult(partialResult(), finalize), retErr
 	}
 
-	res, err := finalize()
+	res, err := finalize(validationSchema)
 	if res != nil {
 		res.SessionID = threadID
 		res.Resumed = resumeID != ""

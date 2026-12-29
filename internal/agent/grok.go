@@ -141,8 +141,8 @@ func (a *grokAgent) runOnce(ctx context.Context, opts RunOpts) (*Result, error) 
 		if result == nil {
 			return nil, retErr
 		}
-		return opts.failedCheckResult(resultFromUsage(result.Usage), func() (*Result, error) {
-			return finalizeGrokResult(result, opts.JSONSchema)
+		return opts.failedCheckResult(resultFromUsage(result.Usage), func(schema json.RawMessage) (*Result, error) {
+			return finalizeGrokResult(result, schema)
 		}), retErr
 	}
 

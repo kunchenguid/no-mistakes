@@ -117,8 +117,8 @@ func (a *acpxAgent) runOnce(ctx context.Context, opts RunOpts) (*Result, error) 
 	if waitErr != nil {
 		retErr := fmt.Errorf("acpx exited: %w: %s", errors.Join(waitErr, stdinErr), acpxProcessErrorOutput(stderrBuf, stdoutErr))
 		emitAgentExited(opts, a.Name(), pid, retErr)
-		return opts.failedCheckResult(resultFromUsage(usage), func() (*Result, error) {
-			return finalizeTextResult(a.Name(), text, opts.JSONSchema, usage)
+		return opts.failedCheckResult(resultFromUsage(usage), func(schema json.RawMessage) (*Result, error) {
+			return finalizeTextResult(a.Name(), text, schema, usage)
 		}), retErr
 	}
 	if stdinErr != nil {

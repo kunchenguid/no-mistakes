@@ -149,8 +149,8 @@ func (a *antigravityAgent) runOnce(ctx context.Context, opts RunOpts) (*Result, 
 			retErr = fmt.Errorf("%w: %s", retErr, stderr)
 		}
 		emitAgentExited(opts, "antigravity", pid, retErr)
-		return opts.failedCheckResult(failedResult(pp.usage, pp.sessionID), func() (*Result, error) {
-			return finalizeTextResult("antigravity", pp.finalText(), opts.JSONSchema, pp.usage)
+		return opts.failedCheckResult(failedResult(pp.usage, pp.sessionID), func(schema json.RawMessage) (*Result, error) {
+			return finalizeTextResult("antigravity", pp.finalText(), schema, pp.usage)
 		}), retErr
 	}
 

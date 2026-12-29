@@ -129,8 +129,8 @@ func (a *piAgent) runOnce(ctx context.Context, opts RunOpts, strict bool) (*Resu
 			retErr = fmt.Errorf("%w: %s", retErr, stderr)
 		}
 		emitAgentExited(opts, "pi", pid, retErr)
-		return opts.failedCheckResult(pp.failedResult(), func() (*Result, error) {
-			return finalizeTextResult("pi", text, opts.JSONSchema, pp.usage)
+		return opts.failedCheckResult(pp.failedResult(), func(schema json.RawMessage) (*Result, error) {
+			return finalizeTextResult("pi", text, schema, pp.usage)
 		}), retErr
 	}
 	if stdinErr != nil {
