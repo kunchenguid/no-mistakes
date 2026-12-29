@@ -475,7 +475,7 @@ type RepoConfig struct {
 	// remove the maintainer's protection from its own fixes.
 	ProtectedPaths []string `yaml:"protected_paths"`
 	// AllowRepoCommands opts in to honoring the code-executing selection
-	// fields (commands.{prepare,test,lint,format} and agent) from a contributor's
+	// fields (commands.* and agent) from a contributor's
 	// pushed branch instead of the trusted default-branch copy. It is read
 	// ONLY from the trusted default-branch copy of .no-mistakes.yaml (never
 	// the pushed SHA), so a contributor cannot self-enable. Default false:
@@ -527,7 +527,7 @@ type RepoConfig struct {
 	// A gate executes shell on the daemon host, so it is honored ONLY from the
 	// trusted default-branch copy of .no-mistakes.yaml (see
 	// EffectiveRepoConfig), regardless of
-	// allow_repo_commands: unlike commands.{test,lint,format}, which a
+	// allow_repo_commands: unlike commands.*, which a
 	// maintainer can opt into reading from a pushed branch because they only
 	// re-run that branch's own suite, a gate defines what validating the branch
 	// MEANS, and a contributor must not author the check that clears them.
@@ -827,10 +827,11 @@ func (c *RepoConfig) UnmarshalYAML(value *yaml.Node) error {
 
 // Commands holds optional per-repo command overrides.
 type Commands struct {
-	Prepare string `yaml:"prepare"`
-	Lint    string `yaml:"lint"`
-	Test    string `yaml:"test"`
-	Format  string `yaml:"format"`
+	Prepare     string `yaml:"prepare"`
+	Lint        string `yaml:"lint"`
+	Test        string `yaml:"test"`
+	Format      string `yaml:"format"`
+	FormatFiles string `yaml:"format_files,omitempty" json:",omitempty"`
 }
 
 // AutoFixRaw is the YAML representation of auto-fix config.
@@ -3670,8 +3671,8 @@ func validatePathInstructionGlob(pattern string) error {
 // EffectiveRepoConfig returns the repo config that should drive the pipeline
 // given a pushed-branch copy and the trusted default-branch copy.
 //
-// The code-executing selection fields - Commands (run verbatim via sh -c on
-// the daemon host) and Agent/Agents (select which processes launch with the
+// The code-executing selection fields - Commands (run on the daemon host)
+// and Agent/Agents (select which processes launch with the
 // maintainer's credentials, including fallback lists and acp: targets) - are
 // taken only from the trusted copy when it is present, so a contributor's
 // pushed branch cannot inject shell or pick an agent. Document (the

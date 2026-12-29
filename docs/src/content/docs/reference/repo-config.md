@@ -24,7 +24,7 @@ A match fails publication before any push, PR attestation update, or mirror reco
 After refusal, run `no-mistakes axi sync --recover` from the registered working clone to recover the validated head and pipeline corrections through the normal custody path. Follow the declared remedy to publish with the external gate. Recovery does not publish anything or disable the policy, and retrying a matching head still refuses.
 
 :::caution[Security: gate-control fields are read from the default branch]
-`commands.*` and `gates[].command` execute arbitrary shell on the daemon host via `sh -c` / `cmd.exe /c`, and `agent` selects which process launches there (including ordered fallback lists, ACP aliases such as `cursor` and `devin`, and `acp:` targets) with the maintainer's credentials.
+`commands.*` and `gates[].command` execute programs on the daemon host (via `sh -c` / `cmd.exe /c` except for [`commands.format_files`](#commandsformat_files)), and `agent` selects which process launches there (including ordered fallback lists, ACP aliases such as `cursor` and `devin`, and `acp:` targets) with the maintainer's credentials.
 To prevent a supply-chain attack where a contributor lands a hostile value on a gated branch, the daemon always reads **`commands` and `agent` from your default branch**, never from the pushed SHA, and reads them at the exact commit a fresh fetch resolved. The trusted default branch belongs to the run's [integration remote](/no-mistakes/reference/cli/#other-run-options), which defaults to `origin`. A stale cached ref cannot serve a value the live default branch removed.
 The daemon also reads `document.instructions`, `review.conversation`, `review.path_instructions`, `review.agent_timeout`, `review.max_fix_rounds`, `review.prepare`, `gates`, `auto_fix.gates`, `protected_paths`, `disable_project_settings`, `no_ci`, `ci.rerun_transient`, `ci.revalidate_repairs`, `ci.required_reviews`, `ci.review_bot_comments`, `ci.rebase_behind`, `ci.carry_review_on_replay`, `ci.release_after_checks_pass`, `ci.instructions`, `ci.report_only_checks`, `ci.remote_only_verification`, `rebase.strategy`, `rebase.signoff`, `test.prepare`, `test.base_attribution`, `test.instructions`, `test.instructions_file`, `test.path_instructions`, `test.allow_approve_over_failure`, `test.evidence.branch`, `intent.check`, `pr.template`, `pr.publish_intent`, `pr.intent`, `pr.appendix`, `pr.title_check`, and `pr.title_check_attempts` only from that trusted copy.
 `pr.base_branch` is trusted-default-branch-only as well, but unlike those fields it follows the same `allow_repo_commands: true` opt-in exception as `commands`/`agent` (see [`pr.base_branch`](#prbase_branch) below).
@@ -48,6 +48,7 @@ commands:
   # Targeted local validation only - not a full-repo CI-parity suite.
   test: "go test ./internal/cli -run '^TestDoctor' -count=1"
   format: "gofmt -w ."
+  # format_files: "prettier --write --ignore-unknown"
 
 ignore_patterns:
   - "*.generated.go"
@@ -199,7 +200,7 @@ This per-repo `agent` value, including every fallback entry, is still read from 
 
 ### allow_repo_commands
 
-Opt in to honoring the code-executing selection fields (`commands.{prepare,test,lint,format}` and `agent`) from a contributor's pushed branch instead of the trusted default-branch copy.
+Opt in to honoring the code-executing selection fields (`commands.{prepare,test,lint,format,format_files}` and `agent`) from a contributor's pushed branch instead of the trusted default-branch copy.
 
 | | |
 | --- | --- |
@@ -477,7 +478,7 @@ Optional dependency-preparation command for isolated run worktrees. Run via the 
 | Type | `string` |
 | Default | Empty (no preparation command) |
 
-When set, no-mistakes runs this command before the first configured Test, Lint, or Format command that the pipeline reaches, including machine-local additional Test or Lint checks.
+When set, no-mistakes runs this command before the first configured Test, Lint, or Format command, or [`commands.format_files`](#commandsformat_files) run, that the pipeline reaches, including machine-local additional Test or Lint checks.
 By default, it is a lazy command hook rather than an additional pipeline step: when no configured command needs it and both [`test.prepare`](#testprepare) and [`review.prepare`](#reviewprepare) are false, `commands.prepare` alone does nothing.
 Trusted `test.prepare: true` instead triggers it eagerly before agent-only Test while leaving `commands.test` unset, and trusted `review.prepare: true` triggers it before the first Review fix turn.
 A successful result is shared by all later configured commands in that isolated worktree, including after daemon recovery.
@@ -529,6 +530,23 @@ Formatter command run before the push step commits agent fixes.
 | Default | Empty (no separate push-step formatter) |
 
 This does not prevent empty `commands.lint` from detecting and running formatters during the combined housekeeping pass, or during the lint step when that pass cannot provide a result.
+
+### commands.format_files
+
+Optional in-place formatter for Review and Test fixes. Each step includes the formatted edits in its own fix commit before it verifies the result. [`commands.format`](#commandsformat) still runs only at Push.
+
+| | |
+| --- | --- |
+| Type | `string` |
+| Default | Empty (no fixer formatting) |
+
+For example, `format_files: "prettier --write --ignore-unknown"` runs Prettier once per fix with the changed regular files. Paths are relative to the worktree root, start with `./`, and each occupies one argument, even with spaces. A rename supplies only its destination. Deleted files, symlinks, submodules and unchanged files are excluded. With no eligible files the formatter does not run.
+
+The executable and fixed arguments are separated by whitespace and run directly without shell expansion or quoting. On Windows, `.cmd` and `.bat` files run through `cmd.exe`, so unless the executable resolves to a name ending in `.exe` or `.com`, the step warns and skips formatting for the round if a path contains shell metacharacters such as `&` or `%`. A relative path without an extension, such as `node_modules/.bin/prettier`, is treated as a possible batch file. Use a wrapper script for more complex commands or to filter file types.
+
+[`commands.prepare`](#commandsprepare) runs first when configured. The formatter should edit only the supplied paths. If the formatter is missing or exits with an error, the step logs a warning and continues with any edits to those paths.
+
+Before staging the formatted files, the step restores any new unstaged edits to other tracked files from the index, including edits to protected files. It leaves files with pre-existing unstaged changes alone and warns about new untracked files. The usual [protected path check](#protected_paths) then applies to all remaining changes.
 
 ### document.instructions
 
@@ -829,7 +847,7 @@ protected_paths:
 
 Patterns use the same syntax as [`ignore_patterns`](#ignore_patterns). Empty or malformed rules fail config loading. Commit this setting to the default branch to enable it; a pushed branch cannot add, remove, or replace the trusted policy for its own run.
 
-Before staging an automatic Review, Test, Document, Lint, or CI repair, an operator-authorized repository gate repair, or a Push leftover commit, the pipeline checks the index and worktree for dirty protected paths. This includes staged and unstaged modifications, deletions, both ends of renames, and individual untracked files inside new directories. A match refuses the entire commit and parks the step at an operator approval gate naming the path and rule. The index and all working files stay as they were; nothing is restored, unstaged, discarded, or partially committed. The Push check also covers formatter changes and residue from earlier steps. [Daemon & Worktrees](/no-mistakes/concepts/daemon/#what-it-does) owns retention across terminal cleanup and crash recovery.
+Before staging an automatic Review, Test, Document, Lint, or CI repair, an operator-authorized repository gate repair, or a Push leftover commit, the pipeline checks the index and worktree for dirty protected paths. This includes staged and unstaged modifications, deletions, both ends of renames, and individual untracked files inside new directories. A match refuses the entire commit and parks the step at an operator approval gate naming the path and rule. The refusal preserves the index and working files as they were at the time of the check. The Push check also covers formatter changes and residue from earlier steps. [Daemon & Worktrees](/no-mistakes/concepts/daemon/#what-it-does) owns retention across terminal cleanup and crash recovery.
 
 A protected-path refusal always requires an explicit response, including under AXI `--yes` and TUI yolo mode. CI does not retry its fixer, and automatic gate reconciliation cannot clear the refusal, even if the PR closes. Approval is rejected because it would skip unfinished work: inspect and resolve the reported edit, then use `no-mistakes axi respond --action fix` to retry the step, including its commit and publication. When the refused commit was Review's last allowed fix round under [`review.max_fix_rounds`](#reviewmax_fix_rounds), fix is refused too, so only skip or abort remain. Deliberate skip and abort behavior is unchanged.
 

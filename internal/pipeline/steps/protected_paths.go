@@ -39,6 +39,16 @@ func refuseUnfinishedGitOperation(sctx *pipeline.StepContext) error {
 // stagePipelineChanges guards every pipeline-owned catch-all staging path,
 // including Push's leftover commit. Refusal preserves the index and worktree.
 func stagePipelineChanges(sctx *pipeline.StepContext) error {
+	if err := checkPipelineStaging(sctx); err != nil {
+		return err
+	}
+	if _, err := stepGitRun(sctx, "add", "-A"); err != nil {
+		return err
+	}
+	return unstageSubmodulePointerMoves(sctx)
+}
+
+func checkPipelineStaging(sctx *pipeline.StepContext) error {
 	if err := refuseUnfinishedGitOperation(sctx); err != nil {
 		return err
 	}
@@ -65,10 +75,7 @@ func stagePipelineChanges(sctx *pipeline.StepContext) error {
 			}
 		}
 	}
-	if _, err := stepGitRun(sctx, "add", "-A"); err != nil {
-		return err
-	}
-	return unstageSubmodulePointerMoves(sctx)
+	return nil
 }
 
 // unstageSubmodulePointerMoves keeps catch-all staging from recording a
