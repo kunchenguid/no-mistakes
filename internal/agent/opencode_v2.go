@@ -152,7 +152,7 @@ func (client opencodeV2Client) turn(ctx context.Context, opts RunOpts, sessionID
 			return m.Type == "user" && m.ID == admitted.Data.ID
 		})
 		if i < 0 {
-			return nil, fmt.Errorf("opencode projection: missing recovery prompt")
+			return resultFromUsage(accumulateUsage(state.usage)), fmt.Errorf("opencode projection: missing recovery prompt")
 		}
 		messages = messages[i+1:]
 	}

@@ -454,3 +454,40 @@ func TestOpencodeV2_ProseRecovery(t *testing.T) {
 		})
 	}
 }
+
+func TestOpencodeV2_MissingRecoveryPromptReportsBothTurnsUsage(t *testing.T) {
+	defer withFastBackoff(t)()
+	const page = `{"data":[{"id":"msg_tool","type":"assistant","content":[{"type":"tool"}],"tokens":{"input":10}},{"id":"msg_prose","type":"assistant","content":[{"type":"text","text":"Investigating"}],"tokens":{"input":2}}],"cursor":{}}`
+	// The wait response is held until the stream's tokens, which precede this
+	// text, have been read. Otherwise the turn could end before reading them.
+	streamed := make(chan struct{}, 2)
+	f := &opencodeV2Fixture{pages: []string{page}, recoveryPages: []string{page},
+		events: `data: {"type":"session.step.ended","data":{"sessionID":"ses_fixture","assistantMessageID":"msg_result","tokens":{"input":7}}}
+
+data: {"type":"session.text.ended","data":{"sessionID":"ses_fixture","assistantMessageID":"msg_result","ordinal":0,"text":"stream marker"}}
+
+`,
+		wait: func(w http.ResponseWriter, r *http.Request) {
+			select {
+			case <-streamed:
+				w.WriteHeader(http.StatusNoContent)
+			case <-time.After(10 * time.Second):
+				http.Error(w, "stream events were never read", http.StatusGatewayTimeout)
+			}
+		}}
+	result, err := v2Agent(f.server(t)).Run(context.Background(), RunOpts{
+		CWD: t.TempDir(), Prompt: "original task", JSONSchema: json.RawMessage(`{"type":"object","required":["summary"]}`),
+		OnChunk: func(text string) {
+			if strings.Contains(text, "stream marker") {
+				streamed <- struct{}{}
+			}
+		},
+	})
+	if !IsStructuredOutputRejected(err) || !strings.Contains(err.Error(), "missing recovery prompt") {
+		t.Fatalf("expected the original rejection with the missing recovery prompt, got %v", err)
+	}
+	// 10 + 2 from the first turn's messages, 7 from the recovery's stream.
+	if result == nil || !result.UsageReported || result.Usage.InputTokens != 19 {
+		t.Fatalf("expected both turns' usage (19 input tokens), got %+v", result)
+	}
+}
