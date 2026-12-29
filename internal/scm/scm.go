@@ -329,10 +329,9 @@ func resolveHost(ctx context.Context, remote string, lookup sshHostnameLookup, c
 			!slices.ContainsFunc(claimed, func(claims func(string) bool) bool { return claims(address) }) {
 			return name
 		}
+		return address
 	}
-	if net.ParseIP(resolved) == nil {
-		resolved = stripPort(resolved)
-	}
+	resolved = stripPort(resolved)
 	if resolved == "" {
 		return host
 	}
@@ -416,7 +415,7 @@ func forgejoBaseMatchesRemote(baseRaw, remoteRaw string) bool {
 		if normalizedHTTPAuthority(remoteScheme, remoteHost) != normalizedHTTPAuthority(base.Scheme, base.Host) {
 			return false
 		}
-	} else if !strings.EqualFold(stripPort(remoteHost), base.Hostname()) {
+	} else if !SameHost(stripPort(remoteHost), base.Hostname()) {
 		// SSH clone ports commonly differ from the Forgejo web port.
 		return false
 	}

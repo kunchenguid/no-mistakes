@@ -73,6 +73,37 @@ func TestPinnedAddressPluginPRReadMatchesRepository(t *testing.T) {
 	}
 }
 
+// Oracle: Gitea reports a PR's html_url under its web address, whose brackets
+// and port are URL syntax. The same IPv6 address is the same repository host,
+// and an address differing only in its last group is another one.
+func TestPinnedIPv6AddressGiteaPRReadMatchesRepository(t *testing.T) {
+	pinSSHHostName(t, "2001:db8::50")
+	teaDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(teaDir, "hosts.yml"), []byte("hosts:\n    http://[2001:db8::50]:3000:\n        users: {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TEA_CONFIG_DIR", teaDir)
+	bin := fakeCLIBinDir(t)
+	linkTestBinary(t, bin, "tea")
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("FAKE_CLI_MODE", "pr-appendix-identity")
+	reader, err := NewPRAppendixReader(context.Background(), config.Merge(config.DefaultGlobalConfig(), &config.RepoConfig{}), "git@gitea-work:owner/repo.git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for webHost, wantErr := range map[string]bool{
+		"[2001:db8::50]:3000": false,
+		"[2001:db8::50]":      false,
+		"[2001:db8::51]":      true,
+	} {
+		t.Setenv("FAKE_CLI_PR_CONTENT_JSON", `{"number":7,"title":"Target PR","body":"author","html_url":"http://`+webHost+`/owner/repo/pulls/7"}`)
+		content, err := reader(context.Background(), "7")
+		if (err != nil) != wantErr || (!wantErr && content.Body != "author") {
+			t.Errorf("read from %s = %+v, %v; want error %t", webHost, content, err, wantErr)
+		}
+	}
+}
+
 type acceptingHeadVerifier struct{ scm.Host }
 
 func (acceptingHeadVerifier) VerifyPRHead(context.Context, *scm.PR, string, string) error { return nil }

@@ -124,12 +124,11 @@ func NewPRAppendixReader(ctx context.Context, cfg *config.Config, repoURL string
 		if result.Repository.Host == "" || result.Repository.Path == "" {
 			return scm.PRContent{}, fmt.Errorf("PR read did not report a repository identity")
 		}
-		observedHost, expectedHost := result.Repository.Host, expected.Host
+		sameHost := strings.EqualFold(result.Repository.Host, expected.Host)
 		if !compareWebAuthority {
-			observedHost = scm.ExtractHost("https://" + observedHost)
-			expectedHost = scm.ExtractHost("https://" + expectedHost)
+			sameHost = scm.NamesHost(result.Repository.Host, expected.Host)
 		}
-		if !strings.EqualFold(observedHost, expectedHost) || !strings.EqualFold(result.Repository.Path, expected.Path) {
+		if !sameHost || !strings.EqualFold(result.Repository.Path, expected.Path) {
 			return scm.PRContent{}, fmt.Errorf("PR repository identity does not match --repo")
 		}
 		return result.Content, nil
