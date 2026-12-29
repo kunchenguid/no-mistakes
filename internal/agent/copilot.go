@@ -76,25 +76,20 @@ func (a *copilotAgent) runOnce(ctx context.Context, opts RunOpts) (*Result, erro
 	stderrWG.Wait()
 
 	detail := copilotErrorDetail(copilotErr, string(stderrBuf))
-	if waitErr != nil {
-		if detail != "" {
-			retErr := fmt.Errorf("copilot exited: %w: %s", waitErr, detail)
-			emitAgentExited(opts, "copilot", pid, retErr)
-			return resultFromUsage(usage), retErr
+	if waitErr != nil || exitCode != 0 {
+		var retErr error
+		if waitErr != nil {
+			retErr = fmt.Errorf("copilot exited: %w", waitErr)
+		} else {
+			retErr = fmt.Errorf("copilot reported exit code %d", exitCode)
 		}
-		retErr := fmt.Errorf("copilot exited: %w", waitErr)
-		emitAgentExited(opts, "copilot", pid, retErr)
-		return resultFromUsage(usage), retErr
-	}
-	if exitCode != 0 {
 		if detail != "" {
-			retErr := fmt.Errorf("copilot reported exit code %d: %s", exitCode, detail)
-			emitAgentExited(opts, "copilot", pid, retErr)
-			return resultFromUsage(usage), retErr
+			retErr = fmt.Errorf("%w: %s", retErr, detail)
 		}
-		retErr := fmt.Errorf("copilot reported exit code %d", exitCode)
 		emitAgentExited(opts, "copilot", pid, retErr)
-		return resultFromUsage(usage), retErr
+		return opts.failedCheckResult(resultFromUsage(usage), func() (*Result, error) {
+			return finalizeCopilotResult(messages, opts.JSONSchema, usage)
+		}), retErr
 	}
 
 	res, err := finalizeCopilotResult(messages, opts.JSONSchema, usage)

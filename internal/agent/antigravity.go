@@ -144,14 +144,14 @@ func (a *antigravityAgent) runOnce(ctx context.Context, opts RunOpts) (*Result, 
 	stderrWG.Wait()
 	if waitErr != nil {
 		stderr := strings.TrimSpace(string(stderrBuf))
-		if stderr != "" {
-			retErr := fmt.Errorf("antigravity exited: %w: %s", waitErr, stderr)
-			emitAgentExited(opts, "antigravity", pid, retErr)
-			return failedResult(pp.usage, pp.sessionID), retErr
-		}
 		retErr := fmt.Errorf("antigravity exited: %w", waitErr)
+		if stderr != "" {
+			retErr = fmt.Errorf("%w: %s", retErr, stderr)
+		}
 		emitAgentExited(opts, "antigravity", pid, retErr)
-		return failedResult(pp.usage, pp.sessionID), retErr
+		return opts.failedCheckResult(failedResult(pp.usage, pp.sessionID), func() (*Result, error) {
+			return finalizeTextResult("antigravity", pp.finalText(), opts.JSONSchema, pp.usage)
+		}), retErr
 	}
 
 	if pp.errorMessage != "" {

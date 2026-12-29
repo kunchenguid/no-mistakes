@@ -411,6 +411,24 @@ const testAnalyzerMaxAttempts = 3
 
 func runTestAnalyzer(sctx *pipeline.StepContext, prompt string) (Findings, error) {
 	current := prompt
+	// Keep observations across format corrections too. Only a successful,
+	// validated answer can supply evidence to discharge them.
+	type observation struct {
+		source string
+		report Findings
+	}
+	var failed []observation
+	var attemptNumber int
+	observe := func(a agent.Attempt) {
+		attemptNumber++
+		if a.Err == nil || agent.IsStructuredOutputRejected(a.Err) {
+			return
+		}
+		if report, err := parseTestAnalyzerOutput(a.Result); err == nil {
+			source := fmt.Sprintf("Failed %s attempt %d (%s)", a.Agent, attemptNumber, report.Verdict)
+			failed = append(failed, observation{source, report})
+		}
+	}
 	var lastErr error
 	for attempt := 1; attempt <= testAnalyzerMaxAttempts; attempt++ {
 		if attempt > 1 {
@@ -428,6 +446,7 @@ func runTestAnalyzer(sctx *pipeline.StepContext, prompt string) (Findings, error
 			Prompt:                   current,
 			CWD:                      sctx.WorkDir,
 			JSONSchema:               testFindingsSchema,
+			OnAttempt:                observe,
 			OnChunk:                  sctx.LogChunk,
 		})
 		runErr := testAgentError(timeout, "agent run tests", err)
@@ -445,6 +464,9 @@ func runTestAnalyzer(sctx *pipeline.StepContext, prompt string) (Findings, error
 			var findings Findings
 			findings, valErr = parseTestAnalyzerOutput(result)
 			if valErr == nil {
+				for _, prior := range failed {
+					carryFailedTestAttempt(&findings, prior.source, prior.report)
+				}
 				return findings, nil
 			}
 		}
@@ -459,6 +481,61 @@ func runTestAnalyzer(sctx *pipeline.StepContext, prompt string) (Findings, error
 		current = testAnalyzerCorrectionPrompt(valErr, rejected)
 	}
 	return Findings{}, agent.RejectStructuredOutput(fmt.Errorf("validate test analyzer findings after %d attempts: %w", testAnalyzerMaxAttempts, lastErr))
+}
+
+// A rejected completion proves no passes. Carry only unresolved obligations,
+// never its tested commands, artifacts or positive scenario claims. A finding
+// has no structured link to a scenario, so a live pass cannot answer it.
+func carryFailedTestAttempt(current *Findings, source string, prior Findings) {
+	before := len(current.Items)
+	ask := func(description, file string, line int) {
+		current.Items = append(current.Items, Finding{
+			Severity: types.FindingSeverityWarning, Action: types.ActionAskUser,
+			Description: source + ": " + description, File: file, Line: line,
+		})
+	}
+	for _, item := range prior.Items {
+		if item.Action == types.ActionAskUser || item.Severity != types.FindingSeverityInfo {
+			ask(item.Description, item.File, item.Line)
+		}
+	}
+
+	// Both answers passed the Test contract, so a pass is live and cites
+	// evidence. Duplicate names cannot identify which check passed.
+	passed := make(map[string]bool)
+	for _, s := range current.Scenarios {
+		_, duplicate := passed[s.Name]
+		passed[s.Name] = !duplicate && s.Result == types.ScenarioResultPass
+	}
+	hadGap := false
+	for _, s := range prior.Scenarios {
+		if s.Result == types.ScenarioResultPass {
+			continue
+		}
+		hadGap = true
+		covered, present := passed[s.Name]
+		if covered {
+			continue
+		}
+		reason := s.Reason
+		if s.Result == types.ScenarioResultFail {
+			reason = "reported failure: " + s.Evidence
+		}
+		ask(s.Name+" remains unverified: "+reason, "", 0)
+		if !present {
+			current.Scenarios = append(current.Scenarios, types.TestScenario{
+				Name: s.Name, Result: types.ScenarioResultUntested, Reason: source + ": " + reason,
+			})
+			passed[s.Name] = false
+		}
+	}
+	if !hadGap && prior.Verdict != types.TestVerdictGo && len(current.Items) == before {
+		ask("No specific missing scenario was identified. Is the replacement evidence sufficient?", "", 0)
+	}
+	// Use the existing Test exception path without weakening a fresh no-go.
+	if len(current.Items) > before && current.Verdict != types.TestVerdictNoGo {
+		current.Verdict = types.TestVerdictInconclusive
+	}
 }
 
 func parseTestAnalyzerOutput(result *agent.Result) (Findings, error) {

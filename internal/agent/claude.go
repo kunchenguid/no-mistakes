@@ -206,7 +206,12 @@ func (a *claudeAgent) runOnce(ctx context.Context, opts RunOpts) (*Result, error
 		if ctx.Err() != nil || opts.RequireCompletedChildren || !claudeFinishedWithOutput(result, opts.JSONSchema) {
 			retErr := claudeExitError(waitErr, string(stderrBuf), result.terminalAPIError(), stdoutTail.evidence(result))
 			emitAgentExited(opts, "claude", pid, retErr)
-			return resultFromUsage(usage), retErr
+			if result == nil {
+				return resultFromUsage(usage), retErr
+			}
+			return opts.failedCheckResult(resultFromUsage(usage), func() (*Result, error) {
+				return finalizeClaudeResult(result, opts.JSONSchema, usage)
+			}), retErr
 		}
 		if opts.OnChunk != nil {
 			opts.OnChunk(fmt.Sprintf("claude exited after completing its result: %v; using the result", waitErr))
