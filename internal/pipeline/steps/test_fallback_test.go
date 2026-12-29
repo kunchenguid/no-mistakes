@@ -141,6 +141,7 @@ func TestTestAnalyzerFallback(t *testing.T) {
 		{"named live evidence", inconclusive, covered, "go"},
 		{"ambiguous evidence", inconclusive, fallbackReport("go", nativePass+","+nativeGap, ""), "inconclusive"},
 		{"unrelated question remains", fallbackReport("inconclusive", nativeGap, question), covered, "inconclusive"},
+		{"failed check omitted", fallbackReport("no-go", strings.Replace(nativeGap, `"untested"`, `"fail"`, 1), ""), graded, "inconclusive"},
 		{"replacement no-go", inconclusive, fallbackReport("no-go", oracle, ""), "no-go"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -185,6 +186,45 @@ func TestTestAnalyzerFallbackAcrossCorrection(t *testing.T) {
 	got, err := runTestAnalyzer(&pipeline.StepContext{Ctx: t.Context(), Agent: ag, Log: func(string) {}}, "gather evidence")
 	if err != nil || calls != 2 || got.Verdict != "inconclusive" || len(got.Scenarios) != 2 {
 		t.Fatalf("correction lost the unresolved scenario: %+v, err %v", got, err)
+	}
+}
+
+func TestExecutor_TestFallbackConfirmedFailureIsFixedWithoutAsking(t *testing.T) {
+	dir, base, head := setupGitRepo(t)
+	gitCmd(t, dir, "checkout", "--detach", head)
+	failing := fallbackReport("no-go", `{"name":"checkout","result":"fail","live":true,"evidence":"500 error","reason":""}`, "")
+	calls := 0
+	ag := agent.NewFallback([]agent.Agent{
+		&mockAgent{name: "primary", runFn: func(context.Context, agent.RunOpts) (*agent.Result, error) {
+			calls++
+			switch calls {
+			case 1:
+				return &agent.Result{Output: json.RawMessage(failing)}, errors.New("primary exited: native check completion is unverified: agent exited with active owned children")
+			case 2: // the repair turn
+				return &agent.Result{Output: json.RawMessage(`{"summary":"fix checkout"}`)}, os.WriteFile(filepath.Join(dir, "fix.txt"), []byte("fix"), 0o644)
+			}
+			pass := `{"name":"checkout","result":"pass","live":true,"evidence":"200 ok","reason":""}`
+			return &agent.Result{Output: json.RawMessage(fallbackReport("go", pass, ""))}, nil
+		}},
+		testProvider("replacement", failing, nil),
+	})
+	sctx := newTestContextWithDBRecords(t, ag, dir, base, head, config.Commands{})
+	sctx.Config.AutoFix.Test = 2
+	exec := pipeline.NewExecutor(sctx.DB, paths.WithRoot(t.TempDir()), sctx.Config, ag, []pipeline.Step{&TestStep{}}, nil)
+	// A parked gate waits for an answer, so a timeout here means it asked.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- exec.Execute(ctx, sctx.Run, sctx.Repo, dir) }()
+	select {
+	case err := <-done:
+		if err != nil || calls != 3 {
+			t.Fatalf("calls = %d, err %v", calls, err)
+		}
+	case <-time.After(30 * time.Second):
+		cancel()
+		<-done
+		t.Fatal("the fixed run is still waiting at the Test gate")
 	}
 }
 
@@ -323,6 +363,7 @@ func TestTestAnalyzerFallbackListsOmittedUntestedWithoutParking(t *testing.T) {
 
 func TestTestAnalyzerFallbackReportsRepeatedFindingOnce(t *testing.T) {
 	defect := `{"severity":"error","action":"auto-fix","description":"launcher exits 1"}`
+	note := `{"severity":"info","action":"no-op","description":"uses the default port"}`
 	for _, tc := range []struct {
 		name          string
 		first, second string
@@ -336,6 +377,8 @@ func TestTestAnalyzerFallbackReportsRepeatedFindingOnce(t *testing.T) {
 		{"two failed attempts ask the same", fallbackReport("inconclusive", nativeGap, ""), fallbackReport("inconclusive", nativeGap, ""), fallbackReport("go", oracle, ""), "inconclusive", []string{types.ActionAskUser}},
 		{"unrelated question and a later verdict", fallbackReport("go", oracle, question), fallbackReport("no-go", oracle, ""), fallbackReport("go", oracle, ""), "inconclusive", []string{types.ActionAskUser, types.ActionAskUser}},
 		{"two unexplained verdicts", fallbackReport("inconclusive", oracle, ""), fallbackReport("no-go", oracle, ""), fallbackReport("go", oracle, ""), "inconclusive", []string{types.ActionAskUser, types.ActionAskUser}},
+		{"two failed attempts report one defect", fallbackReport("no-go", oracle, defect), fallbackReport("no-go", oracle, defect), fallbackReport("go", oracle, ""), "inconclusive", []string{types.ActionAskUser}},
+		{"repeated note does not explain a no-go", fallbackReport("go", oracle, note), fallbackReport("no-go", oracle, note), fallbackReport("go", oracle, ""), "inconclusive", []string{types.ActionAskUser}},
 		{"covered gap does not explain a no-go", fallbackReport("no-go", nativeGap, ""), "", fallbackReport("go", nativePass, ""), "inconclusive", []string{types.ActionAskUser}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

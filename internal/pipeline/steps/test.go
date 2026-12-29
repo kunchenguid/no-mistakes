@@ -512,15 +512,17 @@ func carryFailedTestAttempts(current *Findings, failed []failedTestAttempt) {
 	own, verdict := len(current.Items), current.Verdict
 	// Only the replacement's own live passes are proof. Duplicate names cannot
 	// identify which check passed.
-	passed := make(map[string]bool)
+	passed, refailed := make(map[string]bool), make(map[string]bool)
 	listed := make(map[[2]string]bool)
 	for _, s := range current.Scenarios {
 		_, duplicate := passed[s.Name]
 		reason := openScenarioReason(s)
 		passed[s.Name] = !duplicate && reason == ""
+		refailed[s.Name] = !duplicate && s.Result == types.ScenarioResultFail
 		listed[[2]string{s.Name, reason}] = true
 	}
 	reported := slices.Clone(current.Items)
+	var earlier []Finding
 	for _, attempt := range failed {
 		source, prior, start := attempt.source, attempt.report, len(current.Items)
 		// A finding already reported with the same content and action adds
@@ -540,20 +542,25 @@ func carryFailedTestAttempts(current *Findings, failed []failedTestAttempt) {
 		question := func(description string) {
 			ask(Finding{Severity: types.FindingSeverityWarning, Action: types.ActionAskUser, Description: description})
 		}
+		// A finding carried from an earlier attempt already explains this verdict.
+		explained := false
+		var carried []Finding
 		for _, item := range prior.Items {
 			if strings.TrimSpace(item.Description) == "" {
 				item.Description = "reported a finding without a description"
 			}
 			if item.ActionOrDefault() == types.ActionAskUser || item.Severity != types.FindingSeverityInfo {
+				explained = explained || slices.ContainsFunc(earlier, func(e Finding) bool { return pipeline.SameFinding(e, item) })
+				carried = append(carried, item)
 				ask(item)
 			}
 		}
+		earlier = append(earlier, carried...)
 
 		names := make(map[string]int)
 		for _, s := range prior.Scenarios {
 			names[s.Name]++
 		}
-		explained := false
 		for _, s := range prior.Scenarios {
 			reason := openScenarioReason(s)
 			if reason == "" {
@@ -562,7 +569,8 @@ func carryFailedTestAttempts(current *Findings, failed []failedTestAttempt) {
 			isFailure := s.Result == types.ScenarioResultFail
 			// An untested scenario does not explain a no-go.
 			explained = explained || isFailure || prior.Verdict != types.TestVerdictNoGo
-			if passed[s.Name] && names[s.Name] == 1 {
+			// The replacement's own no-go covers a failure it confirms.
+			if names[s.Name] == 1 && (passed[s.Name] || isFailure && refailed[s.Name]) {
 				continue
 			}
 			name := cmp.Or(strings.TrimSpace(s.Name), "unnamed scenario")
