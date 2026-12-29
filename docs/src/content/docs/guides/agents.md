@@ -317,6 +317,7 @@ An admitted V2 execution is not automatically replayed after an uncertain or fai
 With either version, when a schema-bound turn that ran tools ends in prose instead of the required JSON object, no-mistakes asks once more in the same session for the result from the evidence already gathered.
 That request denies all tools, is capped at one minute within the invocation's existing deadline, and never replays the original task.
 If it runs a tool, times out, cannot be verified as tool-free, or returns no valid object, the invocation fails with the original rejection plus the recovery failure.
+An answer containing a brace-delimited candidate, such as a quoted code snippet, counts as invalid JSON rather than prose and does not trigger the request.
 No other failure triggers it; token usage covers both turns.
 
 OpenCode 1 retains its synchronous message API, `model`/`variant` message fields, native `info.format` JSON-schema output and existing tool-evidence-gated retry/fallback behavior.
