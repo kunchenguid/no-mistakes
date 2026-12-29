@@ -4,12 +4,19 @@ import (
 	"github.com/kunchenguid/no-mistakes/internal/types"
 )
 
-// stepHasActionableFindings reports whether the step's findings (agent-produced
-// plus any user-added) include at least one finding a fix agent could act on,
-// i.e. anything other than a purely informational "no-op". Yolo uses this to
-// decide between fixing a gate's findings and approving it as-is.
-func (m Model) stepHasActionableFindings(step types.StepName) bool {
-	return types.HasActionableFindings(types.Findings{Items: m.findingItems(step)})
+// stepHasUnattendedWork reports whether yolo has anything to send to the fixer.
+func (m Model) stepHasUnattendedWork(step types.StepName) bool {
+	return types.HasActionableFindings(types.ForUnattendedFix(types.Findings{Items: m.findingItems(step)}))
+}
+
+// selectUnattendedFindings selects what yolo may send to the fixer.
+func (m *Model) selectUnattendedFindings(step types.StepName) {
+	m.resetFindingSelection(step)
+	for _, item := range m.findingItems(step) {
+		if types.IsReportOnlyCategory(item.Category) {
+			delete(m.findingSelections[step], item.ID)
+		}
+	}
 }
 
 func (m Model) awaitingActionState() (showSelectionActions bool, allowFix bool, selectedCount int, totalCount int) {
@@ -144,8 +151,8 @@ func (m *Model) selectedUserAddedFindings(step types.StepName) []finding {
 }
 
 // unselectedFindingIDs returns the agent-produced finding IDs that are NOT
-// selected: the findings this fix response explicitly declines. The daemon
-// requires every finding the gate shows to be either fixed or declined, so the
+// selected: the findings this fix response lists as ignored. The daemon
+// requires every finding the gate shows to be either fixed or ignored, so the
 // checkbox selection maps onto the protocol as both lists; user-added findings
 // are not gate findings and never belong here.
 func (m *Model) unselectedFindingIDs(step types.StepName) []string {

@@ -348,7 +348,9 @@ type SubscribeParams struct {
 // already decided it, and the daemon refuses the response (leaving the gate
 // parked) when one is left out. An omission is never a decline.
 type RespondParams struct {
-	Origin           types.ResponseOrigin `json:"origin,omitempty"`
+	Origin types.ResponseOrigin `json:"origin,omitempty"`
+	// Unattended marks a response no person made, such as --yes or TUI yolo.
+	Unattended       bool                 `json:"unattended,omitempty"`
 	Coverage         *CoverageBinding     `json:"coverage,omitempty"`
 	RunID            string               `json:"run_id"`
 	Step             types.StepName       `json:"step"`
@@ -495,7 +497,8 @@ type RerunResult struct {
 // The disposition fields are the daemon's echo of what it actually recorded, so
 // a driver sees a partial or inverted decision in the same call that made it
 // instead of two rounds later. Kept names the findings the response omitted
-// that an earlier round of the same step had already decided.
+// that an earlier round of the same step had already decided, and the
+// report-only checks an unattended response named, which stay open.
 //
 // A refusal is a result rather than a transport error because it is not a
 // transport failure: the gate is intact, the caller's response was wrong, and
@@ -505,8 +508,11 @@ type RespondResult struct {
 	Fixed   []string `json:"fixed,omitempty"`
 	Ignored []string `json:"ignored,omitempty"`
 	Kept    []string `json:"kept,omitempty"`
-	Refusal string   `json:"refusal,omitempty"`
-	Missing []string `json:"missing,omitempty"`
+	// NothingDispatched reports an unattended fix request withheld whole; no
+	// fixer runs for it.
+	NothingDispatched bool     `json:"nothing_dispatched,omitempty"`
+	Refusal           string   `json:"refusal,omitempty"`
+	Missing           []string `json:"missing,omitempty"`
 	// DeclinedEarlierFix names the findings the response tried to decline that
 	// an earlier round of the same step already chose to fix. Reverting an
 	// applied fix is out of scope for a gate response, so the response was

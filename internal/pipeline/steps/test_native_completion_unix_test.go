@@ -211,3 +211,49 @@ func TestTestNativeEarlyResultChildCompletion(t *testing.T) {
 		})
 	}
 }
+
+// Issue #1864: the evidence agent backgrounds a run, ends its turn to wait for
+// it, and Claude kills that run on its way out with exit 0. The lost run must
+// fail the turn by name, not surface as an inconclusive verdict.
+func TestTestEvidenceTurnRefusesBackgroundRunKilledOnExit(t *testing.T) {
+	dir, base, head := setupGitRepo(t)
+	controls := t.TempDir()
+	executable := filepath.Join(controls, "claude")
+	calls, completed := filepath.Join(controls, "calls"), filepath.Join(controls, "completed")
+	script := `#!/bin/sh
+cat > /dev/null
+echo call >> "` + calls + `"
+(sleep 30 && echo done > "` + completed + `") >/dev/null 2>&1 &
+child=$!
+cat <<'EVENTS'
+{"type":"system","subtype":"task_started","task_id":"b1","description":"Run the largest-export test","is_backgrounded":true}
+{"type":"assistant","message":{"id":"m1","content":[{"type":"text","text":"Waiting for the monitor notification."}]}}
+{"type":"result","subtype":"success","is_error":false,"structured_output":{"findings":[],"summary":"","tested":["export"],"testing_summary":"The run was stopped before it finished.","artifacts":[],"scenarios":[{"name":"largest export","result":"untested","live":false,"evidence":"","reason":"still running"}],"verdict":"inconclusive"}}
+EVENTS
+pkill -KILL -P "$child"
+kill -KILL "$child"
+wait "$child" 2>/dev/null
+echo '{"type":"system","subtype":"task_notification","task_id":"b1","status":"stopped"}'
+exit 0
+`
+	if err := os.WriteFile(executable, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ag, err := agent.New(types.AgentClaude, executable, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sctx := newTestContextWithDBRecords(t, ag, dir, base, head, config.Commands{})
+	sctx.Log = func(string) {}
+
+	outcome, err := (&TestStep{}).Execute(sctx)
+	if err == nil || !strings.Contains(err.Error(), "claude completion is unverified") || !strings.Contains(err.Error(), "Run the largest-export test") {
+		t.Fatalf("outcome = %#v, err = %v, want the unverified completion naming the lost run", outcome, err)
+	}
+	if got, err := os.ReadFile(calls); err != nil || string(got) != "call\n" {
+		t.Fatalf("agent calls = %q, %v, want one", got, err)
+	}
+	if _, err := os.Stat(completed); err == nil {
+		t.Fatal("the background run finished, so the test did not cover a lost run")
+	}
+}

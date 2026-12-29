@@ -48,6 +48,9 @@ func mediaAttachEnabled(sctx *pipeline.StepContext, provider scm.Provider) (bool
 		return false, "media attachments are not supported on GitHub Enterprise Server"
 	}
 	ev := sctx.Config.Test.Evidence
+	if ev.PublishDisabled {
+		return false, evidencePublishDisabledReason
+	}
 	if !ev.AttachMedia {
 		return false, "test.evidence.attach_media is disabled"
 	}

@@ -106,8 +106,8 @@ type Run struct {
 	Integration *integration.Destination
 	// OmitIntent records the caller-side, tighten-only decision to keep the
 	// generated Intent section out of the PR body for this run. It is the
-	// OR of the per-run flag and the operator's global intent.publish_intent
-	// default, resolved once at run start. It can only reduce publication:
+	// OR of the per-run flag and the operator's intent.publish_intent: false
+	// (global or per repository), resolved once at run start. It can only reduce publication:
 	// the repository's trusted pr.publish_intent is enforced independently
 	// by the PR step.
 	OmitIntent bool

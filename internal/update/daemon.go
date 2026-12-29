@@ -1,6 +1,7 @@
 package update
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -110,16 +111,19 @@ func defaultResetDaemon(p *paths.Paths, daemonExpected bool, exe string) error {
 }
 
 // runDaemonStart starts the daemon through `exe daemon start` and waits for it.
+// Warnings from a successful start are passed on to stderr.
 func runDaemonStart(exe string) error {
 	cmd := exec.Command(exe, "daemon", "start")
 	cmd.Env = append(os.Environ(), noUpdateCheckEnv+"=1")
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		if msg := strings.TrimSpace(string(out)); msg != "" {
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil {
+		if msg := strings.TrimSpace(stdout.String() + stderr.String()); msg != "" {
 			return fmt.Errorf("%s daemon start: %w: %s", exe, err, msg)
 		}
 		return fmt.Errorf("%s daemon start: %w", exe, err)
 	}
+	_, _ = os.Stderr.Write(stderr.Bytes())
 	return nil
 }
 

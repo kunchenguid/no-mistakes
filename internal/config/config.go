@@ -226,7 +226,11 @@ type GlobalConfig struct {
 	// survives on this machine. Global-only for the same reason as Eval: it
 	// describes local disk retention, never a repository policy, so no
 	// pushed branch may set it.
-	Worktree          Worktree      `yaml:"-"`
+	Worktree Worktree `yaml:"-"`
+	// Daemon configures how this machine runs the background daemon.
+	// Global-only: it decides whether a per-user service is installed on the
+	// operator's machine, so no pushed branch may set it.
+	Daemon            DaemonConfig  `yaml:"-"`
 	CITimeout         time.Duration `yaml:"-"`
 	StepQuietWarning  time.Duration `yaml:"-"`
 	AgentTimeout      time.Duration `yaml:"-"`
@@ -316,6 +320,7 @@ type globalConfigRaw struct {
 	ReviewAgents              map[string]ReviewAgent     `yaml:"review_agents"`
 	WorktreeRoots             map[string]string          `yaml:"worktree_roots"`
 	Worktree                  WorktreeRaw                `yaml:"worktree"`
+	Daemon                    DaemonConfigRaw            `yaml:"daemon"`
 	CITimeout                 string                     `yaml:"ci_timeout"`
 	DaemonConnectTimeout      string                     `yaml:"daemon_connect_timeout"`
 	BranchSyncRemoteTimeout   string                     `yaml:"branch_sync_remote_timeout"`
@@ -395,6 +400,7 @@ func SplitForgeProfileKey(key string) (host, owner string) {
 type RepositoryOverride struct {
 	Commit       GlobalCommitRaw            `yaml:"commit"`
 	PR           RepositoryPRRaw            `yaml:"pr"`
+	Intent       RepositoryIntentRaw        `yaml:"intent"`
 	Commands     map[string]CommandOverride `yaml:"commands"`
 	Review       OperatorReviewRaw          `yaml:"review"`
 	Document     DocumentRaw                `yaml:"document"`
@@ -430,6 +436,20 @@ type RepositoryPRRaw struct {
 	// UpdateText is keep or regenerate. Only a matching repository_overrides
 	// entry can set it. Empty means regenerate.
 	UpdateText string `yaml:"update_text"`
+	// WarnMissingCloses makes `axi run` print a warning when the branch name or
+	// the intent mentions an issue and --closes was not passed. It never adds a
+	// closing reference. Default false.
+	WarnMissingCloses bool `yaml:"warn_missing_closes"`
+}
+
+// RepositoryIntentRaw is the intent block a repository_overrides entry may set:
+// only the tighten-only publication preference, scoped to one repository.
+type RepositoryIntentRaw struct {
+	// PublishIntent accepts only false, with the meaning of the global
+	// intent.publish_intent: false. It cannot re-publish what the global default
+	// or the repository's trusted pr.publish_intent withholds, so true is refused
+	// rather than accepted and ignored.
+	PublishIntent *bool `yaml:"publish_intent"`
 }
 
 // RepositoryOverrides maps remote URLs to machine-local per-repository settings.
@@ -455,7 +475,7 @@ type RepoConfig struct {
 	// remove the maintainer's protection from its own fixes.
 	ProtectedPaths []string `yaml:"protected_paths"`
 	// AllowRepoCommands opts in to honoring the code-executing selection
-	// fields (commands.{prepare,test,lint,format} and agent) from a contributor's
+	// fields (commands.* and agent) from a contributor's
 	// pushed branch instead of the trusted default-branch copy. It is read
 	// ONLY from the trusted default-branch copy of .no-mistakes.yaml (never
 	// the pushed SHA), so a contributor cannot self-enable. Default false:
@@ -507,7 +527,7 @@ type RepoConfig struct {
 	// A gate executes shell on the daemon host, so it is honored ONLY from the
 	// trusted default-branch copy of .no-mistakes.yaml (see
 	// EffectiveRepoConfig), regardless of
-	// allow_repo_commands: unlike commands.{test,lint,format}, which a
+	// allow_repo_commands: unlike commands.*, which a
 	// maintainer can opt into reading from a pushed branch because they only
 	// re-run that branch's own suite, a gate defines what validating the branch
 	// MEANS, and a contributor must not author the check that clears them.
@@ -807,10 +827,11 @@ func (c *RepoConfig) UnmarshalYAML(value *yaml.Node) error {
 
 // Commands holds optional per-repo command overrides.
 type Commands struct {
-	Prepare string `yaml:"prepare"`
-	Lint    string `yaml:"lint"`
-	Test    string `yaml:"test"`
-	Format  string `yaml:"format"`
+	Prepare     string `yaml:"prepare"`
+	Lint        string `yaml:"lint"`
+	Test        string `yaml:"test"`
+	Format      string `yaml:"format"`
+	FormatFiles string `yaml:"format_files,omitempty" json:",omitempty"`
 }
 
 // AutoFixRaw is the YAML representation of auto-fix config.
@@ -857,10 +878,17 @@ type CIRaw struct {
 	// Instructions is repository-only guidance for the CI fixer; see
 	// CI.Instructions.
 	Instructions string `yaml:"instructions"`
+	// ReportOnlyChecks is repository-only; see CI.ReportOnlyChecks.
+	ReportOnlyChecks []string `yaml:"report_only_checks"`
 }
 
 // CI holds the resolved CI-step settings.
 type CI struct {
+	// ReportOnlyChecks names checks, by exact check-run name or status
+	// context, whose failure is reported and parks for a person without an
+	// automatic fix round. It never covers a check the provider does not
+	// positively report as optional (scm.Check.Optional).
+	ReportOnlyChecks []string
 	// RequiredReviews names external reviewers whose completion gates readiness.
 	RequiredReviews []string
 	// CopilotReviewRequests caps automatic requests per GitHub.com PR.
@@ -1375,13 +1403,9 @@ type EvidenceRaw struct {
 	StoreInRepo *bool `yaml:"store_in_repo"`
 	// Compact controls PR testing-section presentation only; pushed-readable.
 	Compact *bool `yaml:"compact"`
-	// AttachMedia uploads image and video evidence to GitHub user-attachments
-	// and images to GitLab project uploads when explicitly enabled. It defaults
-	// on for GitHub so default-config PRs stop citing local disk paths for
-	// screenshots; set false to opt out even when
-	// store_in_repo is true. The orphan-branch store is independent: when both
-	// are on, the PR body carries both the commit-pinned link and the attachment.
-	// Like store_in_repo, this is pushed-readable.
+	// AttachMedia controls GitHub image and video uploads (on by default)
+	// and GitLab image uploads (opt-in). Like StoreInRepo it is pushed-readable
+	// and subject to the global Publish preference.
 	AttachMedia *bool   `yaml:"attach_media"`
 	Dir         *string `yaml:"dir"`
 	// Branch selects the orphan evidence branch. It names a git ref the
@@ -1417,6 +1441,12 @@ type EvidenceRaw struct {
 	// through LoadRepoFromBytes, so an earlier draft that refused the key by
 	// name broke eval capture for every run.
 	LinkBaseURL *string `yaml:"link_base_url"`
+	// Publish is the operator's tighten-only consent for evidence leaving this
+	// machine, the evidence counterpart of intent.publish_intent. Only an
+	// explicit false has an effect, whatever the repository opted in to. It is
+	// global-only and ignored from a repository for the same reasons as
+	// LinkBaseURL.
+	Publish *bool `yaml:"publish,omitempty"`
 }
 
 // Test is the resolved test-step config. Prepare, BaseAttribution,
@@ -1443,14 +1473,9 @@ type Test struct {
 	UnknownKeys []string
 }
 
-// Evidence is the resolved test-evidence config. When StoreInRepo is true, the
-// run publishes its evidence artifacts to the orphan Branch of the same
-// repository, under Dir, and links them from the pull request body. Evidence
-// never enters the pushed code branch, so it never reaches the default
-// branch's history. Otherwise evidence stays on local disk under LocalRoot.
-// AttachMedia (default true) additionally uploads image and video artifacts to
-// GitHub user-attachments at PR render time so remote reviewers can open them
-// without an evidence branch. Text artifacts stay inlined or locally cited.
+// Evidence is the resolved test-evidence config. Local collection and
+// retention are independent of publication. Check PublishDisabled before
+// using the configured publication settings, which survive an opt-out.
 type Evidence struct {
 	// Compact defaults true; false opts into inline PR evidence previews.
 	Compact     bool
@@ -1474,8 +1499,12 @@ type Evidence struct {
 	Retention time.Duration
 	MaxRuns   int
 	// LinkBaseURL is the normalized test.evidence.link_base_url (trimmed, no
-	// trailing slash). Empty keeps evidence files cited as local paths.
+	// trailing slash). Its presence alone does not authorize linking.
 	LinkBaseURL string
+	// PublishDisabled records a global test.evidence.publish: false. It
+	// overrides StoreInRepo, both attach settings, and LinkBaseURL, which keep
+	// their configured values so the PR step can log what it skipped.
+	PublishDisabled bool `json:",omitempty"`
 }
 
 // EvalRaw is the YAML representation of local evaluation-corpus settings.
@@ -1807,6 +1836,14 @@ test_agent_timeout: "30m"
 # connection before failing instead of hanging.
 daemon_connect_timeout: "3s"
 
+# Whether the daemon may run as a per-user service (systemd, launchd, or Task
+# Scheduler). "auto" (default) installs the service and falls back to a detached
+# process. "never" always starts a detached process and installs no service, for
+# example inside a distrobox/toolbox container whose systemctl --user reaches
+# the host. Global-only.
+# daemon:
+#   service_manager: never
+
 # Maximum time guarded branch synchronization waits for one remote Git operation
 # (ls-remote or fetch) before treating the target as offline. Global-only.
 branch_sync_remote_timeout: "60s"
@@ -2046,8 +2083,8 @@ intent:
 # video artifacts to GitHub user-attachments when the PR is rendered so remote
 # reviewers can open them; text artifacts stay inlined. Uploads need the raw
 # GitHub token from "gh auth token", read once per PR render; if your gh sits
-# behind a credential vault that prompts before it releases the token, set
-# attach_media to false so the PR step never asks, even with store_in_repo on.
+# behind a credential vault that prompts before it releases the token, note
+# that a repository can override attach_media: false. See publish below.
 # Opt in to store_in_repo to also publish the full directory to an orphan
 # evidence branch in the same repository and link it from the PR body. The
 # evidence branch shares no history with your code branches, so artifacts never
@@ -2071,6 +2108,10 @@ intent:
 # the run's images as links without uploading them. Unset
 # leaves PR bodies unchanged. Global-only like local_root; a repository value
 # is ignored. Hosting and access control of the served copy are yours.
+# publish: false keeps local evidence files on this machine even if a
+# repository enables publication. Agent-written text can still quote output
+# or name local paths. See "Keeping evidence on this machine" in
+# docs/src/content/docs/reference/global-config.md.
 # evidence_dir: ~/Dropbox/no-mistakes-evidence
 # commit_message templates the evidence-branch commit subject with
 # {{.Branch}} and {{.RunID}}; it follows commit.fix_message's template rules.
@@ -2085,6 +2126,7 @@ intent:
 #     retention: 720h
 #     max_runs: 50
 #     link_base_url: https://evidence.example.com/no-mistakes
+#     publish: false
 
 # Local review evaluation corpus, used by "no-mistakes eval" to compare
 # agent candidates, pinned to an explicit model and reasoning effort, against
@@ -2792,6 +2834,7 @@ func DefaultGlobalConfig() *GlobalConfig {
 		},
 		Eval:     evalDefaults(),
 		Worktree: worktreeDefaults(),
+		Daemon:   DaemonConfig{ServiceManager: DaemonServiceManagerAuto},
 	}
 }
 
@@ -2966,6 +3009,9 @@ func LoadGlobalFromBytes(data []byte) (*GlobalConfig, error) {
 	if strings.TrimSpace(raw.CI.Instructions) != "" {
 		return nil, fmt.Errorf("ci.instructions is repository-only; configure it on the trusted default branch")
 	}
+	if len(raw.CI.ReportOnlyChecks) > 0 {
+		return nil, fmt.Errorf("ci.report_only_checks is repository-only; configure it on the trusted default branch")
+	}
 	if raw.Test.InstructionsFile != "" {
 		return nil, fmt.Errorf("test.instructions_file is repository-only; configure it on the trusted default branch")
 	}
@@ -2990,6 +3036,11 @@ func LoadGlobalFromBytes(data []byte) (*GlobalConfig, error) {
 	if err := validateWorktreeRaw(raw.Worktree); err != nil {
 		return nil, fmt.Errorf("parse global config: %w", err)
 	}
+	daemonCfg, err := resolveDaemonConfig(raw.Daemon)
+	if err != nil {
+		return nil, fmt.Errorf("parse global config: %w", err)
+	}
+	cfg.Daemon = daemonCfg
 	if err := validateRequiredReviews(raw.CI.RequiredReviews); err != nil {
 		return nil, fmt.Errorf("parse global config: %w", err)
 	}
@@ -3624,8 +3675,8 @@ func validatePathInstructionGlob(pattern string) error {
 // EffectiveRepoConfig returns the repo config that should drive the pipeline
 // given a pushed-branch copy and the trusted default-branch copy.
 //
-// The code-executing selection fields - Commands (run verbatim via sh -c on
-// the daemon host) and Agent/Agents (select which processes launch with the
+// The code-executing selection fields - Commands (run on the daemon host)
+// and Agent/Agents (select which processes launch with the
 // maintainer's credentials, including fallback lists and acp: targets) - are
 // taken only from the trusted copy when it is present, so a contributor's
 // pushed branch cannot inject shell or pick an agent. Document (the
@@ -3928,10 +3979,11 @@ func applyTestOverrides(dst *Test, src *TestRaw) {
 	}
 }
 
-// applyEvidenceStorageOverrides applies the global-only local-storage half of
-// test.evidence. Merge calls it with the GlobalConfig copy and nothing else, so
-// neither a pushed nor a trusted repository config can move the daemon's
-// evidence directory or change its retention budget. Values are validated at
+// applyEvidenceStorageOverrides applies the global-only half of test.evidence:
+// local storage, plus the operator's say over what leaves this machine. Merge
+// calls it with the GlobalConfig copy and nothing else, so neither a pushed nor
+// a trusted repository config can move the daemon's evidence directory, change
+// its retention budget, or lift a publication opt-out. Values are validated at
 // config parse time (validateTestRaw), so an unusable value never reaches here.
 func applyEvidenceStorageOverrides(dst *Evidence, src *EvidenceRaw) {
 	if src.LocalRoot != nil && strings.TrimSpace(*src.LocalRoot) != "" {
@@ -3949,6 +4001,9 @@ func applyEvidenceStorageOverrides(dst *Evidence, src *EvidenceRaw) {
 		if base, err := normalizeEvidenceLinkBaseURL(*src.LinkBaseURL); err == nil {
 			dst.LinkBaseURL = base
 		}
+	}
+	if src.Publish != nil && !*src.Publish {
+		dst.PublishDisabled = true
 	}
 }
 
@@ -4402,12 +4457,8 @@ func Merge(global *GlobalConfig, repo *RepoConfig) *Config {
 // settings supplement the repository commands without replacing them.
 func MergeForRemote(global *GlobalConfig, repo *RepoConfig, remote string) *Config {
 	var override *RepositoryOverride
-	if global != nil {
-		if key, err := normalizeRepositoryRemote(remote); err == nil {
-			if found, ok := global.RepositoryOverrides[key]; ok {
-				override = &found
-			}
-		}
+	if found, ok := global.RepositoryOverrideFor(remote); ok {
+		override = &found
 	}
 	return merge(global, repo, override)
 }
@@ -4429,6 +4480,12 @@ func merge(global *GlobalConfig, repo *RepoConfig, override *RepositoryOverride)
 	// Like test.instructions, the guidance describes one repository, so it is
 	// never taken from global config; repo is already trusted-only here.
 	ci.Instructions = strings.TrimSpace(repo.CI.Instructions)
+	// Check names belong to one repository, so this is never global either.
+	for _, name := range repo.CI.ReportOnlyChecks {
+		if name = strings.TrimSpace(name); name != "" {
+			ci.ReportOnlyChecks = append(ci.ReportOnlyChecks, name)
+		}
+	}
 
 	// The repo value is trusted-only (EffectiveRepoConfig sourced it from the
 	// default branch), so a maintainer's chosen integration shape and sign-off

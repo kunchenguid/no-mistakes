@@ -48,6 +48,9 @@ test_agent_timeout: "30m"
 
 daemon_connect_timeout: "3s"
 
+daemon:
+  service_manager: auto # or: never
+
 branch_sync_remote_timeout: "60s"
 
 gate_reconcile_interval: "2m"
@@ -128,6 +131,7 @@ test:
     commit_message: "no-mistakes: evidence for {{.Branch}} (run {{.RunID}})"
     retention: 336h
     max_runs: 200
+    # publish: false # Keep test evidence on this machine whatever a repository opts in to
 
 providers:
   github:
@@ -935,6 +939,36 @@ Maximum time a CLI client waits for an existing daemon socket to accept a connec
 
 Accepts any positive Go `time.ParseDuration` string. Overridable per-invocation with the `NM_DAEMON_CONNECT_TIMEOUT` environment variable; see [Environment Variables](/no-mistakes/reference/environment/#nm_daemon_connect_timeout).
 
+### daemon.service_manager
+
+Whether no-mistakes may run the daemon as a per-user service (systemd on Linux, launchd on macOS, Task Scheduler on Windows).
+
+|         |                 |
+| ------- | --------------- |
+| Type    | `string`        |
+| Values  | `auto`, `never` |
+| Default | `auto`          |
+
+- `auto` installs and starts the service, and falls back to a detached daemon if that fails.
+- `never` always starts a detached daemon and never installs a service.
+
+Set `never` when the service manager you can reach is not the one you want the daemon to run under. Inside a distrobox or toolbox container, for example, `systemctl --user` talks to the host, so an installed unit would run the daemon on the host with the host's tools:
+
+```yaml
+daemon:
+  service_manager: never
+```
+
+If a service is already installed for this `NM_HOME`, run `no-mistakes daemon restart` once after setting `never`. The restart stops the service, removes its definition, and starts a detached daemon. Until then a daemon that is already running stays as it is.
+
+If the service cannot be stopped, for example because the service manager is not reachable from a container that shares your home directory, the detached daemon still starts but the service definition is kept, and the command prints a warning that names the definition it kept: the unit or plist path, or the scheduled task name on Windows. The service manager may start that service again, so run `no-mistakes daemon restart` where it is reachable, such as on the host, to finish removing it. That leaves the detached daemon running there; to move it into the container, run `no-mistakes daemon restart` again inside the container.
+
+If no service manager runs this service, for example on a machine or in a container image without systemd, there is nowhere to run that restart. Only in that case, delete the named definition by hand to stop the warning.
+
+A detached daemon is not started at login or restarted after a crash; the next command that needs the daemon starts it. To go back, set `auto` and run `no-mistakes daemon restart`.
+
+A host and a container that share `NM_HOME` also share this setting. Global-only: there is no matching field in a repository's `.no-mistakes.yaml`. Any other value is rejected when the config loads, and the daemon does not start until it is fixed.
+
 ### branch_sync_remote_timeout
 
 Maximum time guarded branch synchronization (`sync`, `axi sync`, and the TUI's sync action) waits for each remote Git operation - `ls-remote` or `fetch` - before remote verification fails closed and synchronization is refused.
@@ -1439,7 +1473,7 @@ layer. The pushed branch cannot choose the appendix mode, even with
 All modes retain the pipeline attestation. See the repository
 [`pr.appendix`](/no-mistakes/reference/repo-config/#prappendix) reference for
 rendering behavior and provider caveats. Invalid modes fail config loading.
-`pr.template`, `pr.publish_intent`, and `pr.intent` are not machine-wide settings.
+`pr.template`, `pr.publish_intent`, `pr.intent`, and `pr.warn_missing_closes` are not machine-wide settings.
 
 ### repository_overrides
 
@@ -1487,7 +1521,30 @@ repository_overrides:
 `pr.appendix` accepts `full`, `collapsed`, or `minimal` and can be set with or without `pr.template`; it uses the same [appendix and attestation behavior](/no-mistakes/reference/repo-config/#prappendix) as the repository setting. When template mode is active, author-edited narrative is preserved on later updates.
 `pr.update_text` accepts `keep` or `regenerate`. The default is `regenerate`, also used when the key is absent. `regenerate` replaces the title and body on update, as today, but only while the live body carries no owned appendix markers. Once `keep` has created or updated a PR, that PR keeps its title and narrative even after the key changes back to `regenerate` or is removed, the same rule that stops removing `pr.template` from switching an owned body back. `keep` leaves the live title unchanged and keeps the narrative above the appendix byte for byte, the same preservation [`pr.template`](/no-mistakes/reference/repo-config/#prtemplate) already uses, including when that repository has no template file. The step still creates the pull request when none exists: the ordinary drafter supplies the title and narrative, and the evidence is stored as that owned appendix. Every later update refreshes the appendix, or the `minimal` risk line, and the attestation, so they match the current head. If that narrative and the evidence cannot fit the publication budget, the step fails instead of truncating them. A configured `pr.title_format` still redrafts the bare title. A description freshly supplied with [`axi run --pr-body-file`](/no-mistakes/reference/cli/#supplied-pr-title-and-description) is published as that same owned narrative whatever this key says, including when updating an existing PR. Inherited text on a plain rerun does not override this setting. Without a freshly supplied replacement description, an existing body that already carries an unowned attestation is refused until that generated evidence is separated from the narrative, the same adoption rule as template mode. To prepare an already open PR that an earlier `regenerate` run published, move its generated evidence out of the body by hand once before enabling `keep`. Any other value fails config loading. A repository `.no-mistakes.yaml` cannot set this key, and it is not a machine-wide `pr` setting.
 For `pr.template`, a non-empty trusted repository value wins over the matching machine-local value. For appendix inheritance, see [`pr.appendix` precedence](#prappendix).
-`pr.template` is available only under `repository_overrides`, not as a machine-wide PR setting. `pr.publish_intent` and `pr.intent` remain trusted-repository-only.
+`pr.template` is available only under `repository_overrides`, not as a machine-wide PR setting. `pr.publish_intent` and `pr.intent` remain trusted-repository-only; to withhold the Intent section yourself for one repository, use `intent.publish_intent` in the [guest profile](#guest-pull-requests) below.
+
+#### Guest pull requests
+
+For a repository whose maintainers do not use no-mistakes, a matching entry can keep the tool's own reporting out of the pull requests you open there:
+
+```yaml
+repository_overrides:
+  https://github.com/acme/widget.git:
+    pr:
+      update_text: keep
+      appendix: minimal
+      warn_missing_closes: true
+    intent:
+      publish_intent: false
+```
+
+[`no-mistakes init`](/no-mistakes/reference/cli/#no-mistakes-init) prints this entry when it registers a fork whose parent has no `.no-mistakes.yaml`. The settings are independent, so keep only the ones you want.
+
+`update_text: keep` and `appendix: minimal` are described [above](#machine-local-pr-publication-defaults). `minimal` still publishes the one-line risk level, the no-mistakes signature, and the attestation, but no Testing section, so no evidence paths.
+
+`intent.publish_intent: false` has the meaning of the global [`intent.publish_intent: false`](#intent), for this repository only. It can withhold the Intent section but never publish it, so `true` fails config loading, and it is the only `intent` field accepted here.
+
+`pr.warn_missing_closes: true` makes `axi run` print a warning on stderr when it starts a run without [`--closes`](/no-mistakes/reference/cli/#closing-issues) and the branch name (such as `fix-135`, `feature/135`, or `135-title`) or the intent (such as `#135`, `owner/repo#135`, `issue 135`, or an issue URL) mentions an issue. It is off by default, says nothing about an issue your `--pr-body-file` already names or when the PR step is skipped, and never adds a closing reference itself. A bare number means an issue of the repository the PR opens on, so `#135` and `other/project#135` are different issues. It applies only on GitHub and GitLab, the forges that support `--closes`; on any other forge, including a [provider plugin](#provider_plugins), it prints nothing.
 
 #### Machine-local review, documentation, and test guidance
 
@@ -1611,7 +1668,7 @@ When enabled and no intent was supplied directly for the run, no-mistakes can re
 
 Valid `disabled_readers` values are `claude`, `codex`, `opencode`, `rovodev`, `pi`, and `copilot`.
 
-`intent.publish_intent: false` is a global, operator-side default that keeps the generated `## Intent` section out of the PR body for runs started without an explicit override. It is the caller-side counterpart of the repository's trusted [`pr.publish_intent`](/no-mistakes/reference/repo-config/#prpublish_intent): both are tighten-only, the repository's trusted policy remains the ceiling a caller can never exceed, and review, test, document, lint, and CI auto-fix prompts keep the full intent. Under the caller-side omission the PR-drafting turns receive no intent text at all and draft from the diff and commit messages only; the intent is withheld from them, never scanned out of their output. A run records the folded decision (the `axi run --no-publish-intent` flag OR this global default) at start; reruns inherit it, and a mid-run config change never re-publishes. This field is global-only: a pushed branch's `.no-mistakes.yaml` cannot express it.
+`intent.publish_intent: false` is a global, operator-side default that keeps the generated `## Intent` section out of the PR body for runs started without an explicit override. It is the caller-side counterpart of the repository's trusted [`pr.publish_intent`](/no-mistakes/reference/repo-config/#prpublish_intent): both are tighten-only, the repository's trusted policy remains the ceiling a caller can never exceed, and review, test, document, lint, and CI auto-fix prompts keep the full intent. Under the caller-side omission the PR-drafting turns receive no intent text at all and draft from the diff and commit messages only; the intent is withheld from them, never scanned out of their output. A run records the folded decision (the `axi run --no-publish-intent` flag, this global default, or a matching per-repository entry) at start; reruns inherit it, and a mid-run config change never re-publishes. A matching [`repository_overrides`](#guest-pull-requests) entry can set `publish_intent: false` for one repository instead of the whole machine. This field is operator-only: a pushed branch's `.no-mistakes.yaml` cannot express it.
 
 #### intent.check
 
@@ -1658,12 +1715,12 @@ If the default evidence directory also overlaps a worktree placement, run creati
 
 A run records its evidence directory at creation. A later change to `evidence_dir` does not retarget that run. A run recorded before this setting existed keeps resolving through `test.evidence.local_root`.
 
-For GitLab image uploads from that run directory, see [Pull request](/no-mistakes/reference/pipeline-steps/#pull-request).
+For GitLab image uploads from that run directory, see [Pull request](/no-mistakes/reference/pipeline-steps/#pr).
 
 ### test.evidence
 
 Test-step evidence storage settings.
-By default, evidence artifacts are written to `<NM_HOME>/evidence/<run-id>`. [`evidence_dir`](#evidence_dir) moves that parent for new runs. On GitHub.com/GHEC, supported image and video artifacts are also uploaded when the PR is rendered; see `attach_media` below.
+By default, evidence artifacts are written to `<NM_HOME>/evidence/<run-id>`. [`evidence_dir`](#evidence_dir) moves that parent for new runs. The publication and rendering settings below are subject to the [global evidence opt-out](#keeping-evidence-on-this-machine).
 
 |      |          |
 | ---- | -------- |
@@ -1681,6 +1738,7 @@ By default, evidence artifacts are written to `<NM_HOME>/evidence/<run-id>`. [`e
 | `test.evidence.link_base_url` | `string` | unset                    | Opt-in `http(s)` base for links to locally served evidence; see [Evidence links](#evidence-links) (global-only) |
 | `test.evidence.retention`     | `string` | `336h` (14 days)         | How long a run's evidence survives; `unlimited`/`none`/`off`/`never` or a non-positive duration disables the bound |
 | `test.evidence.max_runs`      | `int`    | `200`                    | How many run directories survive regardless of age; `0` disables the bound |
+| `test.evidence.publish`       | `bool`   | `true`                   | Set `false` to keep test evidence on this machine whatever a repository opts in to; see [Keeping evidence on this machine](#keeping-evidence-on-this-machine) (global-only) |
 
 `compact: true` preserves the compact PR Testing section. Set `compact: false` to opt into inline screenshot/GIF previews, video embeds, visible log/text blocks, individual test-command bullets, and a summary bullet. Both modes retain inspectable artifact links alongside previews when published links are available. This presentation setting does not enable uploads or evidence publication; for commit-pinned inline images, also enable `store_in_repo`.
 
@@ -1688,11 +1746,11 @@ Non-compact sections are taller and can approach GitHub's PR body size limit soo
 
 The test step always collects evidence outside the worktree, so artifacts never enter the branch under validation.
 On GitHub.com and GitHub Enterprise Cloud, image and video artifacts that pass GitHub's attach rules (png, jpg, jpeg, gif, webp, svg, mp4, mov, webm; images at most 10 MiB and videos at most 100 MiB) are uploaded to GitHub user-attachments when the PR body is rendered, unless `attach_media` is false. Setting `attach_media: false` disables uploads even when `store_in_repo: true`; evidence-branch publication and its commit-pinned links remain enabled.
-The same setting gates GitLab evidence uploads, which require explicit `attach_media: true` in global or repository config. For the GitLab Evidence section, including its behavior without uploads, see [Pull request](/no-mistakes/reference/pipeline-steps/#pull-request).
-GitHub uploads need the raw GitHub token, which the PR step reads once per PR render with `gh auth token`; when that read fails, the step logs one line and skips every remaining upload in that render instead of asking again per file. If your `gh` sits behind a credential vault or disclosure gate that prompts before it releases the token, set `attach_media: false` so the PR step never asks for it.
+The same setting gates GitLab evidence uploads, which require explicit `attach_media: true` in global or repository config. For the GitLab Evidence section, including its behavior without uploads, see [Pull request](/no-mistakes/reference/pipeline-steps/#pr).
+GitHub uploads need the raw GitHub token, which the PR step reads once per PR render with `gh auth token`. When that read fails, the step logs one line and skips every remaining upload in that render. If your credential vault prompts for the token, `attach_media: false` avoids the upload prompt unless the repository overrides it. Use the [global evidence opt-out](#keeping-evidence-on-this-machine) to prevent uploads across repositories.
 For GitHub attachments, the testing section embeds the returned image markdown or bare video URL so remote reviewers can open the media. Upload is fail-closed: any error, unsupported type, oversize file, GitHub Enterprise Server, non-GitHub forge, or GitHub App/Actions token falls back to the configured evidence presentation rather than a dead attachment URL. Published evidence retains commit-pinned links, with previews when `compact: false`; unpublished local artifacts follow [Evidence links](#evidence-links). Text artifacts remain inline or collapsible according to `compact`.
 When `store_in_repo` is true for a GitHub repository, the PR step copies that directory onto `branch` under `<dir>/<branch-slug>` in the code branch's push-target repository (the fork when fork routing is configured), pushes it, and links the artifacts from the pull request body.
-Published text files get the same home-directory redaction as the PR title and body, so a path under the operator's home is committed with that part rewritten to `~`. Before that, the run's worktree root, and any path into another run worktree under `<NM_HOME>/worktrees/<repo-id>/<run-id>`, is rewritten to `{run-worktree}` (a bare `<NM_HOME>/worktrees` or `<NM_HOME>/worktrees/<repo-id>` to `{worktrees}`), because the repo id is a hash of the local checkout path and `NM_HOME` may sit outside the home directory. Binary and visual artifacts are published as written, and the local evidence files are never changed.
+Published text files get the same home-directory redaction as the PR title and body, so a path under the operator's home is committed with that part rewritten to `~`, and so is the account segment of a Nix per-user path such as `/etc/profiles/per-user/<user>`. Before that, the run's worktree root, and any path into another run worktree under `<NM_HOME>/worktrees/<repo-id>/<run-id>`, is rewritten to `{run-worktree}` (a bare `<NM_HOME>/worktrees` or `<NM_HOME>/worktrees/<repo-id>` to `{worktrees}`), because the repo id is a hash of the local checkout path and `NM_HOME` may sit outside the home directory. Binary and visual artifacts are published as written, and the local evidence files are never changed.
 When both `attach_media` and `store_in_repo` apply, the testing section carries the user-attachments embed in addition to the commit-pinned git link.
 The branch is an orphan: it shares no history with your code branches, so evidence never reaches the default branch. Links use the evidence commit rather than the branch, so they keep resolving after later runs.
 Branch slashes become nested directories, unsafe branch characters are replaced, and an empty branch slug falls back to the run ID.
@@ -1700,8 +1758,21 @@ Branch slashes become nested directories, unsafe branch characters are replaced,
 `commit_message` supports literal text and two placeholders: `{{.Branch}}` (the code branch name) and `{{.RunID}}` (the run ID). It follows the same template restrictions, size limits, and unsafe-character rules as [`commit.fix_message`](#commitfix_message); an invalid template fails configuration loading, and a subject that fails validation at publish time leaves the evidence unpublished.
 The publisher never force-pushes. It appends to the fetched evidence-branch tip with a fast-forward push, retries one lost race, and refuses to use the run branch, default branch, or an existing branch whose tip lacks the `.no-mistakes-evidence` marker.
 Publication is also refused when the remote cannot be read or pushed, an artifact exceeds 64 MiB, a run exceeds 500 files or 256 MiB, or another writer wins the retry. The PR body then keeps its local rendering instead of adding links that would not resolve.
-Evidence-branch publication currently supports GitHub links only. On other providers, no evidence branch is pushed. GitLab image uploads are independent of these publication settings; see [Pull request](/no-mistakes/reference/pipeline-steps/#pull-request).
+Evidence-branch publication currently supports GitHub links only. On other providers, no evidence branch is pushed. GitLab image uploads are independent of `store_in_repo`. See [Pull request](/no-mistakes/reference/pipeline-steps/#pr).
 Enabling this pushes a branch to your remote, so pick a `branch` name your CI workflows do not build.
+
+#### Keeping evidence on this machine
+
+Set `test.evidence.publish: false` in your global config to keep local evidence files off pull requests even when a repository enables publication. A repository can override your global `store_in_repo: false` or `attach_media: false`, but it cannot set or override `publish`. As with [`intent.publish_intent`](#intent), `true` and an omitted key both leave the other publication settings in control.
+
+The opt-out applies to every run on this machine.
+
+- No evidence branch is pushed, and no media is uploaded to GitHub or GitLab.
+- The PR renderer omits local file citations, links generated from `link_base_url`, and inline excerpts from evidence files or artifact `content`. Only artifacts with their own HTTP or HTTPS `url` or a file in the run's head commit retain their usual presentation. A file present only in the worktree does not qualify.
+- The testing summary, verdict, scenario table, tested commands, and findings are still published as the agent wrote them, under the redaction every PR body already gets. They can still quote output or name this run's evidence directory.
+- The PR step log says what it skipped and names this setting, so a skip does not read as a failed publication.
+
+Evidence is still collected locally, and `evidence_dir`, `local_root`, `retention`, and `max_runs` work as before. Evidence that an earlier run already published stays published.
 
 #### Local storage and cleanup
 
@@ -1720,18 +1791,18 @@ Reaping runs after each finished run and again at daemon startup. An upgraded da
 
 #### Evidence links
 
-`link_base_url` is opt-in and unset by default, and unset changes nothing: PR bodies render exactly as they do today. Set it to an absolute `http` or `https` URL when you serve the evidence parent (`evidence_dir`, or `local_root` when that is unset) over HTTP yourself, for example a synced folder behind a web server with its own access control. Local evidence references then render as markdown links to `<link_base_url>/<run-id>/<file>`, mirroring the served layout `<evidence parent>/<run-id>/<file>`, so a reviewer opens a screenshot in a new tab instead of copying a local path out of the description:
+`link_base_url` is unset by default and has no effect under the [global evidence opt-out](#keeping-evidence-on-this-machine). Set it to an absolute `http` or `https` URL when you serve the evidence parent (`evidence_dir`, or `local_root` when that is unset) over HTTP yourself, for example a synced folder behind a web server with its own access control. Local evidence references then render as markdown links to `<link_base_url>/<run-id>/<file>`, mirroring the served layout `<evidence parent>/<run-id>/<file>`.
 
 - In the Testing section, each local evidence file reference (an image, binary, or over-budget artifact that was neither published nor uploaded) becomes `- Evidence: [label](<link_base_url>/<run-id>/<file>)`, on every provider and in both `compact` presentations.
 - In the scenario table, every complete reference to a file that exists under the run's evidence directory becomes a link: a name relative to that directory (nested paths and names with spaces included) or an absolute path inside it; unrelated words remain plain text, and a reference the cell already carries as a Markdown link, image, autolink, or bare URL is left exactly as written. A code span holding known evidence files renders each as a link without the backticks, preserving separators and other words; a code span without a known evidence file is left as written. Embedded transcripts retain their inline contents and gain a `Source` link in compact details or an `Evidence` link in expanded presentation.
-- For GitLab's separate `## Evidence` section, see [Pull request](/no-mistakes/reference/pipeline-steps/#pull-request).
+- For GitLab's separate `## Evidence` section, see [Pull request](/no-mistakes/reference/pipeline-steps/#pr).
 - In Testing artifact entries, `link_base_url` applies to local-file mentions under the evidence root where no remote link exists; it never overrides an explicit artifact URL, a successful upload, or a published evidence-branch link. Scenario-table references use the configured base independently of those artifact entries.
 
 `link_base_url` links evidence files in the evidence list lines, the scenario table’s Evidence column, transcript sources, and the GitLab Evidence section; free-form prose such as the testing summary, tested details, and artifact descriptions is left as written.
 
 Surrounding whitespace and trailing slashes are trimmed; an empty value disables the setting. A value that is not an absolute `http(s)` URL, contains whitespace after trimming, carries credentials, or has a query or fragment fails configuration loading, in the global file and in a pushed repository copy alike. Hosting, access control, and how long the served copy survives are yours; the pipeline never checks that a link resolves, and `retention` still bounds the local copy. The setting is global-only like `local_root`: a repository cannot choose where a PR's evidence links point, so a valid `test.evidence.link_base_url` in `.no-mistakes.yaml` is ignored.
 
-The publication fields are global defaults. Repo config can override `store_in_repo`, `attach_media`, `compact`, `dir`, and `commit_message`; it can override `branch` only through the trusted default-branch copy. `local_root`, `retention`, `max_runs`, and `link_base_url` are global-only: a repository does not get to name a filesystem path this machine's daemon writes to, set the retention budget for a directory every repository on the machine shares, or choose where a PR's evidence links point.
+The publication fields are global defaults. Repo config can override `store_in_repo`, `attach_media`, `compact`, `dir`, and `commit_message`; it can override `branch` only through the trusted default-branch copy. `local_root`, `retention`, `max_runs`, `link_base_url`, and `publish` are global-only: a repository does not get to name a filesystem path this machine's daemon writes to, set the retention budget for a directory every repository on the machine shares, choose where a PR's evidence links point, or lift the operator's refusal to publish. A repository value for `publish` is ignored.
 
 `test.evidence.retention` and `test.evidence.max_runs` also bound `<NM_HOME>/logs/<run-id>` (per-run step logs), reaped on the same cadence rather than through a second config surface for the same kind of per-run diagnostic artifact.
 
@@ -1752,7 +1823,7 @@ Local review-evaluation corpus settings for [`no-mistakes eval`](/no-mistakes/re
 
 `capture_provenance` is what makes a review pass replayable at all. It is recorded when the round is written and cannot be added afterwards, because the pinned configuration is a point-in-time snapshot, so a run reviewed with it off can never be captured later.
 
-`auto_capture` collects without any command: when an eligible run finishes, its decided review rounds become cases and fixed `ci-check` and `ci-review-bot` findings become Review false negatives. It does nothing while `capture_provenance` is off. Collection runs after the pipeline has already reported its outcome and can never change it; a failure is logged and nothing else. The [Evaluation toolkit](/no-mistakes/reference/eval/#how-cases-are-collected) owns eligibility and labeling details.
+`auto_capture` collects without any command: when an eligible run finishes, its decided review rounds become cases and fixed `ci-check`, `ci-report-only`, `ci-review-bot` and `ci-review-bot-report-only` findings become Review false negatives. It does nothing while `capture_provenance` is off. Collection runs after the pipeline has already reported its outcome and can never change it; a failure is logged and nothing else. The [Evaluation toolkit](/no-mistakes/reference/eval/#how-cases-are-collected) owns eligibility and labeling details.
 
 `max_cases` sets the retention target enforced after automatic collection. When it is exceeded the oldest unprotected cases are dropped first. A case with a replay in progress or recorded candidate replays is protected, so the corpus can remain above the target rather than invalidate a comparison you have spent tokens on. Cases from the same repository share one local object pool, so a case costs its own records plus the objects its commits introduced rather than a copy of the repository.
 

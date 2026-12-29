@@ -56,6 +56,10 @@ Fork routing currently requires both `origin` and `--fork-url` to be GitHub remo
 
 Without `--fork-url`, `init` best-effort detects the opposite (and common) fork layout `gh repo fork --clone` leaves behind - `origin` is your own fork and a separate `upstream` remote names the parent - and refuses with guidance instead of silently treating your fork as the parent, which would open PRs and bind attestations inside your fork rather than the project you're contributing to. Detection only fires with positive proof (a GitHub API answer confirming `origin` is a fork of exactly what `upstream` names) and fails open whenever it cannot get that proof - no `upstream` remote, either remote off GitHub, or `gh` unavailable/unauthenticated/offline - so it never blocks a repo that merely happens to have an unrelated `upstream` remote. Fix a refusal by pointing `origin` back at the parent and passing your fork as `--fork-url`, per [CONTRIBUTING.md](https://github.com/kunchenguid/no-mistakes/blob/main/CONTRIBUTING.md).
 
+When a fork is configured and the parent's default branch, as last fetched into your clone, has no `.no-mistakes.yaml`, `init` prints an optional [`repository_overrides`](/no-mistakes/reference/global-config/#guest-pull-requests) entry that publishes shorter pull requests for maintainers who may not use no-mistakes.
+Nothing changes unless you add the entry to `~/.no-mistakes/config.yaml`; `init` never rewrites that file for you.
+The offer is not repeated once the matching entry sets any PR publication setting. To decline it for good, set `pr.update_text: regenerate`, which is the default behavior.
+
 `--worktree-root` is for directory-scoped toolchain configuration (mise, direnv), which resolves by path ancestry and so never reaches a run worktree under `NM_HOME`.
 The flag resolves the directory, then prints the [`worktree_roots`](/no-mistakes/reference/global-config/#worktree_roots) entry to add to `~/.no-mistakes/config.yaml`; the global config is hand-maintained, so `init` never rewrites it for you.
 When the file already has a `worktree_roots:` block, `init` prints just the entry line to add under it - a second `worktree_roots:` key would make the config unparseable and stop the daemon.
@@ -265,7 +269,7 @@ submission, `axi run` refuses a daemon that cannot honor the selector.
 `--base-branch` is persisted on the run and honored after resume; the [Pipeline Steps scope rules](/no-mistakes/reference/pipeline-steps/) own its integration and change-scoping behavior.
 Reattaching with a `--base-branch` that differs from the active run's stored target is refused rather than silently discarded; omit the flag to reattach, or abort the active run first.
 `--no-publish-intent` is likewise persisted on the run, and reattaching with it against an active run started without it is refused rather than silently discarded; omit the flag to reattach, or abort the active run first.
-Before starting a run that may omit the section (this flag set, the global `intent.publish_intent` default `false`, or a global config that cannot be read), `axi run` probes the running daemon for the capability and refuses to start anything when that daemon is too old to honor it (an older daemon would silently drop the field, never read the global default, and publish); restart the daemon with the current binary. Only a run that cannot omit (flag unset, global default `true`) may reuse an older daemon. `rerun` always probes, because it inherits omission from the selected prior run and only the daemon knows that selection.
+Before starting a run that may omit the section (this flag set, an `intent.publish_intent: false` that applies to the repository in your global config, or a global config that cannot be read), `axi run` probes the running daemon for the capability and refuses to start anything when that daemon is too old to honor it (an older daemon would silently drop the field, never read the configured default, and publish); restart the daemon with the current binary. Only a run that cannot omit (flag unset, and no `publish_intent: false` that applies to it) may reuse an older daemon. `rerun` always probes, because it inherits omission from the selected prior run and only the daemon knows that selection.
 Under the flag the PR-drafting turns receive no intent text at all and draft from the diff and commit messages only; every other step prompt keeps the full intent.
 For profile reattachment rules, see [per-run Pi profiles](/no-mistakes/reference/global-config/#per-run-pi-profiles) and [per-run reviewer profiles](/no-mistakes/reference/global-config/#per-run-reviewer-profiles).
 
@@ -273,7 +277,7 @@ For profile reattachment rules, see [per-run Pi profiles](/no-mistakes/reference
 
 `--closes` declares an issue the PR fully resolves, so merging the PR closes it through the forge's native closing keywords. Repeat it for each issue. A value is a same-repository issue number (`--closes 95`) or a project-qualified reference (`--closes owner/repo#95`, or `--closes group/subgroup/repo#95` for a GitLab project nested under subgroups); anything else, including `#95`, is rejected before a run starts. References are deduplicated case-insensitively and rendered in a deterministic order, one `Closes` line each, in the PR body's `## Issues` section (see the [PR step](/no-mistakes/reference/pipeline-steps/#pr)).
 
-`--closes` is the only way to request closure. Without it, no-mistakes never adds or infers a closing reference from the intent, commit messages, branch name, or linked issues: a PR may be partial work, so use ordinary references in your own text for that. The [PR step](/no-mistakes/reference/pipeline-steps/#pr) documents generated-text closure protection, author-preserved text, and the limits for custom GitLab patterns, PR titles, and commit messages.
+`--closes` is the only way to request closure. Without it, no-mistakes never adds or infers a closing reference from the intent, commit messages, branch name, or linked issues: a PR may be partial work, so use ordinary references in your own text for that. The opt-in [`pr.warn_missing_closes`](/no-mistakes/reference/global-config/#guest-pull-requests) setting warns when a run mentions an issue without this flag; it adds nothing itself. The [PR step](/no-mistakes/reference/pipeline-steps/#pr) documents generated-text closure protection, author-preserved text, and the limits for custom GitLab patterns, PR titles, and commit messages.
 
 The references are persisted on the run and survive daemon restarts, fix rounds, rebases, and that run's PR-body refreshes; `no-mistakes rerun` inherits them, and its own `--closes` adds to them. They can also be passed on a plain gate push as repeated `-o no-mistakes.closes=<ref>` push options; a gate push without them starts a run with none, and its PR-body refresh drops the `## Issues` section. Reattaching with `--closes` adds references to the active run until its PR body has been composed; after that the request is refused with an explicit error rather than reported as applied. Before starting a run with `--closes`, `axi run` refuses a running daemon too old to honor it, and rejects `--closes` combined with `--skip pr` as a usage error; a run whose PR step is skipped any other way fails at that step instead (see the [PR step](/no-mistakes/reference/pipeline-steps/#pr)).
 
@@ -292,7 +296,8 @@ That refusal returns the complete structured state and its `continue_active_run`
 Reattaching to an in-flight run can proceed while the daemon is already running even if the global config file has become invalid, but starting a fresh run still requires valid global config.
 Starting a fresh run also requires a runnable effective pipeline agent.
 If the configured native agent or ACP runner is unavailable, the run fails before any pipeline step starts instead of reporting command-only validation as a passed gate.
-With `--yes`, `axi run` treats both `action: auto-fix` and `action: ask-user` findings as standing consent for the pipeline to fix them by selecting every finding, then accepts the resulting fix review.
+With `--yes`, `axi run` treats both `action: auto-fix` and `action: ask-user` findings as standing consent for the pipeline to fix them by selecting every finding except a report-only one, then accepts the resulting fix review unless it holds a report-only finding.
+A failure reported as report-only, meaning its check is in [`ci.report_only_checks`](/no-mistakes/reference/repo-config/#cireport_only_checks) and GitHub does not require it, is the exception: `--yes` never selects it. Beside a fix of the other findings, the report-only one stays open and is not recorded as declined. `--yes` never approves a gate that holds one: it stays parked for an explicit response, at a fix review and after the one fix too. A listed check that is required, or that has no answer, keeps the normal handling.
 Gates with no findings or only `action: no-op` findings are approved as-is, and each step is fixed at most once so unresolved findings do not loop forever.
 The [`protected_paths` refusal rules](/no-mistakes/reference/repo-config/#protected_paths) are an exception to this automatic handling.
 So is an open [review question](/no-mistakes/concepts/review-conversation/), which is settled by an answer rather than by a verdict, and a review question history that cannot be read end to end: `--yes` stands aside at both instead of selecting findings.
@@ -353,7 +358,7 @@ A different nonce creates a distinct run rather than reattaching to a same-head 
 The up-to-date-push fallback preserves the latest same-head run's PR URL unless its recorded PR state is closed or merged, including when an explicit `--base-branch` retargets that PR.
 An explicit `--base-branch` is persisted on creation and must match the stored per-run base on replay; omitting it on replay preserves the stored base.
 A supplied `--pr-title` or `--pr-body-file` is bound the same way: a replay must supply the same text as the run, or none when the run has none.
-A replay that adds `--no-publish-intent` against a run bound to publish the section is refused for the same reason; the stored omit decision folds in the global [`intent.publish_intent`](/no-mistakes/reference/global-config/#intent) default at creation, so a replay without the flag still matches a run whose row omits publication.
+A replay that adds `--no-publish-intent` against a run bound to publish the section is refused for the same reason; the stored omit decision folds in any applicable [`intent.publish_intent: false`](/no-mistakes/reference/global-config/#intent) from your global config at creation, so a replay without the flag still matches a run whose row omits publication.
 For profile matching on replay and receipt claims, see [per-run Pi profiles](/no-mistakes/reference/global-config/#per-run-pi-profiles) and [per-run reviewer profiles](/no-mistakes/reference/global-config/#per-run-reviewer-profiles).
 A conflicting claim does not consume the first `created` disposition.
 Without the two proof flags, ordinary reattachment is unchanged, and historical runs without a nonce are not adopted into a proof binding.
@@ -398,7 +403,7 @@ Finding IDs are trimmed before validation. Missing or repeated gate finding IDs 
 
 A user-authored addition that collides with existing finding content is retained instead of being silently dropped. A matching non-user `no-op` can be replaced by the user record; collisions with blocking or other user-authored records keep both records. Its normalized ID, action, and instructions stay attached to the record sent to the fixer.
 
-Every successful fix response echoes what it recorded in a `recorded:` object: `fixed` (the findings selected, including `--add-finding` items under their normalized IDs), `ignored` (the findings explicitly declined), and `kept` (the gate findings omitted that a previous response for this step had already decided). A finding the restored decision dispatched is reported under `fixed`, not also under `kept`. Approve, skip, and abort emit no disposition echo. They are not decision-free: a nonempty gate they resolve is recorded as a decline round, which is what later rounds read as `user_chose_to_ignore`. `--yes` resolution is unchanged: it selects every current finding.
+Every successful fix response echoes what it recorded in a `recorded:` object: `fixed` (the findings selected, including `--add-finding` items under their normalized IDs), `ignored` (the findings explicitly declined), and `kept` (the gate findings omitted that a previous response for this step had already decided, and report-only findings an unattended response leaves open). A finding the restored decision dispatched is reported under `fixed`, not also under `kept`. Approve, skip, and abort emit no disposition echo. They are not decision-free: a nonempty gate they resolve is recorded as a decline round, which is what later rounds read as `user_chose_to_ignore`. `--yes` selects every current finding except a report-only one.
 
 `--action complete-coverage` continues a Review gate under the [coverage continuation rules](/no-mistakes/reference/pipeline-steps/#coverage-continuation).
 It refuses `--yes`, `--findings`, `--ignore`, `--instructions`, `--instructions-file`, `--add-finding`, `--add-finding-file`, and `--reason`.
@@ -573,9 +578,13 @@ That recovery re-reads the live target, anchors the superseded pipeline head und
 
 ### Published-rebase gate recovery
 
-A custody-returned branch can later be rebased and force-with-lease pushed to its configured target. Its local head then diverges from the preserved gate lane, so an ordinary gate push correctly rejects it as non-fast-forward. Status reports `state: custody_returned`, `relation: diverged`, and `next_action.code: adopt_published` instead of directing another rejected `axi run`.
+A custody-returned branch can later be rebased and force-with-lease pushed to its configured target. Its local head then diverges from the preserved gate lane, so an ordinary gate push correctly rejects it as non-fast-forward. When that lane qualifies for adoption, status reports `state: custody_returned`, `relation: diverged`, and `next_action.code: adopt_published` instead of directing another rejected `axi run`.
 
-`axi sync --adopt-published` is the explicit recovery. It requires a clean exact checked-out branch, the same recovered lane at its recorded preserved head, and a live configured push target whose branch exactly equals local `HEAD`. It fetches that verified object into the local gate, preserves the old gate head under the run's recovery ref, then compare-and-swaps only the current lane. It never pushes to the configured target or changes the worktree. A missing, changed, or different target head, a changed gate lane, or changed local assumptions refuses without replacing the lane.
+`axi sync --adopt-published` is the explicit recovery. It requires a clean exact checked-out branch, a gate lane at either the run's recorded preserved head or its exact submitted head, and a live configured push target whose branch exactly equals local `HEAD`. It fetches that verified object into the local gate, keeps the preserved head under `refs/no-mistakes/recover/<run>` and a replaced submitted head under `refs/no-mistakes/recover-gate/<run>`, then compare-and-swaps only the current lane. It never pushes to the configured target or changes the worktree. A missing, changed, or different target head, a changed gate lane, or changed local assumptions refuses without replacing the lane.
+
+The lane is at the submitted head when a run created commits but ended before its first push and you kept your local branch at that head with `--recover --keep-local`. If the lane is at any other head that the local head does not fast-forward, for example after you rebase commits you kept, adoption does not apply. Status reports `safety: gate_lane_run_reconciles` with `next_action.code: run_pipeline`, and `axi sync --check` exits `0`. The fresh run archives and replaces that lane when its work survives in the local head, and otherwise refuses without changing the lane. The note names the lane head and the Git command to inspect it with if the run refuses.
+
+If the gate lane cannot be read, or an existing recovery ref conflicts with a head adoption must preserve, status reports `safety: blocked_gate_lane_not_adoptable` with `next_action.code: inspect_and_reconcile_manually` and a note naming the problem or the conflicting ref, and `axi sync --check` exits `1`. If the gate has no lane for the branch, or the lane is an ancestor of the local head, nothing is stale, so status offers `run_pipeline` and the fresh run creates or fast-forwards the lane. Status does not contact the push target, so adoption can still refuse until the local head is published there.
 
 ### Custody recovery
 
@@ -681,7 +690,7 @@ Each round has these fields:
 - `selection_source`: the recorded source (`user`, `auto_fix`, or `user_declined`), or `null`.
   An automatic selection does not mean the user declined the remaining findings.
   `user_declined` does not distinguish approve, skip, and abort; this export does not infer a verdict or whether a fix succeeded.
-- `response_origin`: the recorded caller classification (`interactive`, `auto_yes`, or `unknown`). `auto_yes` covers both `axi run --yes` and TUI yolo responses.
+- `response_origin`: the recorded caller classification (`interactive`, `auto_yes`, or `unknown`).
 - `user_findings`: the merged finding array dispatched after user edits or additions, or `null` when absent.
 - `fix_summary`: the recorded fix result, or `null` when absent.
 - `duration_ms` and `created_at`: recorded duration in milliseconds and creation time in Unix seconds.
@@ -859,9 +868,9 @@ otherwise it performs fresh intent inference. `--intent` supplies a new canonica
 explicit intent in either case. Inherited intent keeps distinct rerun provenance;
 an override is recorded as newly supplied explicit intent, while fresh inference
 records the transcript source. Omission of the generated Intent section is always
-inherited from the selected prior run; `--no-publish-intent` and the global
-[`intent.publish_intent`](/no-mistakes/reference/global-config/#intent)
-default can only add omission, never remove it. If another run is active on that branch, rerun
+inherited from the selected prior run; `--no-publish-intent` and an applicable
+[`intent.publish_intent: false`](/no-mistakes/reference/global-config/#intent)
+in your global config can only add omission, never remove it. If another run is active on that branch, rerun
 cancels it before starting over. Treat rerun as a between-runs action after a
 failed or cancelled outcome; use `axi run` for separate local fixes, and do not
 use rerun to bypass a gate. When the run failed only because an agent invocation
@@ -1001,11 +1010,8 @@ parked. Round creation is not a park or response timestamp. The run's
 `awaiting_agent_since` is only its current park stamp, and `parked_ms` is an
 aggregate across waits. Neither reconstructs earlier gates.
 
-`response_origin` records `interactive`, `auto_yes`, or `unknown` as stored;
-`auto_yes` covers both `axi run --yes` and TUI yolo responses. It
-does not identify a person. The daemon refuses an `auto_yes` approve or fix at a
-CI gate that needs an explicit Copilot request decision, so that gate stays
-parked until an interactive response. `selection_source` is separate and can be `user`,
+`response_origin` records `interactive`, `auto_yes`, or `unknown` as stored. It
+does not identify a person. `selection_source` is separate and can be `user`,
 `user_declined`, `auto_fix`, or `null`. `user_declined` does not prove human action
 or distinguish approve, skip and abort. `selected_finding_ids: []` records an
 explicit empty selection, while `null` means no stored selection.
@@ -1121,7 +1127,7 @@ no-mistakes daemon start
 no-mistakes daemon start --force
 ```
 
-Prefers the managed service path and falls back to a detached daemon if service install or startup is unavailable or fails. If the daemon is already running, the command refreshes a stale macOS `launchd` or Linux `systemd` service definition and restarts through the managed service; if the definition is unchanged, it reports that the daemon is already running. That restart passes the same active-run guard as `daemon restart`, so `--force` is needed to refresh a definition while pipeline runs are active. [Daemon & Worktrees](/no-mistakes/concepts/daemon/#starting-and-stopping) owns the active-run guard, the scope of `--force`, and the startup readiness, timeout, fallback cleanup, and singleton lifecycle details.
+Prefers the managed service path and falls back to a detached daemon if service install or startup is unavailable or fails; [`daemon.service_manager: never`](/no-mistakes/reference/global-config/#daemonservice_manager) skips the service entirely. If the daemon is already running, the command refreshes a stale macOS `launchd` or Linux `systemd` service definition and restarts through the managed service; if the definition is unchanged, it reports that the daemon is already running. That restart passes the same active-run guard as `daemon restart`, so `--force` is needed to refresh a definition while pipeline runs are active. [Daemon & Worktrees](/no-mistakes/concepts/daemon/#starting-and-stopping) owns the active-run guard, the scope of `--force`, and the startup readiness, timeout, fallback cleanup, and singleton lifecycle details.
 
 ## no-mistakes daemon stop
 

@@ -213,6 +213,45 @@ func SetupGitRepo(t *testing.T) (string, string, string) {
 	return dir, gitRepoTemplate.baseSHA, gitRepoTemplate.headSHA
 }
 
+var migratedDB = sync.OnceValues(func() ([]byte, error) {
+	dir, err := os.MkdirTemp("", "db-template-*")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(dir)
+	path := filepath.Join(dir, "template.db")
+	database, err := db.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	// Closing the only connection folds the WAL back into the main file, so
+	// the main file alone is the whole database.
+	if err := database.Close(); err != nil {
+		return nil, err
+	}
+	return os.ReadFile(path)
+})
+
+// OpenTestDB opens a private copy of an already migrated database, because
+// migrating an empty file costs about 0.2s per test under the race detector.
+func OpenTestDB(t *testing.T) *db.DB {
+	t.Helper()
+	template, err := migratedDB()
+	if err != nil {
+		t.Fatalf("build template database: %v", err)
+	}
+	path := filepath.Join(t.TempDir(), "test.db")
+	if err := os.WriteFile(path, template, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	database, err := db.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { database.Close() })
+	return database
+}
+
 // newTestContext creates a StepContext for testing with optional config overrides.
 func NewTestContext(t *testing.T, ag agent.Agent, workDir, baseSHA, headSHA string, cmds config.Commands) *pipeline.StepContext {
 	t.Helper()
@@ -235,13 +274,6 @@ func NewTestContext(t *testing.T, ag agent.Agent, workDir, baseSHA, headSHA stri
 		}
 	}
 
-	dbPath := filepath.Join(t.TempDir(), "test.db")
-	database, err := db.Open(dbPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { database.Close() })
-
 	return &pipeline.StepContext{
 		Ctx:  context.Background(),
 		Run:  &db.Run{ID: "run-1", RepoID: "repo-1", Branch: "refs/heads/feature", HeadSHA: headSHA, BaseSHA: baseSHA},
@@ -253,7 +285,7 @@ func NewTestContext(t *testing.T, ag agent.Agent, workDir, baseSHA, headSHA stri
 		WorkDir:     workDir,
 		Agent:       ag,
 		Config:      &config.Config{Agent: types.AgentClaude, Commands: cmds},
-		DB:          database,
+		DB:          OpenTestDB(t),
 		Log:         func(s string) {},
 		LogChunk:    func(s string) {},
 		LogFile:     func(s string) {},

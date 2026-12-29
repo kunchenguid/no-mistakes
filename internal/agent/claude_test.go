@@ -1163,6 +1163,13 @@ func TestClaudeStdinHelper(t *testing.T) {
 		for {
 			time.Sleep(time.Second)
 		}
+	case "replay":
+		stream, err := os.ReadFile(os.Getenv("NM_CLAUDE_STDIN_FIXTURE"))
+		if err != nil {
+			os.Exit(6)
+		}
+		_, _ = os.Stdout.Write(stream)
+		os.Exit(0)
 	case "replay-then-fail":
 		if fixture := os.Getenv("NM_CLAUDE_STDIN_FIXTURE"); fixture != "" {
 			stream, err := os.ReadFile(fixture)

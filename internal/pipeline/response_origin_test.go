@@ -149,14 +149,18 @@ func testAutomaticCopilotRefusal(t *testing.T, id, wantHelp string) {
 		if action == types.ActionFix {
 			ids = []string{id}
 		}
-		_, err := exec.RespondWithOverrides(types.StepCI, action, ids, nil, nil, nil, "", ResponseOptions{Origin: types.ResponseOriginAutoYes})
-		var refusal *RespondRefusal
-		if !errors.As(err, &refusal) {
-			t.Fatalf("automatic %s settled a Copilot decision: %v", action, err)
-		}
-		// Only the cap finding lets Fix authorize one more request.
-		if got := strings.Contains(refusal.Help, "allow one more request"); got != (wantHelp != "") {
-			t.Fatalf("help for %s = %q, offers extra request = %v", id, refusal.Help, got)
+		// `--yes` records auto_yes and TUI yolo records interactive; both mark
+		// themselves unattended.
+		for _, origin := range []types.ResponseOrigin{types.ResponseOriginAutoYes, types.ResponseOriginInteractive} {
+			_, err := exec.RespondWithOverrides(types.StepCI, action, ids, nil, nil, nil, "", ResponseOptions{Origin: origin, Unattended: true})
+			var refusal *RespondRefusal
+			if !errors.As(err, &refusal) {
+				t.Fatalf("automatic %s (%s) settled a Copilot decision: %v", action, origin, err)
+			}
+			// Only the cap finding lets Fix authorize one more request.
+			if got := strings.Contains(refusal.Help, "allow one more request"); got != (wantHelp != "") {
+				t.Fatalf("help for %s = %q, offers extra request = %v", id, refusal.Help, got)
+			}
 		}
 	}
 	if _, err := exec.RespondWithOverrides(types.StepCI, types.ActionApprove, nil, nil, nil, nil, "", ResponseOptions{Origin: types.ResponseOriginInteractive}); err != nil {

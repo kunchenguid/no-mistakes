@@ -113,6 +113,7 @@ func newInitCmd() *cobra.Command {
 				if legacy := skill.Vendored(repo.WorkingPath); len(legacy) > 0 {
 					fmt.Fprintf(w, "  %s  %s\n", sDim.Render("  note"), sDim.Render("vendored skill copy ("+strings.Join(legacy, ", ")+") is no longer needed and can be removed"))
 				}
+				offerGuestPRProfile(cmd.Context(), w, p, repo)
 				fmt.Fprintln(w)
 				fmt.Fprintf(w, "  %s\n", sDim.Render("Push through the gate with:"))
 				fmt.Fprintf(w, "  %s\n", sBold.Render("git push no-mistakes <branch>"))

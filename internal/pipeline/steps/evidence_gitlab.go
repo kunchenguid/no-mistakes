@@ -25,7 +25,7 @@ type gitlabEvidenceUploader interface {
 // section. GitLab only. A later render strips the previous section and writes
 // this one again, reusing an upload when the file hash was already sent.
 //
-// With test.evidence.link_base_url set, every entry names its file as a link
+// With an effective evidenceLinkBase, every entry names its file as a link
 // under that base (evidence_links.go, shared with the Testing section). When
 // uploads are off, that is the whole entry: the section lists the run's
 // images as links and nothing leaves the machine. When uploads are on, the
@@ -164,6 +164,9 @@ func (s *PRStep) resolveGitlabUploader(sctx *pipeline.StepContext, provider scm.
 func gitlabEvidenceUploadEnabled(sctx *pipeline.StepContext) (bool, string) {
 	if sctx == nil || sctx.Config == nil {
 		return false, "no configuration available for media attachments"
+	}
+	if sctx.Config.Test.Evidence.PublishDisabled {
+		return false, evidencePublishDisabledReason
 	}
 	if !sctx.Config.Test.Evidence.GitLabAttachMedia {
 		return false, "test.evidence.attach_media is disabled"

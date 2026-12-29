@@ -74,7 +74,7 @@ func TestBranchSyncActionRefreshesBeforeConfirmationAndAppliesThroughSharedPath(
 func TestLocalBranchStatusIsCompactAndOnlyOffersEligibleAction(t *testing.T) {
 	state := branchsync.State{State: branchsync.StateBehind, Safety: "refresh_required"}
 	view := stripANSI(renderLocalBranchStatus(&state, false, 80))
-	if !strings.Contains(view, "Safe fast-forward available after refresh") || !strings.Contains(view, "u sync branch") {
+	if !strings.Contains(boxText(view), "Safe fast-forward available after refresh") || !strings.Contains(view, "u sync branch") {
 		t.Fatalf("behind view:\n%s", view)
 	}
 	state.State = branchsync.StateDiverged
@@ -89,7 +89,7 @@ func TestLocalBranchStatusIsCompactAndOnlyOffersEligibleAction(t *testing.T) {
 	}
 	state.Safety = branchsync.SafetySafeEquivalentAdvance
 	view = stripANSI(renderLocalBranchStatus(&state, false, 80))
-	if !strings.Contains(view, "represented in the live pipeline head") || strings.Contains(view, "No automatic reconciliation") {
+	if !strings.Contains(boxText(view), "represented in the live pipeline head") || strings.Contains(boxText(view), "No automatic reconciliation") {
 		t.Fatalf("equivalent live view:\n%s", view)
 	}
 }
@@ -194,7 +194,7 @@ func TestRecoverableCustodyActionFlowsThroughConfirmationAndRecoverService(t *te
 
 	view := stripANSI(renderLocalBranchStatus(m.branchSync, false, 80))
 	for _, want := range []string{"preserved in the local gate", "Recover custody", "u recover custody"} {
-		if !strings.Contains(view, want) {
+		if !strings.Contains(view, want) && !strings.Contains(boxText(view), want) {
 			t.Errorf("recoverable status missing %q:\n%s", want, view)
 		}
 	}
@@ -372,12 +372,45 @@ func TestActivePipelineOwnedStateOffersNoRecoveryAction(t *testing.T) {
 		return branchsync.State{}
 	}
 	view := stripANSI(renderLocalBranchStatus(m.branchSync, false, 80))
-	if strings.Contains(view, "recover") || !strings.Contains(view, "Do not make follow-up commits") {
+	if strings.Contains(view, "recover") || !strings.Contains(boxText(view), "Do not make follow-up commits") {
 		t.Fatalf("active pipeline_owned view:\n%s", view)
 	}
 	nextModel, cmd := m.handleKey(keyMsg("u"))
 	m = nextModel.(Model)
 	if cmd != nil || m.recoverConfirm || m.syncConfirm {
 		t.Fatalf("u acted on an active pipeline_owned state: %#v", m)
+	}
+}
+
+func TestReturnedCustodyWithLaneWorkIsNotAnError(t *testing.T) {
+	for _, recovered := range []bool{true, false} {
+		m := NewModel("socket", nil, &ipc.RunInfo{ID: "run-1", Branch: "feature", Status: types.RunCancelled})
+		next, _ := m.Update(syncAppliedMsg{state: branchsync.State{
+			State: branchsync.StateCustodyReturned, Safety: branchsync.SafetyGateLaneNotAdoptable, Recovered: recovered, Error: "lane moved",
+		}})
+		if got := next.(Model).err; (got == nil) != recovered {
+			t.Errorf("recovered=%v error = %v", recovered, got)
+		}
+	}
+}
+
+func TestCustodyReturnedStatusFitsTerminalAndNamesGateLaneWork(t *testing.T) {
+	const width = 80
+	for safety, wants := range map[string][]string{
+		"custody_returned":                     {"the branch is yours", "Start a fresh run when ready."},
+		"recovery_required":                    {"`no-mistakes axi sync --adopt-published`", "before a fresh run."},
+		branchsync.SafetyGateLaneNotAdoptable:  {"cannot adopt this head", "`no-mistakes axi sync --check`", "before a fresh run."},
+		branchsync.SafetyGateLaneRunReconciles: {"holds a different head", "A fresh run reconciles it or refuses without losing work."},
+	} {
+		t.Run(safety, func(t *testing.T) {
+			state := branchsync.State{State: branchsync.StateCustodyReturned, Safety: safety}
+			view := stripANSI(renderLocalBranchStatus(&state, false, width))
+			requireBoxFits(t, view, width)
+			for _, want := range wants {
+				if !strings.Contains(boxText(view), want) {
+					t.Errorf("status missing %q:\n%s", want, view)
+				}
+			}
+		})
 	}
 }

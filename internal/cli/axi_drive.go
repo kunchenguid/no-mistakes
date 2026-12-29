@@ -380,7 +380,18 @@ func runAxiRunWithPRText(cmd *cobra.Command, autoYes bool, skipSteps []types.Ste
 	if env.globalConfigErr != nil {
 		globalCfg = nil
 	}
-	if err := requireDaemonHonorsOmitIntent(env.client, omitIntent, globalCfg); err != nil {
+	// The daemon matches repository_overrides against the selected integration
+	// remote. One that does not resolve leaves the matching entry unknown, like
+	// an unreadable config; validateAxiRunBaseBranch reports the error.
+	prRepo := env.repo
+	if destination, err := integration.ResolveRequest(ctx, "."); err != nil {
+		globalCfg = nil
+	} else if destination != nil {
+		selected := *env.repo
+		selected.UpstreamURL = destination.URL
+		prRepo = &selected
+	}
+	if err := requireDaemonHonorsOmitIntent(env.client, omitIntent, globalCfg, prRepo.UpstreamURL); err != nil {
 		return emitError(cmd, 2, err.Error())
 	}
 	// Same reasoning: an older daemon would drop closing_issue_refs silently
@@ -536,6 +547,9 @@ func runAxiRunWithPRText(cmd *cobra.Command, autoYes bool, skipSteps []types.Ste
 					fmt.Fprintf(cmd.ErrOrStderr(), "release unowned verification plan capture: %v\n", err)
 				}
 			}()
+		}
+		if len(closesIssues) == 0 && !slices.Contains(skipSteps, types.StepPR) {
+			warnMissingCloses(ctx, cmd.ErrOrStderr(), globalCfg, prRepo, branch, intent, prText.Body)
 		}
 		var err error
 		if launchNonce != "" {
@@ -1310,8 +1324,9 @@ func emitLaunchReceipt(cmd *cobra.Command, receipt ipc.LaunchReceipt) {
 // at the first gate so the caller can surface it for a human/agent decision.
 //
 // Auto-resolution means "agree to fix every finding": a gate with actionable
-// findings is fixed (every finding selected), and the resulting fix_review is
-// accepted; gates with only non-actionable findings are approved. Each step is
+// findings is fixed (every finding but a report-only CI check selected), and the resulting fix_review is
+// accepted; gates with only non-actionable findings are approved. A gate that
+// holds a report-only check is never approved. Each step is
 // fixed at most once so a finding the fix cannot clear converges to an approval
 // instead of looping forever. Protected-path and Test unvalidated-work refusals
 // always return their gate for an explicit response, including under --yes, as
@@ -1411,19 +1426,32 @@ func driveRunScoped(ctx context.Context, progress io.Writer, client *ipc.Client,
 				fmt.Fprintf(progress, "%s: the Copilot review request requires an explicit response; --yes leaves this gate parked\n", gate.Name)
 				return run, false, nil
 			}
-			gateKey := gate.Name + "\x00" + gate.Status
+			// The round count tells a re-park after a new observation from a
+			// duplicate event for the gate just answered.
+			gateKey := fmt.Sprintf("%s\x00%s\x00%d", gate.Name, gate.Status, gate.RoundCount)
 			if pendingGate == gateKey {
 				// Duplicate or delayed events can race persistence after a response.
 				// Keep waiting for an authoritative transition rather than answering
 				// the same gate twice.
 				continue
 			}
-			action, findingIDs := gateResolution(gate, fixedSteps[gate.Name])
-			if action == types.ActionFix {
-				fixedSteps[gate.Name] = true
+			action, findingIDs, ignoreIDs := gateResolution(gate, fixedSteps[gate.Name])
+			if action == "" {
+				fmt.Fprintf(progress, "%s: a report-only check is failing; --yes leaves this gate awaiting a response\n", gate.Name)
+				return run, false, nil
 			}
-			if _, err := sendRespond(client, runID, types.StepName(gate.Name), action, findingIDs, nil, nil, nil, "", types.ResponseOriginAutoYes); err != nil {
+			result, err := sendRespond(client, runID, types.StepName(gate.Name), action, findingIDs, ignoreIDs, nil, nil, "", types.ResponseOriginAutoYes)
+			if err != nil && len(result.DeclinedEarlierFix) > 0 {
+				// A recovered gate keeps a fix chosen before the daemon
+				// stopped, so those findings are omitted, never declined.
+				ignoreIDs = slices.DeleteFunc(ignoreIDs, func(id string) bool { return slices.Contains(result.DeclinedEarlierFix, id) })
+				result, err = sendRespond(client, runID, types.StepName(gate.Name), action, findingIDs, ignoreIDs, nil, nil, "", types.ResponseOriginAutoYes)
+			}
+			if err != nil {
 				return nil, false, fmt.Errorf("auto-resolve %s: %w", gate.Name, err)
+			}
+			if action == types.ActionFix && !result.NothingDispatched {
+				fixedSteps[gate.Name] = true
 			}
 			pendingGate = gateKey
 			continue
@@ -1452,29 +1480,44 @@ func ciReadyToMerge(rv runView) bool {
 
 // gateResolution decides how --yes answers an approval gate. A gate with
 // actionable findings (anything other than purely informational "no-op") is
-// fixed with every finding selected, unless this step was already fixed once -
+// fixed with every eligible finding selected, unless this step was already fixed once -
 // in which case the gate is approved so the run converges instead of looping on
 // a finding the fix cannot clear. Gates with only non-actionable findings, no
 // findings, or actionable findings that carry no IDs (which a fix would resolve
-// to zero selections) are approved.
-func gateResolution(gate stepView, alreadyFixed bool) (types.ApprovalAction, []string) {
-	if alreadyFixed || gate.Status == string(types.StepStatusFixReview) {
-		return types.ActionApprove, nil
+// to zero selections) are approved. Report-only CI checks are left out of both
+// the decision and the selection (types.ForUnattendedFix); a fix lists them as
+// ignored, which the daemon keeps open. A gate that holds one is never
+// approved: the empty action leaves it for a person.
+func gateResolution(gate stepView, alreadyFixed bool) (types.ApprovalAction, []string, []string) {
+	all, err := types.ParseFindingsJSON(gate.FindingsJSON)
+	approve := types.ActionApprove
+	if types.HasReportOnly(all) {
+		approve = ""
 	}
-	parsed, err := types.ParseFindingsJSON(gate.FindingsJSON)
+	if alreadyFixed || gate.Status == string(types.StepStatusFixReview) {
+		return approve, nil, nil
+	}
+	parsed := types.ForUnattendedFix(all)
 	if err != nil || !types.HasActionableFindings(parsed) {
-		return types.ActionApprove, nil
+		return approve, nil, nil
 	}
 	ids := make([]string, 0, len(parsed.Items))
-	for _, f := range parsed.Items {
-		if f.ID != "" {
+	// A fix response must account for every finding the gate shows, so the
+	// report-only ones go along as ignored. The daemon records no decline for them.
+	var declined []string
+	for _, f := range all.Items {
+		switch {
+		case f.ID == "":
+		case types.IsReportOnlyCategory(f.Category):
+			declined = append(declined, f.ID)
+		default:
 			ids = append(ids, f.ID)
 		}
 	}
 	if len(ids) == 0 {
-		return types.ActionApprove, nil
+		return approve, nil, nil
 	}
-	return types.ActionFix, ids
+	return types.ActionFix, ids, declined
 }
 
 // gateIdentity identifies the exact park a wait is leaving: the parked step's
@@ -1530,6 +1573,7 @@ func getRunInfo(ctx context.Context, socketPath, runID string) (*ipc.RunInfo, er
 func sendRespond(client *ipc.Client, runID string, step types.StepName, action types.ApprovalAction, findingIDs, ignoreFindingIDs []string, instructions map[string]string, added []types.Finding, approvalReason string, origin types.ResponseOrigin, coverage ...*ipc.CoverageBinding) (ipc.RespondResult, error) {
 	params := &ipc.RespondParams{
 		Origin:           origin,
+		Unattended:       origin == types.ResponseOriginAutoYes,
 		RunID:            runID,
 		Step:             step,
 		Action:           action,

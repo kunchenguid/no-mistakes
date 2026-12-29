@@ -12,8 +12,8 @@ import (
 	"github.com/kunchenguid/no-mistakes/internal/reviewqa"
 )
 
-// evidenceLinks describes a published evidence commit well enough to turn a
-// local artifact path into a stable PR link.
+// evidenceLinks carries either a published commit for stable PR links or
+// an explicit refusal to publish. Only the latter forbids local fallback.
 type evidenceLinks struct {
 	// blobBase and rawBase are the provider URL prefixes for the evidence
 	// COMMIT, not the branch: a later run may overwrite the same paths at the
@@ -27,15 +27,44 @@ type evidenceLinks struct {
 	dir string
 	// files is the set of published paths relative to root (slash separated).
 	files map[string]bool
+	// withheld prevents the renderer from citing or embedding local evidence.
+	withheld bool
+	// fileInHead reports whether the run's head commit has a repository path.
+	// Such a file is public with the branch, so a withheld body may still link
+	// it; a file only in the worktree can be evidence and is left out.
+	fileInHead func(string) bool
 }
 
-// publishRunEvidence copies this run's evidence directory onto the repository's
-// orphan evidence branch and returns the links the PR body should use. It
-// returns nil whenever evidence is not opted in, there is nothing to publish,
-// or publication failed. The renderer then omits evidence-branch links that
-// would not resolve; it may still use an uploaded media attachment, otherwise
-// the artifact keeps its local-path rendering.
+// evidencePublishDisabledReason is what the step log gives for every surface
+// the opt-out skips, so a skip is not read as a failed publication.
+const evidencePublishDisabledReason = "global test.evidence.publish is false"
+
+func (e *evidenceLinks) isWithheld() bool {
+	return e != nil && e.withheld
+}
+
+// publishRunEvidence publishes to the orphan evidence branch when enabled.
+// Check the operator's opt-out before any nil return. A nil result means
+// there is no evidence commit and permits the usual artifact fallbacks,
+// even when the repository never requested branch publication.
 func publishRunEvidence(sctx *pipeline.StepContext) *evidenceLinks {
+	if sctx != nil && sctx.Config != nil && sctx.Config.Test.Evidence.PublishDisabled {
+		target := ""
+		if sctx.Config.Test.Evidence.StoreInRepo {
+			target = " to " + sctx.Config.Test.Evidence.Branch
+		}
+		sctx.Log(fmt.Sprintf("test evidence not published%s: %s; files stay in %s and the pull request body leaves them out", target, evidencePublishDisabledReason, testEvidenceDir(sctx)))
+		return &evidenceLinks{
+			withheld: true,
+			fileInHead: func(rel string) bool {
+				if rel == "" || sctx.Run == nil || sctx.WorkDir == "" || !isHexObjectID(sctx.Run.HeadSHA) {
+					return false
+				}
+				kind, err := stepGitRun(sctx, "cat-file", "-t", sctx.Run.HeadSHA+":"+rel)
+				return err == nil && kind == "blob"
+			},
+		}
+	}
 	if sctx == nil || sctx.Config == nil || sctx.Repo == nil || sctx.Run == nil || !sctx.Config.Test.Evidence.StoreInRepo {
 		return nil
 	}

@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -28,14 +27,10 @@ import (
 func TestPRStep_GhNotAvailable(t *testing.T) {
 	t.Parallel()
 	// Verify the step skips gracefully when the required provider CLI is missing.
-	if _, err := exec.LookPath("gh"); err == nil {
-		// gh is available on this machine, so we can't force the missing-CLI path here.
-		t.Skip("gh is available, skipping unavailable test")
-	}
-
 	dir, baseSHA, headSHA := setupGitRepo(t)
 	ag := &mockAgent{name: "test"}
 	sctx := newPRTestContext(t, ag, dir, baseSHA, headSHA, config.Commands{})
+	sctx.Env = []string{"PATH=" + t.TempDir()}
 
 	step := &PRStep{}
 	outcome, err := step.Execute(sctx)

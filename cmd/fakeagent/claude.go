@@ -28,6 +28,10 @@ func runClaude(args []string, promptReader io.Reader, scenario *Scenario) int {
 		fmt.Fprintf(os.Stderr, "fakeagent: %v\n", err)
 		return 1
 	}
+	if action.Structured, err = expandEvidenceDir(prompt, action.Structured); err != nil {
+		fmt.Fprintf(os.Stderr, "fakeagent: %v\n", err)
+		return 1
+	}
 
 	// Fixture mode: replay the real claude wire envelope captured by
 	// recordfixture, but splice in scenario-driven content for the

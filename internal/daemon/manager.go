@@ -1176,8 +1176,8 @@ func (m *RunManager) startFreshLaunch(ctx context.Context, repo *db.Repo, branch
 			if !launchPRBaseBranchMatches(existing, storedPRBaseBranch) {
 				return "", conflictingLaunchPRBaseBranch(launchNonce)
 			}
-			// The stored value folds the operator's global intent.publish_intent
-			// default in, so only a claim REQUESTING omission against a run
+			// The stored value folds the operator's intent.publish_intent
+			// defaults in, so only a claim REQUESTING omission against a run
 			// without it is a genuine conflict; the reverse can be the fold.
 			if omitIntent && !existing.OmitIntent {
 				return "", conflictingLaunchOmitIntent(launchNonce)
@@ -1476,7 +1476,7 @@ func (m *RunManager) handleRerun(ctx context.Context, repoID, branch, previousRu
 	}
 	// Publication omission is tighten-only on rerun as everywhere else: the
 	// selected run's decision is inherited and this rerun can only add to it.
-	// The locked start then folds in the operator's live global default, which
+	// The locked start then folds in the operator's live defaults, which
 	// likewise can only add omission, never remove it.
 	// Closing references are structured run metadata and survive reruns: an
 	// explicit request is added to, never replaces, what the selected run carried.
@@ -2017,10 +2017,11 @@ func (m *RunManager) startRunWithIntentSourceLocked(ctx context.Context, repo *d
 		return "", err
 	}
 	// The caller-side omit decision is the OR of the explicit per-run request
-	// and the operator's global tighten-only default. It is stamped here, at
-	// creation, and can only reduce publication: the repository's trusted
-	// pr.publish_intent is enforced independently by the PR step.
-	storedOmitIntent := omitIntent || (globalCfg != nil && !globalCfg.Intent.PublishesIntentByDefault())
+	// and the operator's tighten-only defaults, global or for this repository
+	// (repository_overrides). It is stamped here, at creation, and can only
+	// reduce publication: the repository's trusted pr.publish_intent is enforced
+	// independently by the PR step.
+	storedOmitIntent := omitIntent || !globalCfg.PublishesIntentFor(repo.UpstreamURL)
 
 	run, err := m.db.InsertRunWithDestinationAndCallerRestrictions(repo.ID, branch, headSHA, baseSHA, runIntent, launchNonce, validationGeneration, intentDigest, storedPRBaseBranch, storedOmitIntent, plan, prText, homes, destination, restrictions, pin, reviewer)
 	if err != nil {

@@ -643,9 +643,13 @@ func goldFromRound(round *db.StepRound, decision Decision, prState string, selec
 		}
 	}
 	if prState == prStateMerged && hasRecordedDecision(decision) && round.FindingsJSON != nil {
+		var withheld map[string]bool
+		if round.UserFindingsJSON != nil {
+			withheld = withheldIDs(*round.UserFindingsJSON)
+		}
 		for _, finding := range parseFindingItems(*round.FindingsJSON) {
 			id := strings.TrimSpace(finding.ID)
-			if id == "" || seen[id] || selected[id] {
+			if id == "" || seen[id] || selected[id] || withheld[id] {
 				continue
 			}
 			if finding.ActionOrDefault() == types.ActionNoOp {

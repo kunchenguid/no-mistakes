@@ -670,6 +670,7 @@ func TestCIResumedRepairGreenReviewBotCommentReachesFixer(t *testing.T) {
 
 type completionSnapshotHost struct {
 	scm.Host
+	provider     scm.Provider
 	checks       []scm.Check
 	headSHA      string
 	observedHead string
@@ -677,6 +678,12 @@ type completionSnapshotHost struct {
 }
 
 func (h *completionSnapshotHost) Capabilities() scm.Capabilities { return scm.Capabilities{} }
+func (h *completionSnapshotHost) Provider() scm.Provider {
+	if h.provider != "" {
+		return h.provider
+	}
+	return scm.ProviderGitHub
+}
 func (h *completionSnapshotHost) GetChecks(_ context.Context, pr *scm.PR) ([]scm.Check, error) {
 	h.headSHA = pr.HeadSHA
 	if h.err != nil {

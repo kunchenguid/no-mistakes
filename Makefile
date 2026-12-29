@@ -49,7 +49,7 @@ install: build
 	$(INSTALL_BIN) daemon start
 
 test:
-	go test -race ./...
+	go test -race -timeout=15m ./...
 
 # End-to-end suite: drives the real no-mistakes binary against a fake
 # agent through the full push -> pipeline -> push journey for each

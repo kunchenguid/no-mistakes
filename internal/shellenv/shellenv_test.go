@@ -61,6 +61,7 @@ func TestApplyToProcess_SetsResolvedEnvEntries(t *testing.T) {
 		t.Skip("Resolve short-circuits to os.Environ() on Windows")
 	}
 	resetForTests()
+	t.Setenv("PATH", os.Getenv("PATH"))
 	t.Setenv("SHELL", "/bin/zsh")
 	t.Setenv("KEEP_ME", "1")
 
@@ -96,6 +97,7 @@ func TestApplyToProcessWithShellRetryExcept_PreservesExcludedEntry(t *testing.T)
 		t.Skip("Resolve short-circuits to os.Environ() on Windows")
 	}
 	resetForTests()
+	t.Setenv("PATH", os.Getenv("PATH"))
 	t.Setenv("SHELL", "/bin/zsh")
 	t.Setenv("NM_HOME", "/service/root")
 

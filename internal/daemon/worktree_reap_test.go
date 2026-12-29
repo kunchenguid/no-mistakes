@@ -1,10 +1,13 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -19,7 +22,7 @@ import (
 // status. Directories are plain os.MkdirAll, not real git worktrees: removal
 // goes through removeOrphanWorktree, whose git.WorktreeRemove attempt fails
 // against the fixture's non-existent gate repo and falls back to
-// os.RemoveAll - the same fallback path startup cleanup already relies on
+// worktrees.RemoveAll - the same fallback path startup cleanup already relies on
 // (see TestCleanupOrphanWorktreesSweepsEveryRemovableDirectoryInOneSnapshot).
 type worktreeReapFixture struct {
 	t    *testing.T
@@ -192,11 +195,8 @@ func TestRunCleanupWorktreeReapIsSafeWithoutConfig(t *testing.T) {
 	}
 }
 
-// TestRemoveOrphanWorktreeReportsRemovalFailure pins the fix for the
-// inflated-count review finding: removeOrphanWorktree must report false, not
-// just log a warning, when both git worktree remove and its os.RemoveAll
-// fallback fail, so a caller counting removals (reapWorktrees) never claims a
-// directory is gone when it is still on disk.
+// reapWorktrees counts these results, so a swallowed failure would log a
+// directory as reaped while it is still on disk.
 func TestRemoveOrphanWorktreeReportsRemovalFailure(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("directory permission bits do not block removal the same way on windows")
@@ -209,7 +209,7 @@ func TestRemoveOrphanWorktreeReportsRemovalFailure(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(wtDir, "file.txt"), []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	// Strip write permission on the parent directory so os.RemoveAll cannot
+	// Strip write permission on the parent directory so the fallback cannot
 	// unlink wtDir's entry, after git.WorktreeRemove has already failed
 	// against the nonexistent gate repo below.
 	parent := filepath.Dir(wtDir)
@@ -224,5 +224,81 @@ func TestRemoveOrphanWorktreeReportsRemovalFailure(t *testing.T) {
 	}
 	if _, err := os.Stat(wtDir); err != nil {
 		t.Fatalf("worktree directory should still exist after a failed removal: %v", err)
+	}
+}
+
+func TestReapWorktreesRemovesAReadOnlyModuleCache(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("directory permission bits do not block removal the same way on windows")
+	}
+	f := newWorktreeReapFixture(t)
+	leftover := f.seed("leftover", types.RunCompleted, 0)
+	module := filepath.Join(f.p.WorktreeDir(f.repo.ID, leftover), ".devenv", "state", "go", "pkg", "mod", "github.com", "joho", "godotenv@v1.5.1")
+	if err := os.MkdirAll(module, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(module, "godotenv.go"), []byte("package godotenv\n"), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(module, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(module, 0o755) })
+
+	reapWorktrees(f.db, f.p, worktreeReapPolicy{Retention: 14 * 24 * time.Hour}, time.Now().Add(30*24*time.Hour))
+
+	if f.exists(leftover) {
+		t.Error("a stale leftover worktree holding a read-only module cache survived the reap")
+	}
+}
+
+func TestReapWorktreesWarnsOncePerUnremovableWorktree(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("directory permission bits do not block removal the same way on windows")
+	}
+	f := newWorktreeReapFixture(t)
+	stuck := []string{
+		f.seed("stuck-1", types.RunCompleted, 30*24*time.Hour),
+		f.seed("stuck-2", types.RunFailed, 30*24*time.Hour),
+	}
+	parent := filepath.Dir(f.p.WorktreeDir(f.repo.ID, stuck[0]))
+	if err := os.Chmod(parent, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(parent, 0o755) })
+
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	policy := worktreeReapPolicy{Retention: 14 * 24 * time.Hour}
+	for range 3 {
+		reapWorktrees(f.db, f.p, policy, time.Now())
+	}
+
+	for _, runID := range stuck {
+		if !f.exists(runID) {
+			t.Fatalf("worktree of run %s was removed; the fixture no longer blocks removal", runID)
+		}
+		var named []string
+		for _, line := range strings.Split(logs.String(), "\n") {
+			if strings.Contains(line, runID) {
+				named = append(named, line)
+			}
+		}
+		if len(named) != 1 || !strings.Contains(named[0], "level=WARN") {
+			t.Errorf("log lines naming run %s after 3 reaps = %q, want one warning", runID, named)
+		}
+	}
+
+	if err := os.Chmod(parent, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	reapWorktrees(f.db, f.p, policy, time.Now())
+	for _, runID := range stuck {
+		if f.exists(runID) {
+			t.Errorf("worktree of run %s was not retried once it became removable", runID)
+		}
 	}
 }

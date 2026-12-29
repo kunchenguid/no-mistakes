@@ -77,8 +77,8 @@ func runGhStatefulPRStub(args []string) int {
 		}
 	}
 	if len(args) >= 1 && args[0] == "api" && slices.Contains(args, "graphql") {
-		// The forge has no checks, workflow runs or review threads: answer the commit
-		// check rollup and review-thread queries with empty results.
+		// The forge has no workflow runs or review threads, and no checks unless
+		// $FAKEAGENT_GH_CHECKS names a file of them.
 		query := ""
 		for _, arg := range args {
 			if strings.HasPrefix(arg, "query=") {
@@ -87,8 +87,7 @@ func runGhStatefulPRStub(args []string) int {
 		}
 		switch {
 		case strings.Contains(query, "statusCheckRollup"):
-			fmt.Println(`{"data":{"repository":{"object":{"statusCheckRollup":null}}}}`)
-			return 0
+			return writeGhStatefulRollup()
 		case strings.Contains(query, "reviewThreads"):
 			fmt.Println(`{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":""}}}}}}`)
 			return 0
@@ -200,6 +199,26 @@ func runGhStatefulPRStub(args []string) int {
 	}
 	data, _ := json.Marshal(out)
 	fmt.Println(string(data))
+	return 0
+}
+
+// writeGhStatefulRollup answers the commit check rollup with the GraphQL
+// context nodes in the $FAKEAGENT_GH_CHECKS file, which a test may rewrite
+// between runs, or with no rollup when it is unset.
+func writeGhStatefulRollup() int {
+	nodes := []byte("")
+	if path := os.Getenv("FAKEAGENT_GH_CHECKS"); path != "" {
+		var err error
+		if nodes, err = os.ReadFile(path); err != nil {
+			fmt.Fprintf(os.Stderr, "fakeagent gh stateful-pr: %v\n", err)
+			return 1
+		}
+	}
+	rollup := "null"
+	if len(nodes) > 0 {
+		rollup = fmt.Sprintf(`{"contexts":{"nodes":%s,"pageInfo":{"hasNextPage":false,"endCursor":""}}}`, strings.TrimSpace(string(nodes)))
+	}
+	fmt.Printf("{\"data\":{\"repository\":{\"object\":{\"statusCheckRollup\":%s}}}}\n", rollup)
 	return 0
 }
 

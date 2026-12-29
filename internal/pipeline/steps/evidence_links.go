@@ -32,9 +32,9 @@ import (
 // the operator's; the pipeline never checks that a link resolves.
 
 // evidenceLinkBase returns the configured base with no trailing slash, or ""
-// when the setting is unset.
+// when the setting is unset or the operator withholds evidence.
 func evidenceLinkBase(cfg *config.Config) string {
-	if cfg == nil {
+	if cfg == nil || cfg.Test.Evidence.PublishDisabled {
 		return ""
 	}
 	return strings.TrimRight(strings.TrimSpace(cfg.Test.Evidence.LinkBaseURL), "/")

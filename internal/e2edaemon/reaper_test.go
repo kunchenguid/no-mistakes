@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	_ "github.com/kunchenguid/no-mistakes/internal/shellenv" // keeps the installed gh from the daemons started here
 )
 
 // labRoot creates a mode-0700 isolation root under /private/tmp (or /tmp).

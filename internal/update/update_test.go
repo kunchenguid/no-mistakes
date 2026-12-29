@@ -3,8 +3,6 @@ package update
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
@@ -44,11 +42,9 @@ func TestUpdaterCheckLatestAndRefreshCache(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if strings.Contains(r.URL.Path, "/repos/") {
-					t.Fatalf("stable update must not call the GitHub REST API, got %q", r.URL.Path)
-				}
-				if r.URL.Path != "/releases/download/channels/channels.json" {
-					t.Fatalf("unexpected path %q", r.URL.Path)
+				if r.URL.Path != channelsPath {
+					http.NotFound(w, r)
+					return
 				}
 				fmt.Fprintf(w, `{"schema_version":1,"stable":{"tag_name":"v1.2.3","assets":[{"name":%q,"browser_download_url":"http://example.com/archive"},{"name":"checksums.txt","browser_download_url":"http://example.com/checksums"}]}}`,
 					tt.archiveName,
@@ -61,8 +57,8 @@ func TestUpdaterCheckLatestAndRefreshCache(t *testing.T) {
 				appName:        "no-mistakes",
 				currentVersion: "v1.2.2",
 				platform:       tt.platform,
-				manifestURL:    server.URL + "/releases/download/channels/channels.json",
-				httpClient:     server.Client(),
+				manifestURL:    server.URL + channelsPath,
+				httpClient:     updaterClient(t, server, channelsPath),
 				cachePath:      cachePath,
 				now:            func() time.Time { return time.Date(2026, 4, 9, 12, 0, 0, 0, time.UTC) },
 			}
@@ -99,34 +95,7 @@ func TestUpdaterRunReplacesExecutable(t *testing.T) {
 	allowInsecureDownloads = true
 	t.Cleanup(func() { allowInsecureDownloads = false })
 
-	archiveName := "no-mistakes-v1.2.3-darwin-arm64.tar.gz"
-	archive := makeTarGz(t, map[string][]byte{
-		"bin/no-mistakes": []byte("new-binary"),
-	})
-	sum := sha256.Sum256(archive)
-	checksums := fmt.Sprintf("%s  %s\n", hex.EncodeToString(sum[:]), archiveName)
-
-	var server *httptest.Server
-	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/releases/download/channels/channels.json":
-			fmt.Fprintf(w, `{"schema_version":1,"stable":{"tag_name":"v1.2.3","assets":[{"name":%q,"browser_download_url":%q},{"name":"checksums.txt","browser_download_url":%q}]}}`,
-				archiveName,
-				server.URL+"/archive",
-				server.URL+"/checksums",
-			)
-		case "/archive":
-			w.Write(archive)
-		case "/checksums":
-			fmt.Fprint(w, checksums)
-		default:
-			if strings.Contains(r.URL.Path, "/repos/") {
-				t.Fatalf("update download path must not call the GitHub REST API, got %q", r.URL.Path)
-			}
-			t.Fatalf("unexpected path %q", r.URL.Path)
-		}
-	}))
-	defer server.Close()
+	manifestURL, client := serveRelease(t)
 
 	execPath := filepath.Join(t.TempDir(), "no-mistakes")
 	if err := os.WriteFile(execPath, []byte("old-binary"), 0o755); err != nil {
@@ -138,8 +107,8 @@ func TestUpdaterRunReplacesExecutable(t *testing.T) {
 		appName:        "no-mistakes",
 		currentVersion: "v1.2.2",
 		platform:       platformSpec{GOOS: "darwin", GOARCH: "arm64"},
-		manifestURL:    server.URL + "/releases/download/channels/channels.json",
-		httpClient:     server.Client(),
+		manifestURL:    manifestURL,
+		httpClient:     client,
 		executablePath: execPath,
 		stdout:         stdout,
 		now:            func() time.Time { return time.Date(2026, 4, 9, 12, 0, 0, 0, time.UTC) },
@@ -164,31 +133,7 @@ func TestUpdaterRunResetsDaemonAfterUpdate(t *testing.T) {
 	allowInsecureDownloads = true
 	t.Cleanup(func() { allowInsecureDownloads = false })
 
-	archiveName := "no-mistakes-v1.2.3-darwin-arm64.tar.gz"
-	archive := makeTarGz(t, map[string][]byte{
-		"bin/no-mistakes": []byte("new-binary"),
-	})
-	sum := sha256.Sum256(archive)
-	checksums := fmt.Sprintf("%s  %s\n", hex.EncodeToString(sum[:]), archiveName)
-
-	var server *httptest.Server
-	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/channels.json":
-			fmt.Fprintf(w, `{"schema_version":1,"stable":{"tag_name":"v1.2.3","assets":[{"name":%q,"browser_download_url":%q},{"name":"checksums.txt","browser_download_url":%q}]}}`,
-				archiveName,
-				server.URL+"/archive",
-				server.URL+"/checksums",
-			)
-		case "/archive":
-			w.Write(archive)
-		case "/checksums":
-			fmt.Fprint(w, checksums)
-		default:
-			t.Fatalf("unexpected path %q", r.URL.Path)
-		}
-	}))
-	defer server.Close()
+	manifestURL, client := serveRelease(t)
 
 	execPath := filepath.Join(t.TempDir(), "no-mistakes")
 	if err := os.WriteFile(execPath, []byte("old-binary"), 0o755); err != nil {
@@ -200,8 +145,8 @@ func TestUpdaterRunResetsDaemonAfterUpdate(t *testing.T) {
 		appName:        "no-mistakes",
 		currentVersion: "v1.2.2",
 		platform:       platformSpec{GOOS: "darwin", GOARCH: "arm64"},
-		manifestURL:    server.URL + "/channels.json",
-		httpClient:     server.Client(),
+		manifestURL:    manifestURL,
+		httpClient:     client,
 		executablePath: execPath,
 		now:            func() time.Time { return time.Date(2026, 4, 9, 12, 0, 0, 0, time.UTC) },
 		resetDaemon: func(bool) error {
@@ -222,31 +167,7 @@ func TestUpdaterRunRefusesWithActiveRunsAndListsThem(t *testing.T) {
 	allowInsecureDownloads = true
 	t.Cleanup(func() { allowInsecureDownloads = false })
 
-	archiveName := "no-mistakes-v1.2.3-darwin-arm64.tar.gz"
-	archive := makeTarGz(t, map[string][]byte{
-		"bin/no-mistakes": []byte("new-binary"),
-	})
-	sum := sha256.Sum256(archive)
-	checksums := fmt.Sprintf("%s  %s\n", hex.EncodeToString(sum[:]), archiveName)
-
-	var server *httptest.Server
-	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/channels.json":
-			fmt.Fprintf(w, `{"schema_version":1,"stable":{"tag_name":"v1.2.3","assets":[{"name":%q,"browser_download_url":%q},{"name":"checksums.txt","browser_download_url":%q}]}}`,
-				archiveName,
-				server.URL+"/archive",
-				server.URL+"/checksums",
-			)
-		case "/archive":
-			w.Write(archive)
-		case "/checksums":
-			fmt.Fprint(w, checksums)
-		default:
-			t.Fatalf("unexpected path %q", r.URL.Path)
-		}
-	}))
-	defer server.Close()
+	manifestURL, client := serveRelease(t)
 
 	p := paths.WithRoot(t.TempDir())
 	if err := p.EnsureDirs(); err != nil {
@@ -287,8 +208,8 @@ func TestUpdaterRunRefusesWithActiveRunsAndListsThem(t *testing.T) {
 		appName:        "no-mistakes",
 		currentVersion: "v1.2.2",
 		platform:       platformSpec{GOOS: "darwin", GOARCH: "arm64"},
-		manifestURL:    server.URL + "/channels.json",
-		httpClient:     server.Client(),
+		manifestURL:    manifestURL,
+		httpClient:     client,
 		executablePath: execPath,
 		stdout:         stdout,
 		stderr:         stderr,
@@ -377,31 +298,7 @@ func TestUpdaterRunFailsWhenDaemonResetFails(t *testing.T) {
 	allowInsecureDownloads = true
 	t.Cleanup(func() { allowInsecureDownloads = false })
 
-	archiveName := "no-mistakes-v1.2.3-darwin-arm64.tar.gz"
-	archive := makeTarGz(t, map[string][]byte{
-		"bin/no-mistakes": []byte("new-binary"),
-	})
-	sum := sha256.Sum256(archive)
-	checksums := fmt.Sprintf("%s  %s\n", hex.EncodeToString(sum[:]), archiveName)
-
-	var server *httptest.Server
-	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/channels.json":
-			fmt.Fprintf(w, `{"schema_version":1,"stable":{"tag_name":"v1.2.3","assets":[{"name":%q,"browser_download_url":%q},{"name":"checksums.txt","browser_download_url":%q}]}}`,
-				archiveName,
-				server.URL+"/archive",
-				server.URL+"/checksums",
-			)
-		case "/archive":
-			w.Write(archive)
-		case "/checksums":
-			fmt.Fprint(w, checksums)
-		default:
-			t.Fatalf("unexpected path %q", r.URL.Path)
-		}
-	}))
-	defer server.Close()
+	manifestURL, client := serveRelease(t)
 
 	execPath := filepath.Join(t.TempDir(), "no-mistakes")
 	if err := os.WriteFile(execPath, []byte("old-binary"), 0o755); err != nil {
@@ -414,8 +311,8 @@ func TestUpdaterRunFailsWhenDaemonResetFails(t *testing.T) {
 		appName:        "no-mistakes",
 		currentVersion: "v1.2.2",
 		platform:       platformSpec{GOOS: "darwin", GOARCH: "arm64"},
-		manifestURL:    server.URL + "/channels.json",
-		httpClient:     server.Client(),
+		manifestURL:    manifestURL,
+		httpClient:     client,
 		executablePath: execPath,
 		stdout:         stdout,
 		stderr:         stderr,
@@ -451,31 +348,7 @@ func TestUpdaterRunFailsWhenDaemonResetLeavesDaemonOffline(t *testing.T) {
 	allowInsecureDownloads = true
 	t.Cleanup(func() { allowInsecureDownloads = false })
 
-	archiveName := "no-mistakes-v1.2.3-darwin-arm64.tar.gz"
-	archive := makeTarGz(t, map[string][]byte{
-		"bin/no-mistakes": []byte("new-binary"),
-	})
-	sum := sha256.Sum256(archive)
-	checksums := fmt.Sprintf("%s  %s\n", hex.EncodeToString(sum[:]), archiveName)
-
-	var server *httptest.Server
-	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/channels.json":
-			fmt.Fprintf(w, `{"schema_version":1,"stable":{"tag_name":"v1.2.3","assets":[{"name":%q,"browser_download_url":%q},{"name":"checksums.txt","browser_download_url":%q}]}}`,
-				archiveName,
-				server.URL+"/archive",
-				server.URL+"/checksums",
-			)
-		case "/archive":
-			w.Write(archive)
-		case "/checksums":
-			fmt.Fprint(w, checksums)
-		default:
-			t.Fatalf("unexpected path %q", r.URL.Path)
-		}
-	}))
-	defer server.Close()
+	manifestURL, client := serveRelease(t)
 
 	execPath := filepath.Join(t.TempDir(), "no-mistakes")
 	if err := os.WriteFile(execPath, []byte("old-binary"), 0o755); err != nil {
@@ -487,8 +360,8 @@ func TestUpdaterRunFailsWhenDaemonResetLeavesDaemonOffline(t *testing.T) {
 		appName:        "no-mistakes",
 		currentVersion: "v1.2.2",
 		platform:       platformSpec{GOOS: "darwin", GOARCH: "arm64"},
-		manifestURL:    server.URL + "/channels.json",
-		httpClient:     server.Client(),
+		manifestURL:    manifestURL,
+		httpClient:     client,
 		executablePath: execPath,
 		stdout:         stdout,
 		now:            func() time.Time { return time.Date(2026, 4, 9, 12, 0, 0, 0, time.UTC) },
@@ -520,31 +393,7 @@ func TestUpdaterRunFailsWhenDaemonUsesDifferentExecutable(t *testing.T) {
 	allowInsecureDownloads = true
 	t.Cleanup(func() { allowInsecureDownloads = false })
 
-	archiveName := "no-mistakes-v1.2.3-darwin-arm64.tar.gz"
-	archive := makeTarGz(t, map[string][]byte{
-		"bin/no-mistakes": []byte("new-binary"),
-	})
-	sum := sha256.Sum256(archive)
-	checksums := fmt.Sprintf("%s  %s\n", hex.EncodeToString(sum[:]), archiveName)
-
-	var server *httptest.Server
-	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/channels.json":
-			fmt.Fprintf(w, `{"schema_version":1,"stable":{"tag_name":"v1.2.3","assets":[{"name":%q,"browser_download_url":%q},{"name":"checksums.txt","browser_download_url":%q}]}}`,
-				archiveName,
-				server.URL+"/archive",
-				server.URL+"/checksums",
-			)
-		case "/archive":
-			w.Write(archive)
-		case "/checksums":
-			fmt.Fprint(w, checksums)
-		default:
-			t.Fatalf("unexpected path %q", r.URL.Path)
-		}
-	}))
-	defer server.Close()
+	manifestURL, client := serveRelease(t)
 
 	execDir := t.TempDir()
 	execPath := filepath.Join(execDir, "no-mistakes")
@@ -577,8 +426,8 @@ func TestUpdaterRunFailsWhenDaemonUsesDifferentExecutable(t *testing.T) {
 		appName:        "no-mistakes",
 		currentVersion: "v1.2.2",
 		platform:       platformSpec{GOOS: "darwin", GOARCH: "arm64"},
-		manifestURL:    server.URL + "/channels.json",
-		httpClient:     server.Client(),
+		manifestURL:    manifestURL,
+		httpClient:     client,
 		executablePath: execPath,
 		now:            func() time.Time { return time.Date(2026, 4, 9, 12, 0, 0, 0, time.UTC) },
 		resetDaemon: func(bool) error {
@@ -614,31 +463,7 @@ func TestUpdaterRunReplacesDaemonWhenDifferentExecutableConfirmed(t *testing.T) 
 	allowInsecureDownloads = true
 	t.Cleanup(func() { allowInsecureDownloads = false })
 
-	archiveName := "no-mistakes-v1.2.3-darwin-arm64.tar.gz"
-	archive := makeTarGz(t, map[string][]byte{
-		"bin/no-mistakes": []byte("new-binary"),
-	})
-	sum := sha256.Sum256(archive)
-	checksums := fmt.Sprintf("%s  %s\n", hex.EncodeToString(sum[:]), archiveName)
-
-	var server *httptest.Server
-	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/channels.json":
-			fmt.Fprintf(w, `{"schema_version":1,"stable":{"tag_name":"v1.2.3","assets":[{"name":%q,"browser_download_url":%q},{"name":"checksums.txt","browser_download_url":%q}]}}`,
-				archiveName,
-				server.URL+"/archive",
-				server.URL+"/checksums",
-			)
-		case "/archive":
-			w.Write(archive)
-		case "/checksums":
-			fmt.Fprint(w, checksums)
-		default:
-			t.Fatalf("unexpected path %q", r.URL.Path)
-		}
-	}))
-	defer server.Close()
+	manifestURL, client := serveRelease(t)
 
 	origDaemonIsRunning := daemonIsRunning
 	origDaemonExecutablePath := daemonExecutablePath
@@ -683,8 +508,8 @@ func TestUpdaterRunReplacesDaemonWhenDifferentExecutableConfirmed(t *testing.T) 
 				appName:        "no-mistakes",
 				currentVersion: "v1.2.2",
 				platform:       platformSpec{GOOS: "darwin", GOARCH: "arm64"},
-				manifestURL:    server.URL + "/channels.json",
-				httpClient:     server.Client(),
+				manifestURL:    manifestURL,
+				httpClient:     client,
 				executablePath: execPath,
 				stdout:         stdout,
 				stderr:         stderr,
@@ -729,31 +554,7 @@ func TestUpdaterRunFailsWhenDaemonExecutableCannotBeResolved(t *testing.T) {
 	allowInsecureDownloads = true
 	t.Cleanup(func() { allowInsecureDownloads = false })
 
-	archiveName := "no-mistakes-v1.2.3-darwin-arm64.tar.gz"
-	archive := makeTarGz(t, map[string][]byte{
-		"bin/no-mistakes": []byte("new-binary"),
-	})
-	sum := sha256.Sum256(archive)
-	checksums := fmt.Sprintf("%s  %s\n", hex.EncodeToString(sum[:]), archiveName)
-
-	var server *httptest.Server
-	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/channels.json":
-			fmt.Fprintf(w, `{"schema_version":1,"stable":{"tag_name":"v1.2.3","assets":[{"name":%q,"browser_download_url":%q},{"name":"checksums.txt","browser_download_url":%q}]}}`,
-				archiveName,
-				server.URL+"/archive",
-				server.URL+"/checksums",
-			)
-		case "/archive":
-			w.Write(archive)
-		case "/checksums":
-			fmt.Fprint(w, checksums)
-		default:
-			t.Fatalf("unexpected path %q", r.URL.Path)
-		}
-	}))
-	defer server.Close()
+	manifestURL, client := serveRelease(t)
 
 	execDir := t.TempDir()
 	execPath := filepath.Join(execDir, "no-mistakes")
@@ -782,8 +583,8 @@ func TestUpdaterRunFailsWhenDaemonExecutableCannotBeResolved(t *testing.T) {
 		appName:        "no-mistakes",
 		currentVersion: "v1.2.2",
 		platform:       platformSpec{GOOS: "darwin", GOARCH: "arm64"},
-		manifestURL:    server.URL + "/channels.json",
-		httpClient:     server.Client(),
+		manifestURL:    manifestURL,
+		httpClient:     client,
 		executablePath: execPath,
 		now:            func() time.Time { return time.Date(2026, 4, 9, 12, 0, 0, 0, time.UTC) },
 		resetDaemon: func(bool) error {
@@ -812,14 +613,12 @@ func TestUpdaterRunSkipsDaemonExecutableCheckWhenAlreadyUpToDate(t *testing.T) {
 	allowInsecureDownloads = true
 	t.Cleanup(func() { allowInsecureDownloads = false })
 
-	var server *httptest.Server
-	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/channels.json":
-			fmt.Fprint(w, `{"schema_version":1,"stable":{"tag_name":"v1.2.2","assets":[]}}`)
-		default:
-			t.Fatalf("unexpected path %q", r.URL.Path)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != channelsPath {
+			http.NotFound(w, r)
+			return
 		}
+		fmt.Fprint(w, `{"schema_version":1,"stable":{"tag_name":"v1.2.2","assets":[]}}`)
 	}))
 	defer server.Close()
 
@@ -849,8 +648,8 @@ func TestUpdaterRunSkipsDaemonExecutableCheckWhenAlreadyUpToDate(t *testing.T) {
 		appName:        "no-mistakes",
 		currentVersion: "v1.2.2",
 		platform:       platformSpec{GOOS: "darwin", GOARCH: "arm64"},
-		manifestURL:    server.URL + "/channels.json",
-		httpClient:     server.Client(),
+		manifestURL:    server.URL + channelsPath,
+		httpClient:     updaterClient(t, server, channelsPath),
 		executablePath: execPath,
 		stdout:         stdout,
 		now:            func() time.Time { return time.Date(2026, 4, 9, 12, 0, 0, 0, time.UTC) },
@@ -1048,18 +847,18 @@ func TestInNixStore(t *testing.T) {
 
 func TestUpdaterRunRefusesNixStoreInstall(t *testing.T) {
 	storeBinary, profileLink := fakeNixStoreBinary(t)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		t.Fatalf("a Nix install must not query releases, got %q", r.URL.Path)
-	}))
+	server := httptest.NewServer(http.NotFoundHandler())
 	defer server.Close()
+	// No path is allowed: a Nix install must not query releases.
+	client := updaterClient(t, server)
 
 	stdout := new(bytes.Buffer)
 	u := &updater{
 		appName:         "no-mistakes",
 		currentVersion:  "v1.2.2",
 		platform:        platformSpec{GOOS: "linux", GOARCH: "amd64"},
-		manifestURL:     server.URL + "/releases/download/channels/channels.json",
-		httpClient:      server.Client(),
+		manifestURL:     server.URL + channelsPath,
+		httpClient:      client,
 		executablePath:  profileLink,
 		nixStoreInstall: inNixStore(profileLink),
 		stdout:          stdout,
