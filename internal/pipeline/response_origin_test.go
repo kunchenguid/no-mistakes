@@ -150,12 +150,16 @@ func testAutomaticCopilotRefusal(t *testing.T, id, wantHelp string) {
 			ids = []string{id}
 		}
 		// `--yes` records auto_yes and TUI yolo records interactive; both mark
-		// themselves unattended.
-		for _, origin := range []types.ResponseOrigin{types.ResponseOriginAutoYes, types.ResponseOriginInteractive} {
-			_, err := exec.RespondWithOverrides(types.StepCI, action, ids, nil, nil, nil, "", ResponseOptions{Origin: origin, Unattended: true})
+		// themselves unattended. An older `--yes` client sends only auto_yes.
+		for _, option := range []ResponseOptions{
+			{Origin: types.ResponseOriginAutoYes, Unattended: true},
+			{Origin: types.ResponseOriginInteractive, Unattended: true},
+			{Origin: types.ResponseOriginAutoYes},
+		} {
+			_, err := exec.RespondWithOverrides(types.StepCI, action, ids, nil, nil, nil, "", option)
 			var refusal *RespondRefusal
 			if !errors.As(err, &refusal) {
-				t.Fatalf("automatic %s (%s) settled a Copilot decision: %v", action, origin, err)
+				t.Fatalf("automatic %s (%+v) settled a Copilot decision: %v", action, option, err)
 			}
 			// Only the cap finding lets Fix authorize one more request.
 			if got := strings.Contains(refusal.Help, "allow one more request"); got != (wantHelp != "") {
