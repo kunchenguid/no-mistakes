@@ -11,6 +11,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -173,7 +174,7 @@ func detectProviderWithForgejoBaseURL(ctx context.Context, remoteURL, forgejoBas
 
 func detectProviderWithForgejo(ctx context.Context, remoteURL string, forgejo ForgejoEnvironment, lookup sshHostnameLookup) Provider {
 	originalHost := ExtractHost(remoteURL)
-	host := resolveHost(ctx, remoteURL, lookup)
+	host := resolveHost(ctx, remoteURL, lookup, forgejo.claimsAddress)
 	if host == "" {
 		return ProviderUnknown
 	}
@@ -284,7 +285,33 @@ func ResolveHost(ctx context.Context, remote string) string {
 	return resolveHost(ctx, remote, lookupSSHHostname)
 }
 
-func resolveHost(ctx context.Context, remote string, lookup sshHostnameLookup) string {
+// ResolveHostKeeping is ResolveHost for a caller holding configuration this
+// package cannot see: an address that claimed reports as configured is kept.
+func ResolveHostKeeping(ctx context.Context, remote string, claimed func(address string) bool) string {
+	return resolveHost(ctx, remote, lookupSSHHostname, claimed)
+}
+
+// ResolveForgejoHost is ResolveHost that also keeps an address the Forgejo
+// settings name.
+func ResolveForgejoHost(ctx context.Context, remote string, forgejo ForgejoEnvironment) string {
+	return ResolveHostKeeping(ctx, remote, forgejo.claimsAddress)
+}
+
+// claimsAddress reports whether the Forgejo settings name address as the
+// instance's web host or SSH domain.
+func (f ForgejoEnvironment) claimsAddress(address string) bool {
+	_, base, err := NormalizeForgejoBaseURL(f.BaseURL)
+	if err != nil {
+		return false
+	}
+	if canonicalSSHHost(base.Hostname()) == address {
+		return true
+	}
+	domain, err := NormalizeForgejoSSHDomain(f.SSHDomain)
+	return err == nil && ForgejoSSHDomainMatchesHost(address, domain)
+}
+
+func resolveHost(ctx context.Context, remote string, lookup sshHostnameLookup, claimed ...func(address string) bool) string {
 	host := ExtractHost(remote)
 	if host == "" || !isSSHRemote(remote) || lookup == nil {
 		return host
@@ -298,7 +325,8 @@ func resolveHost(ctx context.Context, remote string, lookup sshHostnameLookup) s
 	// A bare address must never reach stripPort, which reads the last group of
 	// an IPv6 address as a port.
 	if address := canonicalSSHHost(resolved); net.ParseIP(address) != nil {
-		if name := canonicalProviderHost(host); isPublicForgeHost(name) && !forgeCLIKnowsHost(address) {
+		if name := canonicalProviderHost(host); isPublicForgeHost(name) && !forgeCLIKnowsHost(address) &&
+			!slices.ContainsFunc(claimed, func(claims func(string) bool) bool { return claims(address) }) {
 			return name
 		}
 	}

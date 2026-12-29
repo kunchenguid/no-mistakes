@@ -102,7 +102,7 @@ func NewPRAppendixReader(ctx context.Context, cfg *config.Config, repoURL string
 	case scm.ProviderOrigin:
 		expected = scm.RepositoryIdentity{Host: "origin.cursor.com", Path: origin.RepoSlug(repoURL)}
 	case scm.ProviderForgejo:
-		base, repo, err := forgejo.ResolveRemoteWithSSHDomain(repoURL, forgejoBaseURLForStep(sctx), scm.ResolveHost(ctx, repoURL), forgejoSSHDomainForStep(sctx))
+		base, repo, err := forgejo.ResolveRemoteWithSSHDomain(repoURL, forgejoBaseURLForStep(sctx), scm.ResolveForgejoHost(ctx, repoURL, forgejoEnvironmentForStep(sctx)), forgejoSSHDomainForStep(sctx))
 		if err != nil {
 			return nil, err
 		}

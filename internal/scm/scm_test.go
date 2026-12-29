@@ -690,3 +690,33 @@ func TestResolveTeaAccount_Tea1HonorsTeaConfigDir(t *testing.T) {
 		t.Errorf("ResolveTeaAccount(TEA_CONFIG_DIR) = %+v, want Instance https://gitea.internal", got)
 	}
 }
+
+// Intent: maintainer's routing question on pull request 1968. An address the
+// Forgejo settings name routed to Forgejo before the public-name fallback and
+// must still do so.
+func TestDetectProvider_ForgejoSettingsNameThePinnedAddress(t *testing.T) {
+	t.Setenv("GH_CONFIG_DIR", t.TempDir())
+	t.Setenv("GLAB_CONFIG_DIR", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("TEA_CONFIG_DIR", "")
+
+	const remote = "git@github.com:owner/repo.git"
+	for _, tt := range []struct {
+		name     string
+		forgejo  ForgejoEnvironment
+		hostname string
+		want     Provider
+	}{
+		{"base URL", ForgejoEnvironment{BaseURL: "https://192.0.2.60"}, "192.0.2.60", ProviderForgejo},
+		{"IPv6 base URL", ForgejoEnvironment{BaseURL: "https://[2001:db8::60]"}, "2001:db8::60", ProviderForgejo},
+		{"SSH domain", ForgejoEnvironment{BaseURL: "https://git.example.com", SSHDomain: "192.0.2.61"}, "192.0.2.61", ProviderForgejo},
+		{"settings naming another host", ForgejoEnvironment{BaseURL: "https://git.example.com", SSHDomain: "192.0.2.61"}, "140.82.116.3", ProviderGitHub},
+		{"SSH domain without a base URL", ForgejoEnvironment{SSHDomain: "192.0.2.61"}, "192.0.2.61", ProviderGitHub},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := detectProviderWithForgejo(context.Background(), remote, tt.forgejo, fixedSSHHostname(tt.hostname)); got != tt.want {
+				t.Errorf("detectProvider() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}

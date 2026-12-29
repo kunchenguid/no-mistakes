@@ -69,7 +69,7 @@ func providerPluginForStep(sctx *pipeline.StepContext) (string, bool) {
 		return "", false
 	}
 	return sctx.Config.ProviderPlugins.Select(scm.ExtractHost(remote), func() string {
-		return scm.ResolveHost(sctx.Ctx, remote)
+		return scm.ResolveHostKeeping(sctx.Ctx, remote, sctx.Config.ProviderPlugins.Claims)
 	})
 }
 
@@ -231,7 +231,7 @@ func buildHost(sctx *pipeline.StepContext, provider scm.Provider) (scm.Host, str
 		if strings.TrimSpace(remote) == "" && sctx.Run.PRURL != nil {
 			remote = *sctx.Run.PRURL
 		}
-		resolvedBase, repo, err := forgejo.ResolveRemoteWithSSHDomain(remote, baseURL, scm.ResolveHost(sctx.Ctx, remote), forgejoSSHDomainForStep(sctx))
+		resolvedBase, repo, err := forgejo.ResolveRemoteWithSSHDomain(remote, baseURL, scm.ResolveForgejoHost(sctx.Ctx, remote, forgejoEnvironmentForStep(sctx)), forgejoSSHDomainForStep(sctx))
 		if err != nil {
 			return nil, fmt.Sprintf("could not resolve Forgejo host and repository: %v", err)
 		}
@@ -324,7 +324,7 @@ func buildPluginHost(sctx *pipeline.StepContext, name string, cmdFactory plugin.
 		Args:       cfg.Args,
 		Repository: plugin.Repository{
 			RemoteURL: safeurl.Redact(remote),
-			Host:      scm.ResolveHost(sctx.Ctx, remote),
+			Host:      scm.ResolveHostKeeping(sctx.Ctx, remote, sctx.Config.ProviderPlugins.Claims),
 			RawHost:   scm.ExtractHost(remote),
 			Path:      repoPath,
 		},
@@ -336,10 +336,14 @@ func buildPluginHost(sctx *pipeline.StepContext, name string, cmdFactory plugin.
 }
 
 func detectProviderForStep(sctx *pipeline.StepContext, remoteURL string) scm.Provider {
-	return scm.DetectProviderContextWithForgejo(sctx.Ctx, remoteURL, scm.ForgejoEnvironment{
+	return scm.DetectProviderContextWithForgejo(sctx.Ctx, remoteURL, forgejoEnvironmentForStep(sctx))
+}
+
+func forgejoEnvironmentForStep(sctx *pipeline.StepContext) scm.ForgejoEnvironment {
+	return scm.ForgejoEnvironment{
 		BaseURL:   forgejoBaseURLForStep(sctx),
 		SSHDomain: forgejoSSHDomainForStep(sctx),
-	})
+	}
 }
 
 func forgejoBaseURLForStep(sctx *pipeline.StepContext) string {

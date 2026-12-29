@@ -57,7 +57,14 @@ func Resolve(ctx context.Context, profiles config.ForgeProfiles, upstreamURL, fo
 		}
 		if provider == scm.ProviderUnknown {
 			var inferErr error
-			provider, inferErr = configuredProviderForHost(profiles, scm.ResolveHost(ctx, targetRemote))
+			provider, inferErr = configuredProviderForHost(profiles, scm.ResolveHostKeeping(ctx, targetRemote, func(address string) bool {
+				for _, profile := range profiles {
+					if profileContainsHost(profile, address) {
+						return true
+					}
+				}
+				return false
+			}))
 			if inferErr != nil {
 				return nil, inferErr
 			}
@@ -77,7 +84,9 @@ func Resolve(ctx context.Context, profiles config.ForgeProfiles, upstreamURL, fo
 	if upstreamHost == "" {
 		targetRemote = forkURL
 	}
-	targetHost := scm.ResolveHost(ctx, targetRemote)
+	targetHost := scm.ResolveHostKeeping(ctx, targetRemote, func(address string) bool {
+		return profileContainsHost(profile, address)
+	})
 	profileProvider := scm.ProviderGitLab
 	if profile.IsGitHub() {
 		profileProvider = scm.ProviderGitHub
@@ -125,7 +134,7 @@ func Resolve(ctx context.Context, profiles config.ForgeProfiles, upstreamURL, fo
 // between two provider implementations.
 func RefuseProviderPluginOverlap(ctx context.Context, forge *Context, plugins config.ProviderPlugins, upstreamURL string) error {
 	upstreamURL = strings.TrimSpace(upstreamURL)
-	return refuseProviderPluginOverlap(forge, plugins, scm.ExtractHost(upstreamURL), func() string { return scm.ResolveHost(ctx, upstreamURL) })
+	return refuseProviderPluginOverlap(forge, plugins, scm.ExtractHost(upstreamURL), func() string { return scm.ResolveHostKeeping(ctx, upstreamURL, plugins.Claims) })
 }
 
 func refuseProviderPluginOverlap(forge *Context, plugins config.ProviderPlugins, rawHost string, resolvedHost func() string) error {
@@ -163,6 +172,11 @@ func configuredProviderForHost(profiles config.ForgeProfiles, targetHost string)
 		return scm.ProviderGitLab, nil
 	}
 	return scm.ProviderUnknown, nil
+}
+
+func profileContainsHost(profile config.ForgeProfile, host string) bool {
+	return (profile.GHConfigDir != "" && githubConfigContainsHost(profile.GHConfigDir, host)) ||
+		(profile.GLabConfigDir != "" && gitlabConfigContainsHost(profile.GLabConfigDir, host))
 }
 
 func githubConfigContainsHost(dir, targetHost string) bool {
