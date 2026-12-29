@@ -227,6 +227,7 @@ type opencodeTextPart struct {
 
 // opencodeStreamState holds mutable state during SSE event processing.
 type opencodeStreamState struct {
+	sawIdle         bool
 	sessionID       string
 	onChunk         func(string)
 	textParts       map[string]*opencodeTextPart

@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -787,4 +789,111 @@ func TestOpencodeAgent_LateMessageResponseWithToolPartWithholdsTheRetry(t *testi
 	if msg := err.Error(); !strings.Contains(msg, "not retried: the failed turn already ran tools") {
 		t.Errorf("expected the late tool part to be read as tool activity, got %q", msg)
 	}
+}
+
+func TestOpencodeAgent_ProseRecovery(t *testing.T) {
+	defer withFastBackoff(t)()
+	const idle = `data: {"payload":{"type":"session.idle"}}` + "\n\n"
+	const prose = `{"info":{"id":"m1","role":"assistant","tokens":{"input":7}},"parts":[{"type":"text","text":"Investigating"}]}`
+	const valid = `{"info":{"id":"m2","role":"assistant","tokens":{"input":3}},"parts":[{"type":"text","text":"{\"summary\":\"done\"}"}]}`
+	for _, tc := range []struct {
+		name, first, reply        string
+		firstStream, secondStream string
+		sessions, messages        int32
+		wantErr                   string
+	}{
+		{"recovered", prose, valid, toolPartEvent + idle, idle, 1, 2, ""},
+		{"tool in stream", prose, valid, toolPartEvent + idle, toolPartEvent + idle, 1, 2, "recovery ran a tool"},
+		{"tool in response", prose, strings.Replace(valid, `"parts":[`, `"parts":[{"type":"tool"},`, 1), toolPartEvent + idle, idle, 1, 2, "recovery ran a tool"},
+		{"incomplete recovery stream", prose, valid, toolPartEvent + idle, "", 1, 2, "incomplete event stream"},
+		{"prose again", prose, strings.Replace(prose, "Investigating", "Still looking", 1), toolPartEvent + idle, idle, 1, 2, "Still looking"},
+		{"retryable provider error on recovery", prose, retryableProviderBlipBody, toolPartEvent + idle, idle, 1, 2, "Service Unavailable"},
+		{"wrong schema quotes trigger", strings.Replace(valid, "summary", "ended its turn with prose", 1), valid, toolPartEvent + idle, idle, 1, 1, "summary"},
+		{"tool-free prose still retries fresh", prose, valid, idle, idle, 2, 2, ""},
+		{"success", valid, "", toolPartEvent + idle, idle, 1, 1, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var sessions, messages, streams atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.Method + " " + r.URL.Path {
+				case "POST /session":
+					sessions.Add(1)
+					fmt.Fprint(w, `{"id":"s1"}`)
+				case "GET /global/event":
+					w.Header().Set("Content-Type", "text/event-stream")
+					if streams.Add(1) == 1 {
+						fmt.Fprint(w, tc.firstStream)
+					} else {
+						fmt.Fprint(w, tc.secondStream)
+					}
+				case "POST /session/s1/message":
+					var body struct {
+						Tools map[string]bool
+						Parts []struct{ Text string }
+						Info  json.RawMessage
+					}
+					if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+						t.Error(err)
+					}
+					if messages.Add(1) == 1 {
+						fmt.Fprint(w, tc.first)
+						return
+					}
+					if sessions.Load() == 1 {
+						enabled, ok := body.Tools["*"]
+						if !ok || enabled || body.Info != nil || len(body.Parts) != 1 ||
+							strings.Contains(body.Parts[0].Text, "review this code") || !strings.Contains(body.Parts[0].Text, "Do not use tools") {
+							t.Errorf("unsafe recovery request: %+v", body)
+						}
+					}
+					fmt.Fprint(w, tc.reply)
+				case "DELETE /session/s1":
+				default:
+					t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+				}
+			}))
+			defer server.Close()
+			result, err := runOpencodeAgainst(t, server)
+			if sessions.Load() != tc.sessions || messages.Load() != tc.messages {
+				t.Fatalf("sessions=%d, messages=%d, err=%v", sessions.Load(), messages.Load(), err)
+			}
+			if tc.wantErr != "" {
+				if !IsStructuredOutputRejected(err) || (tc.first == prose && !strings.Contains(err.Error(), "Investigating")) {
+					t.Fatalf("lost original rejection: %v", err)
+				}
+				if !opencodeReplayUnsafe(err) || !strings.Contains(err.Error(), tc.wantErr) || (result != nil && result.Output != nil) {
+					t.Fatalf("expected %q failure, got %+v, %v", tc.wantErr, result, err)
+				}
+				return
+			}
+			if err != nil || result == nil || string(result.Output) != `{"summary":"done"}` {
+				t.Fatalf("unexpected answer: %+v, %v", result, err)
+			}
+			if tc.sessions == 1 && tc.messages == 2 && result.Usage.InputTokens != 10 {
+				t.Errorf("wrong usage %+v", result.Usage)
+			}
+		})
+	}
+}
+
+func TestOpencodeSession_ProseRecoveryTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		firstErr := opencodeTurnFailure(opencodeToolsRan, RejectStructuredOutput(errProseFinal))
+		_, err := runOpencodeSession(t.Context(), RunOpts{}, func(ctx context.Context, _ RunOpts, recovery bool) (*Result, error) {
+			if !recovery {
+				return nil, firstErr
+			}
+			if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) != time.Minute {
+				t.Fatalf("expected a one-minute recovery deadline, got %v", deadline)
+			}
+			<-ctx.Done()
+			return nil, ctx.Err()
+		})
+		if !errors.Is(err, firstErr) || !IsStructuredOutputRejected(err) || errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("expected original rejection after recovery timeout, got %v", err)
+		}
+		if !strings.Contains(err.Error(), context.DeadlineExceeded.Error()) {
+			t.Fatalf("missing recovery timeout diagnostic: %v", err)
+		}
+	})
 }

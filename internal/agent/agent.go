@@ -423,6 +423,8 @@ func outputSnippet(text string) string {
 	return trimmed
 }
 
+var errProseFinal = errors.New("ended its turn with prose instead of the required JSON object")
+
 func parseStructuredTextOutput(text string, schema json.RawMessage, preferTerminal bool) (json.RawMessage, error) {
 	validationSchema, err := textValidationSchema(schema)
 	if err != nil {
@@ -504,7 +506,7 @@ func parseStructuredTextOutput(text string, schema json.RawMessage, preferTermin
 
 	trimmedText := strings.TrimSpace(text)
 	if !strings.HasPrefix(trimmedText, "{") {
-		return nil, fmt.Errorf("ended its turn with prose instead of the required JSON object")
+		return nil, errProseFinal
 	}
 	return nil, rawErr
 }

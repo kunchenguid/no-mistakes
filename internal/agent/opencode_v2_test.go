@@ -20,15 +20,17 @@ import (
 // not the V1 adapter's wire types. The full pipeline fixture and opt-in real
 // OpenCode smoke test cover process startup independently of this HTTP boundary.
 type opencodeV2Fixture struct {
-	mu           sync.Mutex
-	calls        []string
-	created      map[string]json.RawMessage
-	prompt       string
-	outcome      string
-	pages        []string
-	events       string
-	defaultModel bool
-	wait         func(http.ResponseWriter, *http.Request)
+	mu            sync.Mutex
+	calls         []string
+	created       map[string]json.RawMessage
+	prompt        string
+	outcome       string
+	pages         []string
+	recoveryPages []string
+	denyStatus    int
+	events        string
+	defaultModel  bool
+	wait          func(http.ResponseWriter, *http.Request)
 }
 
 func (f *opencodeV2Fixture) server(t *testing.T) *httptest.Server {
@@ -57,6 +59,19 @@ func (f *opencodeV2Fixture) server(t *testing.T) *httptest.Server {
 			fmt.Fprint(w, f.events)
 			// Ending the volatile stream is deliberate. Only the wait/projection
 			// boundary may establish the final answer or absence of tool effects.
+		case "PATCH /api/session/ses_fixture":
+			var body struct {
+				Permissions []map[string]string `json:"permissions"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || len(body.Permissions) != 1 ||
+				body.Permissions[0]["action"] != "*" || body.Permissions[0]["resource"] != "*" || body.Permissions[0]["effect"] != "deny" {
+				t.Errorf("expected blanket tool denial, got %+v (%v)", body, err)
+			}
+			if f.denyStatus != 0 {
+				w.WriteHeader(f.denyStatus)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
 		case "POST /api/session/ses_fixture/prompt":
 			var body map[string]json.RawMessage
 			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -67,6 +82,13 @@ func (f *opencodeV2Fixture) server(t *testing.T) *httptest.Server {
 			}
 			if err := json.Unmarshal(body["text"], &f.prompt); err != nil {
 				t.Error(err)
+			}
+			if f.count("POST /api/session/ses_fixture/prompt") == 2 && f.count("POST /api/session") == 1 {
+				if f.count("PATCH /api/session/ses_fixture") != 1 || !strings.Contains(f.prompt, "Do not use tools") || strings.Contains(f.prompt, "original task") {
+					t.Errorf("unsafe recovery prompt: %q", f.prompt)
+				}
+				fmt.Fprint(w, `{"data":{"id":"msg_recover","type":"user"}}`)
+				return
 			}
 			fmt.Fprint(w, `{"data":{"id":"msg_prompt","type":"user"}}`)
 		case "POST /api/experimental/session/ses_fixture/wait":
@@ -94,12 +116,16 @@ func (f *opencodeV2Fixture) server(t *testing.T) *httptest.Server {
 			} else if r.URL.Query().Get("order") != "asc" {
 				t.Error("messages must be read chronologically")
 			}
-			if index >= len(f.pages) {
+			pages := f.pages
+			if f.count("PATCH /api/session/ses_fixture") != 0 {
+				pages = f.recoveryPages
+			}
+			if index >= len(pages) {
 				t.Error("unexpected projection page")
 				http.Error(w, "bad page", 500)
 				return
 			}
-			fmt.Fprint(w, f.pages[index])
+			fmt.Fprint(w, pages[index])
 		case "POST /api/session/ses_fixture/interrupt":
 			fmt.Fprint(w, `{"interrupted":false}`)
 		case "DELETE /api/session/ses_fixture":
@@ -207,7 +233,8 @@ func TestOpencodeV2_ProviderFailureCannotBecomeAnAnswerOrAReplayedTurn(t *testin
 func TestOpencodeV2_PaginationFindsEarlierToolEffectsBeforeRejectingFinalOutput(t *testing.T) {
 	f := &opencodeV2Fixture{pages: []string{
 		`{"data":[{"id":"msg_tool","type":"assistant","content":[{"type":"tool","id":"tool_effect","name":"shell","state":{"status":"completed"}}],"tokens":{"input":10,"output":2}}],"cursor":{"next":"page-2"}}`,
-		v2Page("503 temporarily unavailable"),
+		// Malformed JSON, not a prose ending eligible for same-session recovery.
+		v2Page(`{"summary":"503 temporarily unavailable"`),
 	}}
 	result, err := v2Agent(f.server(t)).Run(context.Background(), RunOpts{CWD: t.TempDir(), Prompt: "do work", JSONSchema: json.RawMessage(`{"type":"object"}`)})
 	if err == nil || !IsStructuredOutputRejected(err) || !opencodeReplayUnsafe(err) {
@@ -373,5 +400,57 @@ func TestOpencodeV2_RedirectCannotReceiveThePrivateServerCredential(t *testing.T
 	err := client.json(context.Background(), http.MethodGet, origin.URL+"/api/info", nil, nil)
 	if err == nil || forwarded.Load() || strings.Contains(err.Error(), "fixture-credential") {
 		t.Fatalf("unsafe redirect or error disclosure: forwarded=%v err=%v", forwarded.Load(), err)
+	}
+}
+
+func TestOpencodeV2_ProseRecovery(t *testing.T) {
+	defer withFastBackoff(t)()
+	const tool = `{"id":"msg_tool","type":"assistant","content":[{"type":"tool"}],"tokens":{"input":10}},`
+	const prose = `{"id":"msg_prose","type":"assistant","content":[{"type":"text","text":"Investigating"}],"tokens":{"input":2}}`
+	const first = tool + prose + `,{"id":"msg_idle1","type":"idle","outcome":"succeeded"}`
+	const boundary = `,{"id":"msg_recover","type":"user"},`
+	const idle = `,{"id":"msg_idle2","type":"idle","outcome":"succeeded"}`
+	const valid = `{"id":"msg_result","type":"assistant","content":[{"type":"text","text":"{\"summary\":\"done\"}"}],"tokens":{"input":3}}`
+	page := func(messages string) string { return `{"data":[` + messages + `],"cursor":{}}` }
+	for _, tc := range []struct {
+		name, reply string
+		denyStatus  int
+		wantErr     string
+	}{
+		{"recovered", boundary + valid, 0, ""},
+		{"system and compaction", boundary + valid + `,{"id":"msg_system","type":"system"},{"id":"msg_compaction","type":"compaction"}`, 0, ""},
+		{"tool before valid answer", boundary + strings.Replace(tool, "msg_tool", "msg_new", 1) + valid, 0, "recovery ran a tool"},
+		{"prose again", boundary + `{"id":"msg_again","type":"assistant","content":[{"type":"text","text":"Still looking"}]}`, 0, "Still looking"},
+		{"wrong schema", boundary + strings.Replace(valid, "summary", "wrong", 1), 0, "summary"},
+		{"missing recovery prompt", "," + valid, 0, "prompt"},
+		{"permission update failed", "", 503, "503"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &opencodeV2Fixture{pages: []string{page(first)}, denyStatus: tc.denyStatus,
+				recoveryPages: []string{page(first + tc.reply + idle)}}
+			result, err := v2Agent(f.server(t)).Run(context.Background(), RunOpts{CWD: t.TempDir(), Prompt: "original task", JSONSchema: json.RawMessage(`{"type":"object","required":["summary"]}`)})
+			wantPrompts := 2
+			if tc.denyStatus != 0 {
+				wantPrompts = 1
+			}
+			if f.count("POST /api/session") != 1 || f.count("PATCH /api/session/ses_fixture") != 1 ||
+				f.count("POST /api/session/ses_fixture/prompt") != wantPrompts ||
+				f.count("POST /api/experimental/session/ses_fixture/wait") != wantPrompts ||
+				f.count("DELETE /api/session/ses_fixture") != 1 {
+				t.Fatalf("unexpected recovery lifecycle %v, err %v", f.calls, err)
+			}
+			if tc.wantErr != "" {
+				if !IsStructuredOutputRejected(err) || !strings.Contains(err.Error(), "Investigating") {
+					t.Fatalf("lost original rejection: %v", err)
+				}
+				if !opencodeReplayUnsafe(err) || !strings.Contains(err.Error(), tc.wantErr) || (result != nil && result.Output != nil) {
+					t.Fatalf("expected %q failure, got %+v, %v", tc.wantErr, result, err)
+				}
+				return
+			}
+			if err != nil || result == nil || string(result.Output) != `{"summary":"done"}` || result.Usage.InputTokens != 15 {
+				t.Fatalf("wrong recovered result or usage: %+v, %v", result, err)
+			}
+		})
 	}
 }
