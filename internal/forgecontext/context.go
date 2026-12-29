@@ -57,14 +57,7 @@ func Resolve(ctx context.Context, profiles config.ForgeProfiles, upstreamURL, fo
 		}
 		if provider == scm.ProviderUnknown {
 			var inferErr error
-			provider, inferErr = configuredProviderForHost(profiles, scm.ResolveHostKeeping(ctx, targetRemote, func(address string) bool {
-				for _, profile := range profiles {
-					if profileContainsHost(profile, address) {
-						return true
-					}
-				}
-				return false
-			}))
+			provider, inferErr = configuredProviderForHost(profiles, scm.ResolveHost(ctx, targetRemote))
 			if inferErr != nil {
 				return nil, inferErr
 			}
@@ -220,7 +213,7 @@ func loadGitHubHosts(dir string) (githubHosts, error) {
 
 func githubHostEntryFor(hosts githubHosts, targetHost string) (githubHostEntry, bool) {
 	for host, entry := range hosts {
-		if strings.EqualFold(strings.TrimSpace(host), targetHost) {
+		if scm.SameHost(host, targetHost) {
 			return entry, true
 		}
 	}
@@ -250,7 +243,7 @@ func loadGitLabConfig(dir string) (gitlabConfig, error) {
 
 func gitlabConfigHasHost(cfg gitlabConfig, targetHost string) bool {
 	for host, entry := range cfg.Hosts {
-		if strings.EqualFold(strings.TrimSpace(host), targetHost) || strings.EqualFold(scm.ExtractHost(entry.APIHost), targetHost) {
+		if scm.SameHost(host, targetHost) || scm.NamesHost(entry.APIHost, targetHost) {
 			return true
 		}
 	}
@@ -536,7 +529,7 @@ func validateGitLabProfile(dir, targetHost, expectedLogin string) error {
 
 func gitlabActiveUser(cfg gitlabConfig, targetHost string) string {
 	for host, entry := range cfg.Hosts {
-		if strings.EqualFold(strings.TrimSpace(host), targetHost) || strings.EqualFold(scm.ExtractHost(entry.APIHost), targetHost) {
+		if scm.SameHost(host, targetHost) || scm.NamesHost(entry.APIHost, targetHost) {
 			return entry.User
 		}
 	}

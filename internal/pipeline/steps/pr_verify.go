@@ -77,6 +77,9 @@ func NewPRAppendixReader(ctx context.Context, cfg *config.Config, repoURL string
 		return nil, fmt.Errorf("provider does not support repository-bound numbered PR reads")
 	}
 	expected := scm.RepositoryIdentity{Host: resolvedHost(sctx, repoURL), Path: scm.RepoPath(repoURL)}
+	if provider.IsPlugin() {
+		expected.Host = providerPluginHost(sctx, repoURL)
+	}
 	remote, _ := url.Parse(repoURL)
 	compareWebAuthority := !provider.IsPlugin() && remote != nil && (remote.Scheme == "http" || remote.Scheme == "https")
 	if compareWebAuthority {

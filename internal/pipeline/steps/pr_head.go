@@ -82,7 +82,9 @@ func publishedPRPushBinding(sctx *pipeline.StepContext, host scm.Host) (*db.Run,
 	if kind == "fork" {
 		// A fork belongs to its parent's forge instance. Equal owner/repository
 		// slugs on different hosts cannot identify the pushed repository.
-		sourceHost := scm.ResolveHost(sctx.Ctx, sctx.Repo.ForkURL)
+		sourceHost := scm.ResolveHostKeeping(sctx.Ctx, sctx.Repo.ForkURL, func(address string) bool {
+			return sctx.ForgeContext != nil && scm.SameHost(address, sctx.ForgeContext.Host)
+		})
 		reviewHost := resolvedHost(sctx, sctx.Repo.UpstreamURL)
 		if sourceHost == "" || reviewHost == "" || !strings.EqualFold(sourceHost, reviewHost) {
 			return nil, fmt.Errorf("verify published PR: successful push binding names a different forge host than the review object")

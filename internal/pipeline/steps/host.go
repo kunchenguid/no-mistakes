@@ -69,8 +69,13 @@ func providerPluginForStep(sctx *pipeline.StepContext) (string, bool) {
 		return "", false
 	}
 	return sctx.Config.ProviderPlugins.Select(scm.ExtractHost(remote), func() string {
-		return scm.ResolveHostKeeping(sctx.Ctx, remote, sctx.Config.ProviderPlugins.Claims)
+		return providerPluginHost(sctx, remote)
 	})
+}
+
+// providerPluginHost resolves remote's host as provider plugin selection does.
+func providerPluginHost(sctx *pipeline.StepContext, remote string) string {
+	return scm.ResolveHostKeeping(sctx.Ctx, remote, sctx.Config.ProviderPlugins.Claims)
 }
 
 func providerPluginRemote(sctx *pipeline.StepContext) string {
@@ -324,7 +329,7 @@ func buildPluginHost(sctx *pipeline.StepContext, name string, cmdFactory plugin.
 		Args:       cfg.Args,
 		Repository: plugin.Repository{
 			RemoteURL: safeurl.Redact(remote),
-			Host:      scm.ResolveHostKeeping(sctx.Ctx, remote, sctx.Config.ProviderPlugins.Claims),
+			Host:      providerPluginHost(sctx, remote),
 			RawHost:   scm.ExtractHost(remote),
 			Path:      repoPath,
 		},

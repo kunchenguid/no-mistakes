@@ -444,7 +444,7 @@ func forgejoBaseMatchesResolvedRemote(baseRaw, remoteRaw, resolvedHost string) b
 	if err != nil {
 		return false
 	}
-	if !strings.EqualFold(resolvedHost, base.Hostname()) {
+	if !SameHost(resolvedHost, base.Hostname()) {
 		return false
 	}
 	_, remotePath, _, ok := providerRemoteParts(remoteRaw)
@@ -641,6 +641,28 @@ func canonicalSSHHost(host string) string {
 	return stripped
 }
 
+// SameHost reports whether two hosts without ports are the same name or the
+// same IP address, however an IPv6 address is spelled or bracketed.
+func SameHost(a, b string) bool {
+	a, b = strings.TrimSpace(a), strings.TrimSpace(b)
+	if strings.EqualFold(a, b) {
+		return true
+	}
+	ip := net.ParseIP(strings.Trim(a, "[]"))
+	return ip != nil && ip.Equal(net.ParseIP(strings.Trim(b, "[]")))
+}
+
+// NamesHost reports whether a configured URL, or host with an optional port,
+// names host.
+func NamesHost(configured, host string) bool {
+	if _, rest, isURL := strings.Cut(configured, "://"); isURL {
+		configured = rest
+	}
+	configured, _, _ = strings.Cut(configured, "/")
+	named := canonicalSSHHost(configured[strings.LastIndex(configured, "@")+1:])
+	return named != "" && named == canonicalSSHHost(host)
+}
+
 // matchableSSHDomainHost reports whether host is an IP address or an ASCII DNS
 // hostname, the only two shapes a resolved remote host can ever equal. A
 // wildcard, a trailing dot, an empty label, a label edged by a hyphen or an
@@ -706,12 +728,8 @@ func glabKnowsHost(host string) bool {
 	if err := yaml.Unmarshal(data, &cfg); err != nil {
 		return false
 	}
-	host = strings.ToLower(host)
 	for key, h := range cfg.Hosts {
-		if strings.ToLower(strings.TrimSpace(key)) == host {
-			return true
-		}
-		if api := strings.ToLower(strings.TrimSpace(h.APIHost)); api != "" && ExtractHost(api) == host {
+		if SameHost(key, host) || NamesHost(h.APIHost, host) {
 			return true
 		}
 	}
@@ -751,9 +769,8 @@ func ghKnowsHost(host string) bool {
 	if err := yaml.Unmarshal(data, &hosts); err != nil {
 		return false
 	}
-	host = strings.ToLower(host)
 	for key := range hosts {
-		if strings.ToLower(strings.TrimSpace(key)) == host {
+		if SameHost(key, host) {
 			return true
 		}
 	}
@@ -828,11 +845,9 @@ func teaInstanceForHost(host string) string {
 	if err := yaml.Unmarshal(data, &cfg); err != nil {
 		return ""
 	}
-	host = strings.ToLower(host)
 	match := ""
 	for instance, entry := range cfg.Hosts {
-		sshHost := strings.ToLower(strings.TrimSpace(stripPort(entry.SSHHost)))
-		if ExtractHost(instance) != host && (sshHost == "" || sshHost != host) {
+		if !NamesHost(instance, host) && !NamesHost(entry.SSHHost, host) {
 			continue
 		}
 		if match != "" {
@@ -862,12 +877,8 @@ func teaLoginForHost(host string) (string, bool) {
 	if err := yaml.Unmarshal(data, &cfg); err != nil {
 		return "", false
 	}
-	host = strings.ToLower(host)
 	for _, login := range cfg.Logins {
-		if url := strings.ToLower(strings.TrimSpace(login.URL)); url != "" && ExtractHost(url) == host {
-			return login.Name, true
-		}
-		if sshHost := strings.ToLower(strings.TrimSpace(stripPort(login.SSHHost))); sshHost != "" && sshHost == host {
+		if NamesHost(login.URL, host) || NamesHost(login.SSHHost, host) {
 			return login.Name, true
 		}
 	}

@@ -53,4 +53,23 @@ func TestPinnedAddressKeptWhenConfigurationNamesIt(t *testing.T) {
 			t.Fatalf("Resolve() = %+v, want host 192.0.2.70", resolved)
 		}
 	})
+
+	t.Run("GitLab profile whose api_host is the IPv6 address", func(t *testing.T) {
+		if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte("#!/bin/sh\necho 'hostname 2001:db8::70'\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		dir := t.TempDir()
+		hosts := "hosts:\n    gitlab.internal:\n        api_host: \"[2001:db8::70]\"\n        user: octo\n"
+		if err := os.WriteFile(filepath.Join(dir, "config.yml"), []byte(hosts), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		profiles := config.ForgeProfiles{"gitlab.com": {GLabConfigDir: dir, ExpectedLogin: "octo"}}
+		resolved, err := Resolve(context.Background(), profiles, "git@gitlab.com:owner/repo.git", "")
+		if err != nil {
+			t.Fatalf("Resolve: %v", err)
+		}
+		if resolved == nil || resolved.Host != "2001:db8::70" {
+			t.Fatalf("Resolve() = %+v, want host 2001:db8::70", resolved)
+		}
+	})
 }

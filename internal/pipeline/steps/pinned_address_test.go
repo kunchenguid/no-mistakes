@@ -1,27 +1,40 @@
 package steps
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"runtime"
 	"testing"
 
 	"github.com/kunchenguid/no-mistakes/internal/config"
+	"github.com/kunchenguid/no-mistakes/internal/forgecontext"
 	"github.com/kunchenguid/no-mistakes/internal/scm"
 )
 
-// Intent: maintainer's routing question on pull request 1968. A provider
-// plugin or Forgejo setting naming the pinned address still routes the steps.
-func TestPinnedAddressRoutesStepsToTheConfiguredProvider(t *testing.T) {
+// pinSSHHostName makes `ssh -G` report address for every host and isolates the
+// forge CLI configuration.
+func pinSSHHostName(t *testing.T, address string) {
+	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("stands in for ssh with a shell script")
 	}
 	bin := t.TempDir()
 	// The line `ssh -G` prints for a Host block with an address as HostName.
-	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte("#!/bin/sh\necho 'hostname 192.0.2.70'\n"), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte("#!/bin/sh\necho 'hostname "+address+"'\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("GH_CONFIG_DIR", t.TempDir())
+	t.Setenv("GLAB_CONFIG_DIR", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("TEA_CONFIG_DIR", "")
+}
+
+// Intent: maintainer's routing question on pull request 1968. A provider
+// plugin or Forgejo setting naming the pinned address still routes the steps.
+func TestPinnedAddressRoutesStepsToTheConfiguredProvider(t *testing.T) {
+	pinSSHHostName(t, "192.0.2.70")
 	dir, baseSHA, headSHA := setupGitRepo(t)
 	sctx := newTestContextWithDBRecords(t, &mockAgent{name: "test"}, dir, baseSHA, headSHA, config.Commands{})
 	sctx.Repo.UpstreamURL = "git@github.com:owner/repo.git"
@@ -35,5 +48,55 @@ func TestPinnedAddressRoutesStepsToTheConfiguredProvider(t *testing.T) {
 	sctx.Env = []string{"FORGEJO_BASE_URL=https://192.0.2.70"}
 	if host, reason := buildHost(sctx, scm.ProviderForgejo); host == nil {
 		t.Errorf("buildHost(forgejo) skipped: %s", reason)
+	}
+}
+
+// Intent: an address a provider plugin names still identifies the repository
+// when a numbered PR read is checked against --repo.
+func TestPinnedAddressPluginPRReadMatchesRepository(t *testing.T) {
+	pinSSHHostName(t, "192.0.2.70")
+	bin := fakeCLIBinDir(t)
+	linkTestBinary(t, bin, "appendix-provider")
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("FAKE_CLI_MODE", "pr-appendix-verify")
+	t.Setenv("FAKE_CLI_STATUS_JSON", `{"protocol_version":1,"max_pr_body_chars":0,"capabilities":{}}`)
+	t.Setenv("FAKE_CLI_PR_CONTENT_JSON", `{"pr":{"number":"7","url":"https://192.0.2.70/owner/repo/pulls/7"},"title":"Target PR","body":"author"}`)
+	cfg := config.Merge(config.DefaultGlobalConfig(), &config.RepoConfig{})
+	cfg.ProviderPlugins = config.ProviderPlugins{"test": {Command: "appendix-provider", Hosts: []string{"192.0.2.70"}}}
+
+	reader, err := NewPRAppendixReader(context.Background(), cfg, "git@github.com:owner/repo.git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if content, err := reader(context.Background(), "7"); err != nil || content.Body != "author" {
+		t.Fatalf("read = %+v, %v", content, err)
+	}
+}
+
+type acceptingHeadVerifier struct{ scm.Host }
+
+func (acceptingHeadVerifier) VerifyPRHead(context.Context, *scm.PR, string, string) error { return nil }
+
+// Intent: a fork and its parent pinned to one address stay on one forge when
+// only the selected profile's config directory names that address.
+func TestPinnedAddressForkSharesTheProfileHost(t *testing.T) {
+	pinSSHHostName(t, "192.0.2.70")
+	ghDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(ghDir, "hosts.yml"), []byte("192.0.2.70:\n    user: octo\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dir, base, head := setupGitRepo(t)
+	sctx := newPRTestContext(t, &mockAgent{name: "test"}, dir, base, head, config.Commands{})
+	sctx.Repo.UpstreamURL = "git@github.com:parent/repo.git"
+	sctx.Repo.ForkURL = "git@github.com:me/repo.git"
+	forge, err := forgecontext.Resolve(context.Background(), config.ForgeProfiles{"github.com": {GHConfigDir: ghDir}}, sctx.Repo.UpstreamURL, sctx.Repo.ForkURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sctx.ForgeContext = forge
+	recordPRTestPush(t, sctx)
+
+	if err := verifyPublishedPR(sctx, acceptingHeadVerifier{}, &scm.PR{Number: "7"}); err != nil {
+		t.Fatalf("fork on the parent's pinned address refused: %v", err)
 	}
 }

@@ -114,11 +114,19 @@ func TestDetectProvider_SSHHostNameIsAnAddress(t *testing.T) {
     192.0.2.40:
         token: xxx
         api_host: 192.0.2.40
+    gitlab.internal:
+        token: xxx
+        api_host: "[2001:db8::40]:8443"
 `)
 	writeTeaConfig(t, `logins:
     - name: work
       url: https://192.0.2.50:3000
       ssh_host: 192.0.2.50
+      user: someuser
+      token: xxx
+    - name: work6
+      url: http://[2001:db8::50]:3000
+      ssh_host: 2001:db8::51
       user: someuser
       token: xxx
 `)
@@ -141,6 +149,11 @@ func TestDetectProvider_SSHHostNameIsAnAddress(t *testing.T) {
 		{"configured IPv6 address outranks a hosted name", "git@gitlab.com:group/repo.git", "2001:db8::20", "2001:db8::20", ProviderGitHub},
 		{"glab-only address outranks a hosted name", "git@github.com:owner/repo.git", "192.0.2.40", "192.0.2.40", ProviderGitLab},
 		{"tea-only address outranks a hosted name", "git@github.com:owner/repo.git", "192.0.2.50", "192.0.2.50", ProviderGitea},
+		{"glab-only IPv6 address outranks a hosted name", "git@github.com:owner/repo.git", "2001:db8::40", "2001:db8::40", ProviderGitLab},
+		{"tea-only IPv6 address outranks a hosted name", "git@github.com:owner/repo.git", "2001:db8::50", "2001:db8::50", ProviderGitea},
+		{"tea-only IPv6 SSH host outranks a hosted name", "git@github.com:owner/repo.git", "2001:db8::51", "2001:db8::51", ProviderGitea},
+		{"alias to a tea-only IPv6 address", "git@gitea-work:owner/repo.git", "2001:db8::50", "2001:db8::50", ProviderGitea},
+		{"IPv6 address in a longer spelling", "git@gitlab.com:group/repo.git", "2001:db8:0:0::20", "2001:db8:0:0::20", ProviderGitHub},
 		{"gh-configured enterprise host pinned to an address", "git@ghe.example.com:org/repo.git", "192.0.2.10", "192.0.2.10", ProviderUnknown},
 		{"enterprise host pinned to a configured address", "git@ghe.example.com:org/repo.git", "192.0.2.20", "192.0.2.20", ProviderGitHub},
 		{"alias to a configured address", "git@work:org/repo.git", "192.0.2.20", "192.0.2.20", ProviderGitHub},
@@ -657,6 +670,9 @@ hosts:
         user: otheruser
         users:
             otheruser: {}
+    http://[2001:db8::50]:3000:
+        ssh_host: 2001:db8::51
+        users: {}
     https://dup.example.com:
         users: {}
     https://dup.example.com/sub:
@@ -667,6 +683,8 @@ hosts:
 		"gitea.internal":           "https://gitea.internal:3000", // url host match
 		"git.internal":             "https://gitea.internal:3000", // ssh_host match, port ignored
 		"gitea.example.org":        "https://gitea.example.org",
+		"2001:db8::50":             "http://[2001:db8::50]:3000",
+		"2001:db8::51":             "http://[2001:db8::50]:3000",
 		"dup.example.com":          "", // two instances on one host: ambiguous, fail closed
 		"unconfigured.example.net": "",
 	}
@@ -709,6 +727,7 @@ func TestDetectProvider_ForgejoSettingsNameThePinnedAddress(t *testing.T) {
 	}{
 		{"base URL", ForgejoEnvironment{BaseURL: "https://192.0.2.60"}, "192.0.2.60", ProviderForgejo},
 		{"IPv6 base URL", ForgejoEnvironment{BaseURL: "https://[2001:db8::60]"}, "2001:db8::60", ProviderForgejo},
+		{"IPv6 base URL in a longer spelling", ForgejoEnvironment{BaseURL: "https://[2001:db8:0:0::60]"}, "2001:db8::60", ProviderForgejo},
 		{"SSH domain", ForgejoEnvironment{BaseURL: "https://git.example.com", SSHDomain: "192.0.2.61"}, "192.0.2.61", ProviderForgejo},
 		{"settings naming another host", ForgejoEnvironment{BaseURL: "https://git.example.com", SSHDomain: "192.0.2.61"}, "140.82.116.3", ProviderGitHub},
 		{"SSH domain without a base URL", ForgejoEnvironment{SSHDomain: "192.0.2.61"}, "192.0.2.61", ProviderGitHub},
