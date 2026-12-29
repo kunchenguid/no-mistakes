@@ -379,6 +379,7 @@ func TestTestAnalyzerFallbackReportsRepeatedFindingOnce(t *testing.T) {
 		{"two unexplained verdicts", fallbackReport("inconclusive", oracle, ""), fallbackReport("no-go", oracle, ""), fallbackReport("go", oracle, ""), "inconclusive", []string{types.ActionAskUser, types.ActionAskUser}},
 		{"two failed attempts report one defect", fallbackReport("no-go", oracle, defect), fallbackReport("no-go", oracle, defect), fallbackReport("go", oracle, ""), "inconclusive", []string{types.ActionAskUser}},
 		{"repeated note does not explain a no-go", fallbackReport("go", oracle, note), fallbackReport("no-go", oracle, note), fallbackReport("go", oracle, ""), "inconclusive", []string{types.ActionAskUser}},
+		{"defect kept by the replacement does not explain a no-go", fallbackReport("go", oracle, defect), fallbackReport("no-go", oracle, defect), fallbackReport("go", oracle, defect), "inconclusive", []string{types.ActionAutoFix, types.ActionAskUser}},
 		{"covered gap does not explain a no-go", fallbackReport("no-go", nativeGap, ""), "", fallbackReport("go", nativePass, ""), "inconclusive", []string{types.ActionAskUser}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -399,6 +400,23 @@ func TestTestAnalyzerFallbackReportsRepeatedFindingOnce(t *testing.T) {
 				t.Fatalf("verdict %q, items %+v", got.Verdict, got.Items)
 			}
 		})
+	}
+}
+
+func TestTestAnalyzerFallbackKeepsDifferentFailureEvidence(t *testing.T) {
+	failure := func(evidence string) string {
+		return fallbackReport("no-go", `{"name":"checkout","result":"fail","live":true,"evidence":"`+evidence+`","reason":""}`, "")
+	}
+	ag := agent.NewFallback([]agent.Agent{
+		rejectedTestProvider(failure("500 on empty cart")),
+		testProvider("replacement", failure("403 on expired token"), nil),
+	})
+	got, err := runTestAnalyzer(&pipeline.StepContext{Ctx: t.Context(), Agent: ag}, "gather evidence")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Verdict != "no-go" || len(got.Items) != 0 || len(got.Scenarios) != 2 || !strings.Contains(got.Scenarios[1].Reason, "500 on empty cart") {
+		t.Fatalf("the first failure's evidence is gone: %+v", got)
 	}
 }
 

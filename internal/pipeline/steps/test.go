@@ -522,7 +522,7 @@ func carryFailedTestAttempts(current *Findings, failed []failedTestAttempt) {
 		listed[[2]string{s.Name, reason}] = true
 	}
 	reported := slices.Clone(current.Items)
-	var earlier []Finding
+	var carried []Finding
 	for _, attempt := range failed {
 		source, prior, start := attempt.source, attempt.report, len(current.Items)
 		// A finding already reported with the same content and action adds
@@ -534,6 +534,7 @@ func carryFailedTestAttempts(current *Findings, failed []failedTestAttempt) {
 				return
 			}
 			reported = append(reported, item)
+			carried = append(carried, item)
 			current.Items = append(current.Items, Finding{
 				Severity: types.FindingSeverityWarning, Action: types.ActionAskUser,
 				Description: source + ": " + item.Description, File: item.File, Line: item.Line,
@@ -544,18 +545,15 @@ func carryFailedTestAttempts(current *Findings, failed []failedTestAttempt) {
 		}
 		// A finding carried from an earlier attempt already explains this verdict.
 		explained := false
-		var carried []Finding
 		for _, item := range prior.Items {
 			if strings.TrimSpace(item.Description) == "" {
 				item.Description = "reported a finding without a description"
 			}
 			if item.ActionOrDefault() == types.ActionAskUser || item.Severity != types.FindingSeverityInfo {
-				explained = explained || slices.ContainsFunc(earlier, func(e Finding) bool { return pipeline.SameFinding(e, item) })
-				carried = append(carried, item)
+				explained = explained || slices.ContainsFunc(carried, func(c Finding) bool { return pipeline.SameFinding(c, item) })
 				ask(item)
 			}
 		}
-		earlier = append(earlier, carried...)
 
 		names := make(map[string]int)
 		for _, s := range prior.Scenarios {
@@ -569,14 +567,16 @@ func carryFailedTestAttempts(current *Findings, failed []failedTestAttempt) {
 			isFailure := s.Result == types.ScenarioResultFail
 			// An untested scenario does not explain a no-go.
 			explained = explained || isFailure || prior.Verdict != types.TestVerdictNoGo
-			// The replacement's own no-go covers a failure it confirms.
-			if names[s.Name] == 1 && (passed[s.Name] || isFailure && refailed[s.Name]) {
+			unique := names[s.Name] == 1
+			if unique && passed[s.Name] {
 				continue
 			}
 			name := cmp.Or(strings.TrimSpace(s.Name), "unnamed scenario")
 			// An untested scenario never parks by itself: under a go verdict it
-			// stays listed without a question.
-			if prior.Verdict != types.TestVerdictGo || isFailure {
+			// stays listed without a question. So does a failure the replacement
+			// confirms, because its own no-go covers it.
+			confirmed := isFailure && unique && refailed[s.Name]
+			if !confirmed && (isFailure || prior.Verdict != types.TestVerdictGo) {
 				question(name + " remains unverified: " + reason)
 			}
 			if key := [2]string{s.Name, reason}; !listed[key] {
