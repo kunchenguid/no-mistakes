@@ -48,13 +48,81 @@ fi
 
 FILENAME="no-mistakes-${VERSION}-${OS}-${ARCH}.tar.gz"
 URL="https://github.com/${REPO}/releases/download/${VERSION}/${FILENAME}"
+CHECKSUMS_URL="https://github.com/${REPO}/releases/download/${VERSION}/checksums.txt"
+
+is_sha256() {
+  case "$1" in
+    *[!0-9a-f]*) return 1 ;;
+  esac
+  [ "${#1}" -eq 64 ]
+}
+
+verify_checksum() {
+  archive_path="$1"
+  checksums_path="$2"
+  target_name="$3"
+  cr="$(printf '\r')"
+
+  expected_sha=""
+  while IFS="$(printf ' \t')" read -r hash name extra || [ -n "$hash" ]; do
+    hash="${hash%"$cr"}"
+    name="${name%"$cr"}"
+    extra="${extra%"$cr"}"
+    [ -n "$hash" ] && [ -n "$name" ] && [ -z "$extra" ] || continue
+    name="${name#\*}"
+    if [ "$name" = "$target_name" ]; then
+      expected_sha="$(printf '%s' "$hash" | tr '[:upper:]' '[:lower:]')"
+    fi
+  done < "$checksums_path"
+
+  if ! is_sha256 "$expected_sha"; then
+    echo "Error: no valid SHA-256 checksum for ${target_name} in checksums.txt; verify the release at https://github.com/${REPO}/releases/tag/${VERSION} before installing." >&2
+    exit 1
+  fi
+
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha_out="$(sha256sum < "$archive_path")" || sha_out=""
+  elif command -v shasum >/dev/null 2>&1; then
+    sha_out="$(shasum -a 256 < "$archive_path")" || sha_out=""
+  else
+    echo "Error: no SHA-256 tool found (need sha256sum or shasum); install coreutils or perl shasum and re-run this installer." >&2
+    exit 1
+  fi
+
+  actual_sha=""
+  if [ -n "$sha_out" ]; then
+    IFS="$(printf ' \t')" read -r actual_sha _ <<EOF
+$sha_out
+EOF
+    actual_sha="$(printf '%s' "$actual_sha" | tr -d '\r' | tr '[:upper:]' '[:lower:]')"
+  fi
+
+  if ! is_sha256 "$actual_sha"; then
+    echo "Error: failed to compute SHA-256 checksum for ${target_name}; check your SHA-256 tool and re-run this installer." >&2
+    exit 1
+  fi
+
+  if [ "$actual_sha" != "$expected_sha" ]; then
+    echo "Error: SHA-256 checksum mismatch for ${target_name} (expected ${expected_sha}, got ${actual_sha}); re-run the installer or verify the release at https://github.com/${REPO}/releases/tag/${VERSION}" >&2
+    exit 1
+  fi
+}
 
 TMPDIR="$(mktemp -d)"
 trap 'rm -rf "$TMPDIR"' EXIT
 
+ARCHIVE_PATH="${TMPDIR}/${FILENAME}"
+CHECKSUMS_PATH="${TMPDIR}/checksums.txt"
+
 echo "Downloading no-mistakes ${VERSION} for ${OS}/${ARCH}..."
-curl -fsSL "$URL" -o "${TMPDIR}/${FILENAME}"
-tar xzf "${TMPDIR}/${FILENAME}" -C "$TMPDIR"
+curl -fsSL "$URL" -o "$ARCHIVE_PATH"
+if ! curl -fsSL "$CHECKSUMS_URL" -o "$CHECKSUMS_PATH"; then
+  echo "Error: could not download checksums.txt for ${VERSION}; retry later or verify the release manually at https://github.com/${REPO}/releases/tag/${VERSION}" >&2
+  exit 1
+fi
+
+verify_checksum "$ARCHIVE_PATH" "$CHECKSUMS_PATH" "$FILENAME"
+tar xzf "$ARCHIVE_PATH" -C "$TMPDIR"
 
 if ! mkdir -p "$INSTALL_DIR"; then
   echo "Could not create install directory: $INSTALL_DIR"
