@@ -30,6 +30,11 @@ func fallbackReport(verdict, scenarios, items string) string {
 	return `{"summary":"checks","tested":["check"],"testing_summary":"ran checks","artifacts":[],"findings":[` + items + `],"scenarios":[` + scenarios + `],"verdict":"` + verdict + `"}`
 }
 
+// legacyItems is a go report that lists its findings under the legacy key.
+func legacyItems(findings, items string) string {
+	return strings.Replace(fallbackReport("go", oracle, items), `"findings":`, findings+`"items":`, 1)
+}
+
 func testProvider(name, report string, err error) agent.Agent {
 	return &mockAgent{name: name, runFn: func(context.Context, agent.RunOpts) (*agent.Result, error) {
 		if report == "" {
@@ -136,6 +141,8 @@ func TestTestAnalyzerFallback(t *testing.T) {
 		{"clean attempt cannot contribute passes", covered, graded, "go"},
 		{"inconclusive alone", fallbackReport("inconclusive", nativePass, ""), graded, "inconclusive"},
 		{"ask-user alone", fallbackReport("go", oracle, question), graded, "inconclusive"},
+		{"legacy note needs no human", fallbackReport("go", oracle, `{"severity":"info","description":"uses the default port","requires_human_review":false}`), graded, "go"},
+		{"legacy note needs a human", fallbackReport("go", oracle, `{"severity":"info","description":"uses the default port","requires_human_review":true}`), graded, "inconclusive"},
 		{"untested repeated", missing, missing, "go"},
 		{"inconclusive untested repeated", inconclusive, missing, "inconclusive"},
 		{"named live evidence", inconclusive, covered, "go"},
@@ -318,6 +325,10 @@ func TestTestAnalyzerFallbackKeepsReportWithContractSlip(t *testing.T) {
 		{"wrong-typed finding beside a question", fallbackReport("inconclusive", nativeGap, `"broken",`+question), "Should native launch require consent?", true},
 		{"wrong-typed scenario field", fallbackReport("no-go", strings.Replace(failed, `"live":true`, `"live":"yes"`, 1), ""), "launch crashed", true},
 		{"wrong-typed scenario beside a failed check", fallbackReport("no-go", `"broken",`+failed, ""), "launch crashed", true},
+		{"legacy items without findings", legacyItems("", question), "Should native launch require consent?", false},
+		{"legacy items beside empty findings", legacyItems(`"findings":[],`, question), "Should native launch require consent?", false},
+		{"legacy items beside null findings", legacyItems(`"findings":null,`, question), "Should native launch require consent?", false},
+		{"wrong-typed legacy item beside a question", legacyItems("", `"broken",`+question), "Should native launch require consent?", false},
 		{"untested without a reason", fallbackReport("inconclusive", strings.Replace(nativeGap, "missing account", "", 1), ""), "no reason given", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

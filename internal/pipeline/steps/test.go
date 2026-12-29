@@ -438,19 +438,32 @@ func parseFailedTestReport(raw []byte) (Findings, bool) {
 	// The plain type drops Finding's own decoder, which stops at the first
 	// wrong-typed field.
 	type plainFinding Finding
+	type wireFinding struct {
+		plainFinding
+		RequiresHumanReview *bool `json:"requires_human_review"`
+	}
 	var wire struct {
-		Items     []plainFinding       `json:"findings"`
+		Items     []wireFinding        `json:"findings"`
+		Legacy    []wireFinding        `json:"items"`
 		Scenarios []types.TestScenario `json:"scenarios"`
 		Verdict   string               `json:"verdict"`
 	}
 	// Unmarshal skips a value of the wrong type and still decodes the rest.
 	_ = json.Unmarshal(raw, &wire)
+	// Accept the same legacy shapes as types.ParseFindingsJSON.
+	if len(wire.Items) == 0 && wire.Legacy != nil {
+		wire.Items = wire.Legacy
+	}
 	if wire.Items == nil && wire.Scenarios == nil {
 		return Findings{}, false
 	}
 	report := Findings{Scenarios: wire.Scenarios, Verdict: cmp.Or(wire.Verdict, "unstated")}
 	for _, item := range wire.Items {
-		report.Items = append(report.Items, Finding(item))
+		// A missing action already means ask-user, so only false changes it.
+		if item.Action == "" && item.RequiresHumanReview != nil && !*item.RequiresHumanReview {
+			item.Action = types.ActionAutoFix
+		}
+		report.Items = append(report.Items, Finding(item.plainFinding))
 	}
 	return report, true
 }
