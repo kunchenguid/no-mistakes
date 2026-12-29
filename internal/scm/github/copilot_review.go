@@ -200,7 +200,7 @@ func compareCopilotReviews(a, b *copilotReviewNode) int {
 
 func (h *Host) observeCopilotReview(ctx context.Context, pr *scm.PR, owner, name string, number int, head string, snapshot copilotReviewSnapshot) (copilotObservation, error) {
 	result, err := selectCopilotReview(snapshot, head)
-	if err == nil && result.State == reviewCompletionMissing && result.RequestPRID != "" {
+	if err == nil && h.copilotRequests && result.State == reviewCompletionMissing && result.RequestPRID != "" {
 		// A request-eligible head can be waived by the operator, so the same
 		// observation carries the open threads of earlier heads.
 		result.Findings, _, err = h.openCopilotThreads(ctx, pr, owner, name, number)

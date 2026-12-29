@@ -740,8 +740,8 @@ func (s *CIStep) otherChecksSettledGreen(sctx *pipeline.StepContext) (settled bo
 	if err != nil || moved {
 		return false, false
 	}
-	// These are the forge's own checks: getCIChecks never adds the synthetic
-	// Copilot review, so there is no missing review to exclude here.
+	// A missing required Copilot review must still hold the step here, so it
+	// is never excluded.
 	if hasExecutingPendingChecks(checks, false) {
 		return false, false
 	}

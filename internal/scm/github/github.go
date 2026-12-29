@@ -35,6 +35,7 @@ type Host struct {
 	requiredReviews     []string
 	requiredReviewAppID int64
 	requiredStatus      bool
+	copilotRequests     bool // the operator opted in to Copilot review requests
 	draft               bool // open created PRs as drafts (gh pr create --draft)
 	// assetHTTP and assetUploadPrefix override the unofficial user-attachments
 	// upload transport in tests. Production leaves both nil/empty and uses
@@ -66,6 +67,14 @@ func New(cmd CmdFactory, cliAvailable func() bool, host, repo string) *Host {
 // each check, which is the only way a check is reported as scm.Check.Optional.
 func (h *Host) WithRequiredStatus(ask bool) *Host {
 	h.requiredStatus = ask
+	return h
+}
+
+// WithCopilotRequests reads the open Copilot threads of earlier heads when the
+// current head has no review, which only a request decision needs. The default
+// does no extra read.
+func (h *Host) WithCopilotRequests(enabled bool) *Host {
+	h.copilotRequests = enabled
 	return h
 }
 

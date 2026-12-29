@@ -390,6 +390,23 @@ func TestCopilotReviewChangeDuringDiscoveryIsNotCertified(t *testing.T) {
 	}
 }
 
+// The threads of earlier heads matter only to a request decision, so a missing
+// review costs no extra read unless requests are enabled.
+func TestCopilotMissingReviewReadsThreadsOnlyWithRequestsEnabled(t *testing.T) {
+	t.Parallel()
+	threads := copilotThreadsPayload(copilotThread{id: 1001, login: "copilot-pull-request-reviewer", authorID: scm.CopilotAuthorID, path: "a.go", line: 1, body: "Old head finding."})
+	for _, enabled := range []bool{false, true} {
+		host, calls := statefulCopilotHost(t, []string{copilotReviewsPayload(reviewHead, false)}, threads)
+		checks, err := host.WithCopilotRequests(enabled).requiredReviewChecks(context.Background(), &scm.PR{Number: "42", HeadSHA: reviewHead}, "copilot", nil)
+		if err != nil || len(checks) != 1 || checks[0].State != "MISSING" || (len(checks[0].ReviewFindings) == 1) != enabled {
+			t.Fatalf("enabled=%t: checks=%+v err=%v", enabled, checks, err)
+		}
+		if read := strings.Contains(strings.Join(calls(), "\n"), "reviewThreads"); read != enabled {
+			t.Fatalf("enabled=%t: review threads read = %t", enabled, read)
+		}
+	}
+}
+
 func TestCopilotReviewPaginatesEveryReviewPage(t *testing.T) {
 	t.Parallel()
 	first := copilotReviewsPage(reviewHead, false, "c1", copilotReview("101", "COMMENTED", reviewHead, "2026-11-19T02:00:00Z", copilotCleanBody))
