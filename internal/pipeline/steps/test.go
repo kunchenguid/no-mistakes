@@ -209,7 +209,7 @@ Previous test findings to address:
 		}
 	}
 	if repairCut != nil {
-		return testAgentTimeoutOutcome(sctx, repairCut, startHead, baselineFindings, baselineSummary, baselineExitCode), nil
+		return testAgentTimeoutOutcome(sctx, repairCut, startHead, baselineFindings, baselineSummary, baselineExitCode, Findings{}), nil
 	}
 
 	evidenceDir := testEvidenceDir(sctx)
@@ -351,14 +351,20 @@ Rules:
 	findings, err := runTestAnalyzer(sctx, evidencePrompt)
 	if err != nil {
 		if errors.Is(err, errTestAgentTimeout) {
-			outcome := testAgentTimeoutOutcome(sctx, err, startHead, baselineFindings, baselineSummary, baselineExitCode)
+			outcome := testAgentTimeoutOutcome(sctx, err, startHead, baselineFindings, baselineSummary, baselineExitCode, findings)
 			outcome.FixSummary = fixSummary
 			return outcome, nil
 		}
 		// Keep a known command failure terminal even when the evidence agent
 		// also crashed. Retrying that step would replay a verdict failure.
-		if baselineExitCode != 0 && sctx.Config.AgentCrashRetries > 0 {
-			return &pipeline.StepOutcome{ExitCode: baselineExitCode}, err
+		// The retry also starts without this execution's failed reports, so it
+		// must not run while they leave something open.
+		unresolved := len(findings.Items)+len(findings.Scenarios) > 0
+		if (baselineExitCode != 0 || unresolved) && sctx.Config.AgentCrashRetries > 0 {
+			if unresolved {
+				sctx.Log("not retrying Test: a failed attempt left results unresolved")
+			}
+			return &pipeline.StepOutcome{NeedsApproval: unresolved, ExitCode: baselineExitCode}, err
 		}
 		return nil, err
 	}
@@ -409,25 +415,40 @@ Rules:
 // than correcting structured output.
 const testAnalyzerMaxAttempts = 3
 
+// failedTestAttempt is the report of an attempt whose completion was rejected.
+type failedTestAttempt struct {
+	source string
+	report Findings
+}
+
+// runTestAnalyzer returns the validated evidence report. With an error, the
+// findings hold only what failed attempts left unresolved.
 func runTestAnalyzer(sctx *pipeline.StepContext, prompt string) (Findings, error) {
 	current := prompt
 	// Keep observations across format corrections too. Only a successful,
 	// validated answer can supply evidence to discharge them.
-	type observation struct {
-		source string
-		report Findings
-	}
-	var failed []observation
+	var failed []failedTestAttempt
 	var attemptNumber int
 	observe := func(a agent.Attempt) {
 		attemptNumber++
 		if a.Err == nil || agent.IsStructuredOutputRejected(a.Err) {
 			return
 		}
-		if report, err := parseTestAnalyzerOutput(a.Result); err == nil {
-			source := fmt.Sprintf("Failed %s attempt %d (%s)", a.Agent, attemptNumber, report.Verdict)
-			failed = append(failed, observation{source, report})
+		report, err := parseTestAnalyzerOutput(a.Result)
+		if err != nil {
+			// One contract slip must not hide the questions beside it. The
+			// looser parse is safe because a failed attempt never supplies a pass.
+			if a.Result == nil || unmarshalRequiredFindings(a.Result.Output, &report, false) != nil {
+				return
+			}
 		}
+		source := fmt.Sprintf("Failed %s attempt %d (%s)", a.Agent, attemptNumber, report.Verdict)
+		failed = append(failed, failedTestAttempt{source, report})
+	}
+	unresolved := func() Findings {
+		var open Findings
+		carryFailedTestAttempts(&open, failed)
+		return open
 	}
 	var lastErr error
 	for attempt := 1; attempt <= testAnalyzerMaxAttempts; attempt++ {
@@ -451,7 +472,7 @@ func runTestAnalyzer(sctx *pipeline.StepContext, prompt string) (Findings, error
 		})
 		runErr := testAgentError(timeout, "agent run tests", err)
 		if runErr != nil && (errors.Is(runErr, errTestAgentTimeout) || sctx.Ctx.Err() != nil || !agent.IsStructuredOutputRejected(runErr)) {
-			return Findings{}, runErr
+			return unresolved(), runErr
 		}
 
 		var valErr error
@@ -464,9 +485,7 @@ func runTestAnalyzer(sctx *pipeline.StepContext, prompt string) (Findings, error
 			var findings Findings
 			findings, valErr = parseTestAnalyzerOutput(result)
 			if valErr == nil {
-				for _, prior := range failed {
-					carryFailedTestAttempt(&findings, prior.source, prior.report)
-				}
+				carryFailedTestAttempts(&findings, failed)
 				return findings, nil
 			}
 		}
@@ -480,60 +499,88 @@ func runTestAnalyzer(sctx *pipeline.StepContext, prompt string) (Findings, error
 		}
 		current = testAnalyzerCorrectionPrompt(valErr, rejected)
 	}
-	return Findings{}, agent.RejectStructuredOutput(fmt.Errorf("validate test analyzer findings after %d attempts: %w", testAnalyzerMaxAttempts, lastErr))
+	return unresolved(), agent.RejectStructuredOutput(fmt.Errorf("validate test analyzer findings after %d attempts: %w", testAnalyzerMaxAttempts, lastErr))
 }
 
 // A rejected completion proves no passes. Carry only unresolved obligations,
 // never its tested commands, artifacts or positive scenario claims. A finding
 // has no structured link to a scenario, so a live pass cannot answer it.
-func carryFailedTestAttempt(current *Findings, source string, prior Findings) {
-	before := len(current.Items)
-	ask := func(description, file string, line int) {
-		current.Items = append(current.Items, Finding{
-			Severity: types.FindingSeverityWarning, Action: types.ActionAskUser,
-			Description: source + ": " + description, File: file, Line: line,
-		})
-	}
-	for _, item := range prior.Items {
-		if item.Action == types.ActionAskUser || item.Severity != types.FindingSeverityInfo {
-			ask(item.Description, item.File, item.Line)
-		}
-	}
-
-	// Both answers passed the Test contract, so a pass is live and cites
-	// evidence. Duplicate names cannot identify which check passed.
+func carryFailedTestAttempts(current *Findings, failed []failedTestAttempt) {
+	own, verdict := len(current.Items), current.Verdict
+	// Only the replacement's own live passes are proof. Duplicate names cannot
+	// identify which check passed.
 	passed := make(map[string]bool)
 	for _, s := range current.Scenarios {
 		_, duplicate := passed[s.Name]
 		passed[s.Name] = !duplicate && s.Result == types.ScenarioResultPass
 	}
-	hadGap := false
-	for _, s := range prior.Scenarios {
-		if s.Result == types.ScenarioResultPass {
-			continue
-		}
-		hadGap = true
-		covered, present := passed[s.Name]
-		if covered {
-			continue
-		}
-		reason := s.Reason
-		if s.Result == types.ScenarioResultFail {
-			reason = "reported failure: " + s.Evidence
-		}
-		ask(s.Name+" remains unverified: "+reason, "", 0)
-		if !present {
-			current.Scenarios = append(current.Scenarios, types.TestScenario{
-				Name: s.Name, Result: types.ScenarioResultUntested, Reason: source + ": " + reason,
+	reported := slices.Clone(current.Items)
+	for _, attempt := range failed {
+		source, prior := attempt.source, attempt.report
+		// A finding already reported with the same content and action adds
+		// nothing, and its ask-user copy could never be fixed automatically.
+		ask := func(item Finding) {
+			if slices.ContainsFunc(reported, func(r Finding) bool {
+				return pipeline.SameFinding(r, item) && r.ActionOrDefault() == item.ActionOrDefault()
+			}) {
+				return
+			}
+			reported = append(reported, item)
+			current.Items = append(current.Items, Finding{
+				Severity: types.FindingSeverityWarning, Action: types.ActionAskUser,
+				Description: source + ": " + item.Description, File: item.File, Line: item.Line,
 			})
-			passed[s.Name] = false
 		}
-	}
-	if !hadGap && prior.Verdict != types.TestVerdictGo && len(current.Items) == before {
-		ask("No specific missing scenario was identified. Is the replacement evidence sufficient?", "", 0)
+		question := func(description string) {
+			ask(Finding{Severity: types.FindingSeverityWarning, Action: types.ActionAskUser, Description: description})
+		}
+		for _, item := range prior.Items {
+			if item.Action == types.ActionAskUser || item.Severity != types.FindingSeverityInfo {
+				ask(item)
+			}
+		}
+
+		listed := make(map[string]bool)
+		for _, s := range current.Scenarios {
+			if s.Result != types.ScenarioResultPass {
+				listed[s.Name] = true
+			}
+		}
+		names := make(map[string]int)
+		for _, s := range prior.Scenarios {
+			names[s.Name]++
+		}
+		hadGap := false
+		for _, s := range prior.Scenarios {
+			if s.Result == types.ScenarioResultPass {
+				continue
+			}
+			hadGap = true
+			if passed[s.Name] && names[s.Name] == 1 {
+				continue
+			}
+			reason := s.Reason
+			if s.Result == types.ScenarioResultFail {
+				reason = "reported failure: " + s.Evidence
+			}
+			// An untested scenario never parks by itself: under a go verdict it
+			// stays listed without a question.
+			if prior.Verdict != types.TestVerdictGo || s.Result == types.ScenarioResultFail {
+				question(s.Name + " remains unverified: " + reason)
+			}
+			if !listed[s.Name] {
+				current.Scenarios = append(current.Scenarios, types.TestScenario{
+					Name: s.Name, Result: types.ScenarioResultUntested, Reason: source + ": " + reason,
+				})
+			}
+		}
+		// A replacement that reached the same verdict already answers for it.
+		if !hadGap && prior.Verdict != types.TestVerdictGo && prior.Verdict != verdict && len(current.Items) == own {
+			question("No specific missing scenario was identified. Is the remaining evidence sufficient?")
+		}
 	}
 	// Use the existing Test exception path without weakening a fresh no-go.
-	if len(current.Items) > before && current.Verdict != types.TestVerdictNoGo {
+	if len(current.Items) > own && current.Verdict != types.TestVerdictNoGo {
 		current.Verdict = types.TestVerdictInconclusive
 	}
 }
@@ -763,9 +810,21 @@ var errTestAgentTimeout = errors.New("test agent timeout")
 // turn is still not used as a successful result. The configured command's
 // result from this execution rides along with its exit code, so approving over
 // a failing command still needs the same waiver as any other Test gate, and a
-// fix round keeps the gate it was answering.
-func testAgentTimeoutOutcome(sctx *pipeline.StepContext, err error, startHead string, baseline []Finding, baselineSummary string, exitCode int) *pipeline.StepOutcome {
+// fix round keeps the gate it was answering. unresolved is what failed attempts
+// of the cut turn left open; it replaces older results of the same scenarios.
+func testAgentTimeoutOutcome(sctx *pipeline.StepContext, err error, startHead string, baseline []Finding, baselineSummary string, exitCode int, unresolved Findings) *pipeline.StepOutcome {
 	park := answeredTestGate(sctx)
+	for _, item := range unresolved.Items {
+		if !slices.ContainsFunc(park.Items, func(carried Finding) bool { return pipeline.SameFinding(carried, item) }) {
+			park.Items = append(park.Items, item)
+		}
+	}
+	park.Scenarios = append(slices.DeleteFunc(park.Scenarios, func(old types.TestScenario) bool {
+		return slices.ContainsFunc(unresolved.Scenarios, func(s types.TestScenario) bool { return s.Name == old.Name })
+	}), unresolved.Scenarios...)
+	if unresolved.Verdict != "" && park.Verdict != types.TestVerdictNoGo {
+		park.Verdict = unresolved.Verdict
+	}
 	cause := "This is a budget or provider-slowness cut, not a code failure."
 	if exitCode != 0 || hasBlockingFindings(park.Items) || park.Verdict == types.TestVerdictNoGo || park.Verdict == types.TestVerdictInconclusive {
 		cause = "The cut does not clear the findings reported alongside it."
@@ -802,6 +861,9 @@ func testAgentTimeoutOutcome(sctx *pipeline.StepContext, err error, startHead st
 	park.Summary = strings.TrimSpace(strings.Join([]string{baselineSummary, "Test agent exceeded its invocation budget"}, "\n"))
 	if park.TestingSummary == "" {
 		park.TestingSummary = "The Test agent exceeded its invocation budget before live validation completed; no evidence was gathered for this head."
+		if len(unresolved.Items)+len(unresolved.Scenarios) > 0 {
+			park.TestingSummary = "The Test agent exceeded its invocation budget before live validation completed; only what a failed attempt left unresolved is listed."
+		}
 	}
 	park.Items = append(append(items, baseline...), park.Items...)
 	findingsJSON, _ := json.Marshal(park)
