@@ -1,6 +1,7 @@
 package steps
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -358,13 +359,17 @@ Rules:
 		// Keep a known command failure terminal even when the evidence agent
 		// also crashed. Retrying that step would replay a verdict failure.
 		// The retry also starts without this execution's failed reports, so it
-		// must not run while they leave something open.
-		unresolved := len(findings.Items)+len(findings.Scenarios) > 0
-		if (baselineExitCode != 0 || unresolved) && sctx.Config.AgentCrashRetries > 0 {
-			if unresolved {
-				sctx.Log("not retrying Test: a failed attempt left results unresolved")
-			}
-			return &pipeline.StepOutcome{NeedsApproval: unresolved, ExitCode: baselineExitCode}, err
+		// must not run over an open finding. Untested scenarios alone never
+		// park, so they are only logged.
+		for _, item := range findings.Items {
+			sctx.Log("unresolved: " + item.Description)
+		}
+		for _, s := range findings.Scenarios {
+			sctx.Log("not validated: " + s.Name + ": " + s.Reason)
+		}
+		blocked := len(findings.Items) > 0
+		if (baselineExitCode != 0 || blocked) && sctx.Config.AgentCrashRetries > 0 {
+			return &pipeline.StepOutcome{NeedsApproval: blocked, ExitCode: baselineExitCode}, err
 		}
 		return nil, err
 	}
@@ -431,16 +436,14 @@ func runTestAnalyzer(sctx *pipeline.StepContext, prompt string) (Findings, error
 	var attemptNumber int
 	observe := func(a agent.Attempt) {
 		attemptNumber++
-		if a.Err == nil || agent.IsStructuredOutputRejected(a.Err) {
+		if a.Err == nil || a.Result == nil || agent.IsStructuredOutputRejected(a.Err) {
 			return
 		}
-		report, err := parseTestAnalyzerOutput(a.Result)
-		if err != nil {
-			// One contract slip must not hide the questions beside it. The
-			// looser parse is safe because a failed attempt never supplies a pass.
-			if a.Result == nil || unmarshalRequiredFindings(a.Result.Output, &report, false) != nil {
-				return
-			}
+		// Read without the contract checks: one slip must not hide the questions
+		// beside it, and a failed attempt never supplies a pass.
+		report, err := types.ParseFindingsJSON(string(a.Result.Output))
+		if err != nil || report.Items == nil {
+			return
 		}
 		source := fmt.Sprintf("Failed %s attempt %d (%s)", a.Agent, attemptNumber, report.Verdict)
 		failed = append(failed, failedTestAttempt{source, report})
@@ -510,13 +513,16 @@ func carryFailedTestAttempts(current *Findings, failed []failedTestAttempt) {
 	// Only the replacement's own live passes are proof. Duplicate names cannot
 	// identify which check passed.
 	passed := make(map[string]bool)
+	listed := make(map[[2]string]bool)
 	for _, s := range current.Scenarios {
 		_, duplicate := passed[s.Name]
-		passed[s.Name] = !duplicate && s.Result == types.ScenarioResultPass
+		reason := openScenarioReason(s)
+		passed[s.Name] = !duplicate && reason == ""
+		listed[[2]string{s.Name, reason}] = true
 	}
 	reported := slices.Clone(current.Items)
 	for _, attempt := range failed {
-		source, prior := attempt.source, attempt.report
+		source, prior, start := attempt.source, attempt.report, len(current.Items)
 		// A finding already reported with the same content and action adds
 		// nothing, and its ask-user copy could never be fixed automatically.
 		ask := func(item Finding) {
@@ -535,54 +541,67 @@ func carryFailedTestAttempts(current *Findings, failed []failedTestAttempt) {
 			ask(Finding{Severity: types.FindingSeverityWarning, Action: types.ActionAskUser, Description: description})
 		}
 		for _, item := range prior.Items {
-			if item.Action == types.ActionAskUser || item.Severity != types.FindingSeverityInfo {
+			if strings.TrimSpace(item.Description) == "" {
+				item.Description = "reported a finding without a description"
+			}
+			if item.ActionOrDefault() == types.ActionAskUser || item.Severity != types.FindingSeverityInfo {
 				ask(item)
 			}
 		}
 
-		listed := make(map[string]bool)
-		for _, s := range current.Scenarios {
-			if s.Result != types.ScenarioResultPass {
-				listed[s.Name] = true
-			}
-		}
 		names := make(map[string]int)
 		for _, s := range prior.Scenarios {
 			names[s.Name]++
 		}
-		hadGap := false
+		explained := false
 		for _, s := range prior.Scenarios {
-			if s.Result == types.ScenarioResultPass {
+			reason := openScenarioReason(s)
+			if reason == "" {
 				continue
 			}
-			hadGap = true
+			isFailure := s.Result == types.ScenarioResultFail
+			// An untested scenario does not explain a no-go.
+			explained = explained || isFailure || prior.Verdict != types.TestVerdictNoGo
 			if passed[s.Name] && names[s.Name] == 1 {
 				continue
 			}
-			reason := s.Reason
-			if s.Result == types.ScenarioResultFail {
-				reason = "reported failure: " + s.Evidence
-			}
+			name := cmp.Or(strings.TrimSpace(s.Name), "unnamed scenario")
 			// An untested scenario never parks by itself: under a go verdict it
 			// stays listed without a question.
-			if prior.Verdict != types.TestVerdictGo || s.Result == types.ScenarioResultFail {
-				question(s.Name + " remains unverified: " + reason)
+			if prior.Verdict != types.TestVerdictGo || isFailure {
+				question(name + " remains unverified: " + reason)
 			}
-			if !listed[s.Name] {
+			if key := [2]string{s.Name, reason}; !listed[key] {
+				listed[key] = true
 				current.Scenarios = append(current.Scenarios, types.TestScenario{
-					Name: s.Name, Result: types.ScenarioResultUntested, Reason: source + ": " + reason,
+					Name: name, Result: types.ScenarioResultUntested, Reason: source + ": " + reason,
 				})
 			}
 		}
 		// A replacement that reached the same verdict already answers for it.
-		if !hadGap && prior.Verdict != types.TestVerdictGo && prior.Verdict != verdict && len(current.Items) == own {
-			question("No specific missing scenario was identified. Is the remaining evidence sufficient?")
+		if !explained && prior.Verdict != types.TestVerdictGo && prior.Verdict != verdict && len(current.Items) == start {
+			question("The " + prior.Verdict + " verdict names no missing scenario. Is the remaining evidence sufficient?")
 		}
 	}
 	// Use the existing Test exception path without weakening a fresh no-go.
 	if len(current.Items) > own && current.Verdict != types.TestVerdictNoGo {
 		current.Verdict = types.TestVerdictInconclusive
 	}
+}
+
+// openScenarioReason says why a scenario is not proven. It is empty only for a
+// pass driven live with evidence.
+func openScenarioReason(s types.TestScenario) string {
+	evidence := strings.TrimSpace(s.Evidence)
+	switch {
+	case s.Result == types.ScenarioResultFail:
+		return "reported failure: " + cmp.Or(evidence, "no evidence given")
+	case s.Result != types.ScenarioResultPass:
+		return cmp.Or(strings.TrimSpace(s.Reason), "no reason given")
+	case !s.Live || evidence == "":
+		return "reported as passed without live evidence"
+	}
+	return ""
 }
 
 func parseTestAnalyzerOutput(result *agent.Result) (Findings, error) {
@@ -811,7 +830,8 @@ var errTestAgentTimeout = errors.New("test agent timeout")
 // result from this execution rides along with its exit code, so approving over
 // a failing command still needs the same waiver as any other Test gate, and a
 // fix round keeps the gate it was answering. unresolved is what failed attempts
-// of the cut turn left open; it replaces older results of the same scenarios.
+// of the cut turn left open. It supersedes an older pass of the same scenario,
+// never an older failure.
 func testAgentTimeoutOutcome(sctx *pipeline.StepContext, err error, startHead string, baseline []Finding, baselineSummary string, exitCode int, unresolved Findings) *pipeline.StepOutcome {
 	park := answeredTestGate(sctx)
 	for _, item := range unresolved.Items {
@@ -820,7 +840,9 @@ func testAgentTimeoutOutcome(sctx *pipeline.StepContext, err error, startHead st
 		}
 	}
 	park.Scenarios = append(slices.DeleteFunc(park.Scenarios, func(old types.TestScenario) bool {
-		return slices.ContainsFunc(unresolved.Scenarios, func(s types.TestScenario) bool { return s.Name == old.Name })
+		return slices.ContainsFunc(unresolved.Scenarios, func(s types.TestScenario) bool {
+			return s == old || s.Name == old.Name && old.Result == types.ScenarioResultPass
+		})
 	}), unresolved.Scenarios...)
 	if unresolved.Verdict != "" && park.Verdict != types.TestVerdictNoGo {
 		park.Verdict = unresolved.Verdict

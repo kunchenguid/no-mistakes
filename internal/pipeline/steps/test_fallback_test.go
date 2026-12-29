@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -193,6 +195,7 @@ func TestExecutor_TestCrashRetryKeepsUnresolvedEvidence(t *testing.T) {
 	}{
 		{"unresolved report is not replaced", fallbackReport("inconclusive", nativeGap, question), 1},
 		{"clean report still retries", fallbackReport("go", oracle, ""), 2},
+		{"untested scenario still retries", fallbackReport("go", oracle+","+nativeGap, ""), 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir, base, head := setupGitRepo(t)
@@ -209,10 +212,18 @@ func TestExecutor_TestCrashRetryKeepsUnresolvedEvidence(t *testing.T) {
 			}}
 			sctx := newTestContextWithDBRecords(t, ag, dir, base, head, config.Commands{})
 			sctx.Config.AgentCrashRetries = 1
-			exec := pipeline.NewExecutor(sctx.DB, paths.WithRoot(t.TempDir()), sctx.Config, ag, []pipeline.Step{&TestStep{}}, nil)
+			logs := paths.WithRoot(t.TempDir())
+			exec := pipeline.NewExecutor(sctx.DB, logs, sctx.Config, ag, []pipeline.Step{&TestStep{}}, nil)
 			err := exec.Execute(t.Context(), sctx.Run, sctx.Repo, dir)
 			if calls != tc.wantCalls || (err != nil) != (tc.wantCalls == 1) {
 				t.Fatalf("calls = %d, want %d (err %v)", calls, tc.wantCalls, err)
+			}
+			log, err := os.ReadFile(filepath.Join(logs.RunLogDir(sctx.Run.ID), "test.log"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(tc.first, "native launch") && !strings.Contains(string(log), "not validated: native launch: Failed primary attempt 1") {
+				t.Fatalf("step log lost the untested scenario:\n%s", log)
 			}
 		})
 	}
@@ -246,34 +257,67 @@ func TestExecutor_TestFallbackTimeoutKeepsUnresolvedEvidence(t *testing.T) {
 }
 
 func TestTestAnalyzerFallbackKeepsReportWithContractSlip(t *testing.T) {
-	slip := `{"name":"grader","result":"pass","live":false,"evidence":"","reason":""}`
-	ag := agent.NewFallback([]agent.Agent{
-		rejectedTestProvider(fallbackReport("inconclusive", slip+","+nativeGap, question)),
-		testProvider("replacement", fallbackReport("go", oracle, ""), nil),
-	})
-	got, err := runTestAnalyzer(&pipeline.StepContext{Ctx: t.Context(), Agent: ag}, "gather evidence")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.Verdict != "inconclusive" || !hasAskUserFinding(got, "primary", "Should native launch require consent?") {
-		t.Fatalf("contract slip hid the question: %+v", got)
-	}
-	if len(got.Scenarios) != 2 || !got.Scenarios[0].Live || got.Scenarios[1].Name != "native launch" || got.Scenarios[1].Result != "untested" {
-		t.Fatalf("scenarios = %+v", got.Scenarios)
+	const blank = `{"severity":"error","action":"auto-fix","description":" "}`
+	unproven := strings.Replace(nativePass, `"live":true`, `"live":false`, 1)
+	noEvidence := strings.Replace(nativePass, "launch transcript", " ", 1)
+	for _, tc := range []struct {
+		name, first  string
+		wantQuestion string
+		wantNative   bool
+	}{
+		{"blank description", fallbackReport("inconclusive", nativeGap, question+","+blank), "Should native launch require consent?", true},
+		{"blank description is kept", fallbackReport("go", oracle, blank), "without a description", false},
+		{"pass not driven live", fallbackReport("inconclusive", unproven+","+nativeGap, question), "Should native launch require consent?", true},
+		{"only a pass not driven live", fallbackReport("inconclusive", unproven, ""), "native launch remains unverified", true},
+		{"pass without evidence beside a cleared gap", fallbackReport("inconclusive", noEvidence+","+strings.Replace(nativeGap, "native launch", "grader", 1), ""), "native launch remains unverified", true},
+		{"untested without a reason", fallbackReport("inconclusive", strings.Replace(nativeGap, "missing account", "", 1), ""), "no reason given", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ag := agent.NewFallback([]agent.Agent{rejectedTestProvider(tc.first), testProvider("replacement", fallbackReport("go", oracle, ""), nil)})
+			got, err := runTestAnalyzer(&pipeline.StepContext{Ctx: t.Context(), Agent: ag}, "gather evidence")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Verdict != "inconclusive" || !hasAskUserFinding(got, "primary", tc.wantQuestion) {
+				t.Fatalf("contract slip hid an open point: %+v", got)
+			}
+			native := slices.ContainsFunc(got.Scenarios, func(s types.TestScenario) bool {
+				return s.Name == "native launch" && s.Result == "untested" && !s.Live
+			})
+			if native != tc.wantNative {
+				t.Fatalf("scenarios = %+v", got.Scenarios)
+			}
+		})
 	}
 }
 
 func TestTestAnalyzerFallbackListsOmittedUntestedWithoutParking(t *testing.T) {
-	ag := agent.NewFallback([]agent.Agent{
-		rejectedTestProvider(fallbackReport("go", oracle+","+nativeGap, "")),
-		testProvider("replacement", fallbackReport("go", oracle, ""), nil),
-	})
-	got, err := runTestAnalyzer(&pipeline.StepContext{Ctx: t.Context(), Agent: ag}, "gather evidence")
-	if err != nil || got.Verdict != "go" || len(got.Items) != 0 {
-		t.Fatalf("an untested scenario parked: %+v, err %v", got, err)
-	}
-	if len(got.Scenarios) != 2 || got.Scenarios[1].Name != "native launch" || got.Scenarios[1].Result != "untested" || !strings.Contains(got.Scenarios[1].Reason, "missing account") {
-		t.Fatalf("scenarios = %+v", got.Scenarios)
+	noDisplay := strings.Replace(nativeGap, "missing account", "missing display", 1)
+	for _, tc := range []struct{ name, first, next string }{
+		{"omitted", nativeGap + "," + noDisplay, oracle},
+		{"one of two reasons repeated", nativeGap + "," + noDisplay, nativeGap},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ag := agent.NewFallback([]agent.Agent{
+				rejectedTestProvider(fallbackReport("go", tc.first, "")),
+				testProvider("replacement", fallbackReport("go", tc.next, ""), nil),
+			})
+			got, err := runTestAnalyzer(&pipeline.StepContext{Ctx: t.Context(), Agent: ag}, "gather evidence")
+			if err != nil || got.Verdict != "go" || len(got.Items) != 0 {
+				t.Fatalf("an untested scenario parked: %+v, err %v", got, err)
+			}
+			for _, reason := range []string{"missing account", "missing display"} {
+				count := 0
+				for _, s := range got.Scenarios {
+					if s.Name == "native launch" && s.Result == "untested" && strings.Contains(s.Reason, reason) {
+						count++
+					}
+				}
+				if count != 1 {
+					t.Fatalf("%q listed %d times: %+v", reason, count, got.Scenarios)
+				}
+			}
+		})
 	}
 }
 
@@ -290,6 +334,9 @@ func TestTestAnalyzerFallbackReportsRepeatedFindingOnce(t *testing.T) {
 		{"replacement disagrees on the verdict", fallbackReport("no-go", oracle, defect), "", fallbackReport("go", oracle, defect), "inconclusive", []string{types.ActionAutoFix, types.ActionAskUser}},
 		{"replacement changes the action", fallbackReport("go", oracle, strings.Replace(defect, "auto-fix", "ask-user", 1)), "", fallbackReport("go", oracle, defect), "inconclusive", []string{types.ActionAutoFix, types.ActionAskUser}},
 		{"two failed attempts ask the same", fallbackReport("inconclusive", nativeGap, ""), fallbackReport("inconclusive", nativeGap, ""), fallbackReport("go", oracle, ""), "inconclusive", []string{types.ActionAskUser}},
+		{"unrelated question and a later verdict", fallbackReport("go", oracle, question), fallbackReport("no-go", oracle, ""), fallbackReport("go", oracle, ""), "inconclusive", []string{types.ActionAskUser, types.ActionAskUser}},
+		{"two unexplained verdicts", fallbackReport("inconclusive", oracle, ""), fallbackReport("no-go", oracle, ""), fallbackReport("go", oracle, ""), "inconclusive", []string{types.ActionAskUser, types.ActionAskUser}},
+		{"covered gap does not explain a no-go", fallbackReport("no-go", nativeGap, ""), "", fallbackReport("go", nativePass, ""), "inconclusive", []string{types.ActionAskUser}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			agents := []agent.Agent{rejectedTestProvider(tc.first)}
@@ -324,5 +371,48 @@ func TestTestAnalyzerFallbackDuplicateFailedNamesStayOpen(t *testing.T) {
 	}
 	if got.Verdict != "inconclusive" || !hasAskUserFinding(got, "missing account") || !hasAskUserFinding(got, "missing display") || len(got.Scenarios) != 3 {
 		t.Fatalf("one pass cleared two checks: %+v", got)
+	}
+}
+
+// Answering a budget cut re-runs validation without a repair turn, on a gate
+// that already recorded checkout. When that turn is cut too, a rejected
+// report may supersede an old pass, but never a confirmed failure.
+func TestTestStep_FixRoundCutKeepsEarlierFailure(t *testing.T) {
+	t.Parallel()
+	gap := strings.Replace(nativeGap, "native launch", "checkout", 1)
+	for _, tc := range []struct {
+		name, result, verdict string
+		want                  []string
+	}{
+		{"failure is kept", "fail", "no-go", []string{"fail", "untested"}},
+		{"stale pass is superseded", "pass", "go", []string{"untested"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sctx := humanFixRoundTestContext(t, "", `[]`)
+			sctx.PreviousFindings = `{"summary":"checked","findings":[{"id":"` + types.FindingIDTestAgentTimeout + `","severity":"warning","action":"ask-user","description":"cut"}],"scenarios":[{"name":"checkout","result":"` + tc.result + `","live":true,"evidence":"checkout.png","reason":""}],"verdict":"` + tc.verdict + `"}`
+			sctx.Config.TestAgentTimeout = 500 * time.Millisecond
+			sctx.Agent = agent.NewFallback([]agent.Agent{
+				rejectedTestProvider(fallbackReport("go", gap, "")),
+				&mockAgent{name: "replacement", runFn: func(ctx context.Context, _ agent.RunOpts) (*agent.Result, error) {
+					<-ctx.Done()
+					return nil, ctx.Err()
+				}},
+			})
+			outcome, err := (&TestStep{}).Execute(sctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f, err := types.ParseFindingsJSON(outcome.Findings)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var results []string
+			for _, s := range f.Scenarios {
+				results = append(results, s.Result)
+			}
+			if !slices.Equal(results, tc.want) || f.Verdict != tc.verdict || (tc.result == "fail" && f.Scenarios[0].Evidence != "checkout.png") {
+				t.Fatalf("verdict %q, scenarios %+v", f.Verdict, f.Scenarios)
+			}
+		})
 	}
 }
