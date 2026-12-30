@@ -25,10 +25,6 @@ func (*closedPRStep) ObserveParkedGatePR(*pipeline.StepContext) (scm.PRState, er
 	return scm.PRStateClosed, nil
 }
 
-// TestParkedPRCancelKeepsWorkWrittenAfterTheCleanCheck: a Test or fixer
-// subprocess that escaped its step can write after the parked-gate cancel
-// checked the worktree and before the daemon removes it. That work must
-// survive the run's own cleanup, the retention reaper, and startup cleanup.
 func TestParkedPRCancelKeepsWorkWrittenAfterTheCleanCheck(t *testing.T) {
 	for _, tc := range []struct {
 		name           string
@@ -37,6 +33,7 @@ func TestParkedPRCancelKeepsWorkWrittenAfterTheCleanCheck(t *testing.T) {
 		duringSweep    bool
 		afterSweep     bool
 		failCancel     bool
+		failFallback   bool
 		writersUnknown bool
 		lateFile       string
 	}{
@@ -60,6 +57,9 @@ func TestParkedPRCancelKeepsWorkWrittenAfterTheCleanCheck(t *testing.T) {
 		}},
 		{name: "failed cancellation with late work", keep: true, failCancel: true, afterSweep: true, lateFile: "failed.txt", late: func(t *testing.T, wtDir string) {
 			writeLateFile(t, filepath.Join(wtDir, "failed.txt"))
+		}},
+		{name: "both terminal writes rejected", keep: true, failCancel: true, failFallback: true, duringSweep: true, lateFile: "active.txt", late: func(t *testing.T, wtDir string) {
+			writeLateFile(t, filepath.Join(wtDir, "active.txt"))
 		}},
 		{name: "failed cancellation clean", failCancel: true, late: func(*testing.T, string) {}},
 		{name: "writer shutdown unproven", keep: true, writersUnknown: true, late: func(*testing.T, string) {}},
@@ -104,7 +104,11 @@ func TestParkedPRCancelKeepsWorkWrittenAfterTheCleanCheck(t *testing.T) {
 					t.Fatal(err)
 				}
 				defer conn.Close()
-				if _, err := conn.Exec(`CREATE TRIGGER reject_terminal_cancel BEFORE UPDATE OF status ON runs WHEN NEW.status = 'cancelled' BEGIN SELECT RAISE(FAIL, 'cancel transaction rejected'); END`); err != nil {
+				statuses := "'cancelled'"
+				if tc.failFallback {
+					statuses += ", 'failed'"
+				}
+				if _, err := conn.Exec(`CREATE TRIGGER reject_terminal_cancel BEFORE UPDATE OF status ON runs WHEN NEW.status IN (` + statuses + `) BEGIN SELECT RAISE(FAIL, 'cancel transaction rejected'); END`); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -116,7 +120,11 @@ func TestParkedPRCancelKeepsWorkWrittenAfterTheCleanCheck(t *testing.T) {
 			err = executor.Execute(context.Background(), run, repo, wtDir)
 			if tc.failCancel {
 				recorded, readErr := d.GetRun(run.ID)
-				if err == nil || !strings.Contains(err.Error(), "cancel transaction rejected") || readErr != nil || recorded.Status != types.RunFailed {
+				wantStatus := types.RunFailed
+				if tc.failFallback {
+					wantStatus = types.RunRunning
+				}
+				if err == nil || !strings.Contains(err.Error(), "cancel transaction rejected") || readErr != nil || recorded.Status != wantStatus || run.Status != types.RunFailed {
 					t.Fatalf("failed cancellation = %v, run = %+v, read error = %v", err, recorded, readErr)
 				}
 			} else if err == nil || err.Error() != types.RunCancelReasonPRClosedWhileParked {
@@ -149,11 +157,6 @@ func TestParkedPRCancelKeepsWorkWrittenAfterTheCleanCheck(t *testing.T) {
 			}
 			NewRunManager(d, p, nil).removeRunWorktree(repo.ID, run.ID, gateDir, wtDir, "run_finished")
 			assertLateWork(t, wtDir, tc.keep, "run cleanup")
-			// An age limit that every directory exceeds.
-			reapWorktrees(d, p, worktreeReapPolicy{Retention: time.Nanosecond}, time.Now().Add(time.Hour))
-			assertLateWork(t, wtDir, tc.keep, "the retention reaper")
-			cleanupOrphanWorktrees(d, p, []db.RunWorktree{{RepoID: repo.ID, RunID: run.ID, Dir: wtDir}})
-			assertLateWork(t, wtDir, tc.keep, "startup cleanup")
 			if tc.lateFile != "" {
 				content, err := os.ReadFile(filepath.Join(wtDir, tc.lateFile))
 				if err != nil || string(content) != "late work\n" {
@@ -179,5 +182,151 @@ func assertLateWork(t *testing.T, wtDir string, keep bool, stage string) {
 	}
 	if !keep && !os.IsNotExist(err) {
 		t.Fatalf("%s kept a clean worktree, stat err: %v", stage, err)
+	}
+}
+
+func TestParkedPRCleanupRechecksEachEntryPointAfterItsSweep(t *testing.T) {
+	for _, entry := range []string{"live", "startup", "retention"} {
+		for _, scenario := range []string{"late file", "failed cancellation late file", "writer stopped", "writer remains", "unreadable list"} {
+			t.Run(entry+"/"+scenario, func(t *testing.T) {
+				p := paths.WithRoot(t.TempDir())
+				if err := p.EnsureDirs(); err != nil {
+					t.Fatal(err)
+				}
+				d, err := db.Open(p.DB())
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer d.Close()
+				repo, head := setupTestGitRepo(t, p, d, "repo1")
+				run, err := d.InsertRun(repo.ID, "feature", head, head)
+				if err != nil {
+					t.Fatal(err)
+				}
+				status, reason := types.RunCancelled, types.RunCancelReasonPRClosedWhileParked
+				if scenario == "failed cancellation late file" {
+					status, reason = types.RunFailed, "cancel run after its PR was closed: cancel transaction rejected"
+				}
+				if err := d.UpdateRunErrorStatus(run.ID, reason, status); err != nil {
+					t.Fatal(err)
+				}
+				wtDir := p.WorktreeDir(repo.ID, run.ID)
+				if entry == "startup" {
+					wtDir = filepath.Join(t.TempDir(), run.ID)
+					if err := d.SetRunWorktreeDir(run.ID, wtDir); err != nil {
+						t.Fatal(err)
+					}
+				}
+				gitCmd(t, p.RepoDir(repo.ID), "worktree", "add", "--detach", wtDir, head)
+				if err := pipeline.UnsavedWorktreeWork(context.Background(), wtDir); err != nil {
+					t.Fatalf("fixture must start clean: %v", err)
+				}
+				oldSweep, oldStopped := sweepRunWorktrees, parkedPRWritersStopped
+				t.Cleanup(func() { sweepRunWorktrees, parkedPRWritersStopped = oldSweep, oldStopped })
+				swept, checked := false, false
+				lateFile := scenario == "late file" || scenario == "failed cancellation late file"
+				sweepRunWorktrees = func(root string, wts []procreap.Worktree, reason string) {
+					if len(wts) != 1 || wts[0].Dir != wtDir {
+						t.Fatalf("sweep targets = %+v, want the selected checkout %s", wts, wtDir)
+					}
+					if lateFile {
+						writeLateFile(t, filepath.Join(wtDir, "late.txt"))
+					}
+					swept = true
+				}
+				parkedPRWritersStopped = func(dir string) error {
+					if !swept || dir != wtDir {
+						t.Fatalf("writer check preceded its checkout's sweep: swept=%v, dir=%s", swept, dir)
+					}
+					checked = true
+					if scenario == "writer remains" || scenario == "unreadable list" {
+						return errors.New(scenario)
+					}
+					return nil
+				}
+				switch entry {
+				case "live":
+					NewRunManager(d, p, nil).removeRunWorktree(repo.ID, run.ID, p.RepoDir(repo.ID), wtDir, "run_finished")
+				case "startup":
+					cleanupOrphanWorktrees(d, p, leftoverRecordedRunWorktrees(d, p))
+				case "retention":
+					reapWorktrees(d, p, worktreeReapPolicy{Retention: time.Nanosecond}, time.Now().Add(time.Hour))
+				}
+				if !swept || !checked {
+					t.Fatalf("selected checkout skipped its post-sweep check: swept=%v, checked=%v", swept, checked)
+				}
+				assertLateWork(t, wtDir, scenario != "writer stopped", entry)
+				if lateFile {
+					content, err := os.ReadFile(filepath.Join(wtDir, "late.txt"))
+					if err != nil || string(content) != "late work\n" {
+						t.Fatalf("%s lost work written during its sweep: %q, error=%v", entry, content, err)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestParkedPRRetentionPolicyDoesNotProbeWriters(t *testing.T) {
+	p := paths.WithRoot(t.TempDir())
+	if err := p.EnsureDirs(); err != nil {
+		t.Fatal(err)
+	}
+	d, err := db.Open(p.DB())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	repo, head := setupTestGitRepo(t, p, d, "repo1")
+	run, err := d.InsertRun(repo.ID, "feature", head, head)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.UpdateRunErrorStatus(run.ID, types.RunCancelReasonPRClosedWhileParked, types.RunCancelled); err != nil {
+		t.Fatal(err)
+	}
+	wtDir := p.WorktreeDir(repo.ID, run.ID)
+	gitCmd(t, p.RepoDir(repo.ID), "worktree", "add", "--detach", wtDir, head)
+	oldSweep, oldStopped := sweepRunWorktrees, parkedPRWritersStopped
+	t.Cleanup(func() { sweepRunWorktrees, parkedPRWritersStopped = oldSweep, oldStopped })
+	writerChecks, sweepTargets := 0, 0
+	parkedPRWritersStopped = func(string) error { writerChecks++; return errors.New("writer remains") }
+	sweepRunWorktrees = func(_ string, wts []procreap.Worktree, _ string) { sweepTargets += len(wts) }
+	policy, now := worktreeReapPolicy{}, time.Now()
+	if retained := retainedDefaultTreeRunIDs(d, p, policy, now); !retained[run.ID] {
+		t.Fatal("startup must spare processes in a checkout the retention policy keeps")
+	}
+	reapWorktrees(d, p, policy, now)
+	if writerChecks != 0 || sweepTargets != 0 {
+		t.Fatalf("retained checkout inspected writers or swept processes: checks=%d, targets=%d", writerChecks, sweepTargets)
+	}
+	assertLateWork(t, wtDir, true, "retention policy")
+}
+
+func TestRemoveRunWorktreeKeepsActiveRun(t *testing.T) {
+	for _, status := range []types.RunStatus{types.RunPending, types.RunRunning} {
+		t.Run(string(status), func(t *testing.T) {
+			p := paths.WithRoot(t.TempDir())
+			if err := p.EnsureDirs(); err != nil {
+				t.Fatal(err)
+			}
+			d, err := db.Open(p.DB())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer d.Close()
+			repo, head := setupTestGitRepo(t, p, d, "repo1")
+			run, err := d.InsertRun(repo.ID, "feature", head, head)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := d.UpdateRunStatus(run.ID, status); err != nil {
+				t.Fatal(err)
+			}
+			wtDir := p.WorktreeDir(repo.ID, run.ID)
+			gitCmd(t, p.RepoDir(repo.ID), "worktree", "add", "--detach", wtDir, head)
+			NewRunManager(d, p, nil).removeRunWorktree(repo.ID, run.ID, p.RepoDir(repo.ID), wtDir, "run_finished")
+			assertLateWork(t, wtDir, true, "active-row guard")
+		})
 	}
 }

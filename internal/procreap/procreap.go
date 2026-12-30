@@ -361,7 +361,7 @@ func worktreeRef(matchers []worktreeMatcher, path string) (dir, repoID, runID st
 	cleaned := filepath.Clean(path)
 	for _, matcher := range matchers {
 		rel, err := filepath.Rel(matcher.prefix, cleaned)
-		if err != nil || strings.HasPrefix(rel, "..") {
+		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 			continue
 		}
 		if matcher.named {
@@ -383,7 +383,7 @@ func underAny(prefixes []string, path string) bool {
 	cleaned := filepath.Clean(path)
 	for _, prefix := range prefixes {
 		rel, err := filepath.Rel(prefix, cleaned)
-		if err != nil || strings.HasPrefix(rel, "..") {
+		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 			continue
 		}
 		return true
@@ -506,10 +506,7 @@ func WorktreeIdle(dir string) error {
 	prefixes := pathPrefixes(dir)
 	for _, pid := range pids {
 		cwd, known := cwds[pid]
-		if (!known || strings.TrimSpace(cwd) == "") && processAliveFunc(pid) {
-			return errors.New("could not verify that worktree writers stopped")
-		}
-		if known && underAny(prefixes, cwd) {
+		if known && strings.TrimSpace(cwd) != "" && underAny(prefixes, cwd) {
 			return errors.New("a process still has its working directory in the worktree")
 		}
 	}

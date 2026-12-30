@@ -864,7 +864,7 @@ func cleanupOrphanWorktrees(d *db.DB, p *paths.Paths, leftover []db.RunWorktree)
 
 	for _, wt := range removable {
 		// Decide again: a swept process could write until the sweep ended it.
-		if removableOrphanWorktree(d, wt) {
+		if removableOrphanWorktree(d, wt, true) {
 			removeOrphanWorktree(ctx, wt)
 		}
 	}
@@ -907,7 +907,7 @@ func defaultTreeOrphanWorktrees(d *db.DB, p *paths.Paths) (removable []orphanWor
 				repoID:  repoEntry.Name(),
 				runID:   runEntry.Name(),
 			}
-			if removableOrphanWorktree(d, wt) {
+			if removableOrphanWorktree(d, wt, false) {
 				removable = append(removable, wt)
 			}
 		}
@@ -934,7 +934,7 @@ func recordedOrphanWorktrees(d *db.DB, p *paths.Paths, leftover []db.RunWorktree
 			continue
 		}
 		candidate := orphanWorktree{gateDir: p.RepoDir(wt.RepoID), dir: wt.Dir, repoID: wt.RepoID, runID: wt.RunID}
-		if removableOrphanWorktree(d, candidate) {
+		if removableOrphanWorktree(d, candidate, false) {
 			removable = append(removable, candidate)
 		}
 	}
@@ -945,7 +945,7 @@ func recordedOrphanWorktrees(d *db.DB, p *paths.Paths, leftover []db.RunWorktree
 // This removal decision does not exempt retained terminal runs from evidence
 // expiry (a separate, unrelated budget); the startup process sweep now applies
 // the same worktree retention policy through retainedDefaultTreeRunIDs.
-func removableOrphanWorktree(d *db.DB, wt orphanWorktree) bool {
+func removableOrphanWorktree(d *db.DB, wt orphanWorktree, afterSweep bool) bool {
 	if skip, reason := skipWorktreeCleanup(context.Background(), d, wt.runID, wt.dir); skip {
 		slog.Info("skipping worktree cleanup", "path", wt.dir, "reason", reason)
 		return false
@@ -959,7 +959,7 @@ func removableOrphanWorktree(d *db.DB, wt orphanWorktree) bool {
 		slog.Info("skipping worktree cleanup", "path", wt.dir, "reason", reason)
 		return false
 	}
-	if reason := parkedPRCancelCleanupReason(context.Background(), run, wt.dir); reason != "" {
+	if reason := parkedPRCancelCleanupReason(context.Background(), run, wt.dir, afterSweep); reason != "" {
 		slog.Info("skipping worktree cleanup", "path", wt.dir, "reason", reason)
 		return false
 	}
@@ -1062,7 +1062,7 @@ const parkedPRCleanupTimeout = 5 * time.Second
 
 var parkedPRWritersStopped = procreap.WorktreeIdle
 
-func parkedPRCancelCleanupReason(ctx context.Context, run *db.Run, wtDir string) string {
+func parkedPRCancelCleanupReason(ctx context.Context, run *db.Run, wtDir string, afterSweep bool) string {
 	if run == nil || run.Error == nil {
 		return ""
 	}
@@ -1076,8 +1076,10 @@ func parkedPRCancelCleanupReason(ctx context.Context, run *db.Run, wtDir string)
 	if _, err := os.Stat(wtDir); errors.Is(err, os.ErrNotExist) {
 		return ""
 	}
-	if err := parkedPRWritersStopped(wtDir); err != nil {
-		return fmt.Sprintf("run %s ended after its PR ended, but %v; preserving", run.ID, err)
+	if afterSweep {
+		if err := parkedPRWritersStopped(wtDir); err != nil {
+			return fmt.Sprintf("run %s ended after its PR ended, but %v; preserving", run.ID, err)
+		}
 	}
 	ctx, cancel := context.WithTimeout(ctx, parkedPRCleanupTimeout)
 	defer cancel()

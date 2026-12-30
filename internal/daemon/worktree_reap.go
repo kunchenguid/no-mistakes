@@ -90,7 +90,7 @@ func reapWorktrees(d *db.DB, p *paths.Paths, policy worktreeReapPolicy, now time
 	removed := 0
 	for _, wt := range toRemove {
 		// Decide again: a swept process could write until the sweep ended it.
-		if removableOrphanWorktree(d, wt) && removeOrphanWorktree(context.Background(), wt) {
+		if removableOrphanWorktree(d, wt, true) && removeOrphanWorktree(context.Background(), wt) {
 			removed++
 		}
 	}

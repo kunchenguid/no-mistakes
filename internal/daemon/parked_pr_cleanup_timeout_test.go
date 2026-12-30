@@ -38,7 +38,7 @@ func TestParkedPRCleanupBoundsGitProbe(t *testing.T) {
 	reason := types.RunCancelReasonPRClosedWhileParked
 	run := &db.Run{ID: "test", Status: types.RunCancelled, Error: &reason}
 	done := make(chan string, 1)
-	go func() { done <- parkedPRCancelCleanupReason(context.Background(), run, bin) }()
+	go func() { done <- parkedPRCancelCleanupReason(context.Background(), run, bin, true) }()
 	select {
 	case refusal := <-done:
 		if !strings.Contains(refusal, "could not read the worktree status") {
