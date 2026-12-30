@@ -69,9 +69,10 @@ func TestSelectWindowsPOSIXShell_ContinuesPastWSL(t *testing.T) {
 
 			got, err := selectWindowsPOSIXShell(exec.LookPath, os.Getenv("PATH"))
 			if tt.wantErr {
-				if err == nil || err.Error() != noWindowsPOSIXShellMessage || got != "" {
-					t.Fatalf("selectWindowsPOSIXShell = %q, %v; want empty and %q", got, err, noWindowsPOSIXShellMessage)
+				if got != "" {
+					t.Fatalf("selectWindowsPOSIXShell path = %q, want empty on error", got)
 				}
+				requireWindowsPOSIXShellGuidance(t, err)
 				return
 			}
 			if err != nil || got != tt.want {
@@ -79,6 +80,56 @@ func TestSelectWindowsPOSIXShell_ContinuesPastWSL(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestSelectWindowsPOSIXShell_ContinuesPastNonNativeShims(t *testing.T) {
+	tests := []struct {
+		name   string
+		shim   string
+		native string
+	}{
+		{name: "sh shim before native sh", shim: "sh.cmd", native: "sh.exe"},
+		{name: "bash shim before native bash", shim: "bash.cmd", native: "bash.exe"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			shimDir := t.TempDir()
+			nativeDir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(shimDir, tt.shim), nil, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			want := filepath.Join(nativeDir, tt.native)
+			if err := os.WriteFile(want, nil, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", strings.Join([]string{shimDir, nativeDir}, string(os.PathListSeparator)))
+			t.Setenv("PATHEXT", ".COM;.EXE;.BAT;.CMD")
+			t.Setenv("NoDefaultCurrentDirectoryInExePath", "1")
+
+			got, err := selectWindowsPOSIXShell(exec.LookPath, os.Getenv("PATH"))
+			if err != nil || got != want {
+				t.Fatalf("selectWindowsPOSIXShell = %q, %v; want %q", got, err, want)
+			}
+		})
+	}
+}
+
+func TestSelectWindowsPOSIXShell_OnlyShimsFailClosed(t *testing.T) {
+	shimDir := t.TempDir()
+	for _, name := range []string{"sh.cmd", "sh.bat", "bash.cmd", "bash.bat"} {
+		if err := os.WriteFile(filepath.Join(shimDir, name), nil, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", shimDir)
+	t.Setenv("PATHEXT", ".COM;.EXE;.BAT;.CMD")
+	t.Setenv("NoDefaultCurrentDirectoryInExePath", "1")
+
+	got, err := selectWindowsPOSIXShell(exec.LookPath, os.Getenv("PATH"))
+	if got != "" {
+		t.Fatalf("selectWindowsPOSIXShell path = %q, want empty on error", got)
+	}
+	requireWindowsPOSIXShellGuidance(t, err)
 }
 
 func TestRunShellCommandWithEnv_UsesPosixShellAndIgnoresUserShell(t *testing.T) {

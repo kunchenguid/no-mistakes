@@ -358,32 +358,35 @@ func runShellCommandWithProcessEnv(ctx context.Context, dir string, env []string
 
 const noWindowsPOSIXShellMessage = "no usable POSIX shell found on Windows: install Git for Windows (it provides sh.exe) or add sh or bash to PATH, then retry"
 
-// selectWindowsPOSIXShell picks a product-owned shell for configured commands.
-// It does not consult SHELL or anything in the repository. sh is preferred
-// because Git for Windows ships it alongside bash, while the WSL bash
-// launchers (System32, Sysnative, and the Microsoft\WindowsApps alias) are
-// not Windows shells.
+// selectWindowsPOSIXShell picks a product-owned native shell for configured
+// commands. It does not consult SHELL or anything in the repository. sh is
+// preferred because Git for Windows ships it alongside bash, while script
+// shims and the WSL bash launchers (System32, Sysnative, and the
+// Microsoft\WindowsApps alias) are not native Windows shells.
 func selectWindowsPOSIXShell(lookPath func(string) (string, error), pathEnv string) (string, error) {
-	if sh, err := lookPath("sh"); err == nil && strings.TrimSpace(sh) != "" {
-		return sh, nil
-	}
-	if bash, err := lookPath("bash"); err == nil && strings.TrimSpace(bash) != "" {
-		if !isWindowsWSLBash(bash) {
-			return bash, nil
+	for _, name := range []string{"sh", "bash"} {
+		if candidate, err := lookPath(name); err == nil && isWindowsNativePOSIXShell(candidate, name) {
+			return candidate, nil
 		}
-		// LookPath only returns the first match. Qualify each candidate to
-		// continue the search without losing Windows' PATHEXT handling.
 		for _, dir := range filepath.SplitList(pathEnv) {
-			// An explicit lookup would bypass LookPath's relative-path check.
 			if !filepath.IsAbs(dir) {
 				continue
 			}
-			if candidate, err := lookPath(filepath.Join(dir, "bash")); err == nil && strings.TrimSpace(candidate) != "" && !isWindowsWSLBash(candidate) {
+			if candidate, err := lookPath(filepath.Join(dir, name+".exe")); err == nil && isWindowsNativePOSIXShell(candidate, name) {
 				return candidate, nil
 			}
 		}
 	}
 	return "", fmt.Errorf("%s", noWindowsPOSIXShellMessage)
+}
+
+func isWindowsNativePOSIXShell(path, name string) bool {
+	normalized := strings.ToLower(strings.ReplaceAll(filepath.Clean(path), `\`, "/"))
+	base := normalized
+	if slash := strings.LastIndexByte(normalized, '/'); slash >= 0 {
+		base = normalized[slash+1:]
+	}
+	return base == name+".exe" && !isWindowsWSLBash(path)
 }
 
 func isWindowsWSLBash(path string) bool {

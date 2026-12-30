@@ -66,17 +66,23 @@ func TestConfiguredChecks_AddWithoutMaskingEitherFailure(t *testing.T) {
 
 func TestRepositoryCommand_InheritsDaemonToolchainAndParallelismEnvironment(t *testing.T) {
 	t.Setenv("GOMAXPROCS", "3")
-	t.Setenv("PATH", os.Getenv("PATH")+string(os.PathListSeparator)+filepath.Join(t.TempDir(), "operator-toolchain"))
+	pathEnv := os.Getenv("PATH") + string(os.PathListSeparator) + filepath.Join(t.TempDir(), "operator-toolchain")
+	t.Setenv("PATH", pathEnv)
 	command := `printf '%s\n%s\n' "$PATH" "$GOMAXPROCS"`
 	var logs []string
 	sctx := commandOverrideContext(t, config.CommandOverride{Additional: []string{command}})
 	sctx.Log = func(s string) { logs = append(logs, s) }
 	out, code, err := runRepositoryCommand(sctx, "test", command)
 	lines := strings.Split(strings.TrimSpace(strings.ReplaceAll(out, "\r\n", "\n")), "\n")
-	// Git for Windows' sh rewrites PATH to its POSIX form, so check that the
-	// injected directory survived instead of comparing against the Windows form.
-	if err != nil || code != 0 || len(lines) != 2 || !strings.Contains(lines[0], "operator-toolchain") || strings.TrimSpace(lines[1]) != "3" {
+	if err != nil || code != 0 || len(lines) != 2 || strings.TrimSpace(lines[1]) != "3" {
 		t.Fatalf("overridden command saw (%q, %d, %v), want the daemon's PATH and GOMAXPROCS unchanged", out, code, err)
+	}
+	if runtime.GOOS == "windows" {
+		if !strings.Contains(lines[0], "operator-toolchain") {
+			t.Fatalf("overridden command saw PATH %q, want the injected operator-toolchain entry", lines[0])
+		}
+	} else if strings.TrimSpace(lines[0]) != pathEnv {
+		t.Fatalf("overridden command saw PATH %q, want %q", lines[0], pathEnv)
 	}
 	for _, line := range logs {
 		if strings.Contains(line, "operator-toolchain") {
