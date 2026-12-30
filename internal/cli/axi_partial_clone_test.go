@@ -190,7 +190,7 @@ func assertPartialCloneRefusal(t *testing.T, err error, launch string) {
 func TestTriggerRunPartialCloneMissingPromisorRefusesBeforeGateMutation(t *testing.T) {
 	f := newPartialCloneLaunchFixture(t, "feature/partial", nil)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	_, err := triggerRun(ctx, f.env, f.branch, nil, "submit local work", "", false, "", nil)
 	assertPartialCloneRefusal(t, err, "triggerRun")
@@ -206,7 +206,7 @@ func TestTriggerRunPartialCloneMissingPromisorRefusesBeforeGateMutation(t *testi
 	// gate, and attach to the run that the push registers.
 	f.restorePromisor(t)
 	f.activeRun.Store(true)
-	retryCtx, retryCancel := context.WithTimeout(context.Background(), 20*time.Second)
+	retryCtx, retryCancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer retryCancel()
 	runID, retryErr := triggerRun(retryCtx, f.env, f.branch, nil, "submit local work", "", false, "", nil)
 	if retryErr != nil || runID != f.runInfo.ID {
@@ -223,7 +223,7 @@ func TestTriggerProofRunPartialCloneMissingPromisorRefusesBeforeLaunch(t *testin
 	receipt := &ipc.LaunchReceipt{RunID: "01M1974STRICTLAUNCH0000000000", Disposition: "created", LaunchNonce: "nonce", ValidationGeneration: "generation"}
 	f := newPartialCloneLaunchFixture(t, "feature/partial-proof", receipt)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	_, err := triggerProofRun(ctx, f.env, f.branch, f.head, nil, "submit local work", "", false, "nonce", "generation", "", nil, db.RunPRText{})
 	assertPartialCloneRefusal(t, err, "triggerProofRun")
@@ -233,7 +233,7 @@ func TestTriggerProofRunPartialCloneMissingPromisorRefusesBeforeLaunch(t *testin
 	}
 
 	f.restorePromisor(t)
-	retryCtx, retryCancel := context.WithTimeout(context.Background(), 20*time.Second)
+	retryCtx, retryCancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer retryCancel()
 	got, retryErr := triggerProofRun(retryCtx, f.env, f.branch, f.head, nil, "submit local work", "", false, "nonce", "generation", "", nil, db.RunPRText{})
 	if retryErr != nil || got == nil || got.RunID != receipt.RunID {

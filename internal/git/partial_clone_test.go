@@ -3,6 +3,7 @@ package git
 import (
 	"context"
 	"errors"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -152,5 +153,84 @@ func TestPrefetchMissingObjectsReportsMissingPromisorBatch(t *testing.T) {
 	run(t, partial, "git", "remote", "set-url", "origin", origin)
 	if err := PrefetchMissingObjects(ctx, partial, "HEAD"); err != nil {
 		t.Fatalf("retry after restoring the promisor: %v", err)
+	}
+}
+
+// unsetLocalConfig removes key from the repository local config, tolerating an
+// already-absent key like git config --unset-all does.
+func unsetLocalConfig(t *testing.T, repo, key string) {
+	t.Helper()
+	cmd := exec.Command("git", "config", "--local", "--unset-all", key)
+	cmd.Dir = repo
+	out, err := cmd.CombinedOutput()
+	if err == nil {
+		return
+	}
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) && exitErr.ExitCode() == 5 {
+		return
+	}
+	t.Fatalf("git config --local --unset-all %s failed: %v\n%s", key, err, out)
+}
+
+// movePartialCloneConfigToInclude moves the partial-clone and promisor settings
+// out of the repository local config into an included config file.
+func movePartialCloneConfigToInclude(t *testing.T, repo string) {
+	t.Helper()
+	writeFile(t, filepath.Join(repo, ".git", "partial-clone.inc"), "[extensions]\n\tpartialClone = origin\n[remote \"origin\"]\n\tpromisor = true\n")
+	run(t, repo, "git", "config", "--local", "include.path", "partial-clone.inc")
+	unsetLocalConfig(t, repo, "extensions.partialClone")
+	unsetLocalConfig(t, repo, "remote.origin.promisor")
+}
+
+// movePartialCloneConfigToWorktree moves the partial-clone and promisor settings
+// out of the repository local config into the active worktree config file.
+func movePartialCloneConfigToWorktree(t *testing.T, repo string) {
+	t.Helper()
+	run(t, repo, "git", "config", "--local", "extensions.worktreeConfig", "true")
+	run(t, repo, "git", "config", "--worktree", "extensions.partialClone", "origin")
+	run(t, repo, "git", "config", "--worktree", "remote.origin.promisor", "true")
+	unsetLocalConfig(t, repo, "extensions.partialClone")
+	unsetLocalConfig(t, repo, "remote.origin.promisor")
+}
+
+func TestPrefetchMissingObjectsUsesEffectivePartialCloneConfig(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		relocate func(t *testing.T, repo string)
+	}{
+		{name: "included config file", relocate: movePartialCloneConfigToInclude},
+		{name: "worktree config", relocate: movePartialCloneConfigToWorktree},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			partial, oldBlobs, origin := newBloblessPartialCloneFixture(t)
+			tc.relocate(t, partial)
+			ctx := context.Background()
+			run(t, partial, "git", "remote", "set-url", "origin", filepath.Join(t.TempDir(), "unreachable.git"))
+
+			err := PrefetchMissingObjects(ctx, partial, "HEAD")
+			if err == nil {
+				t.Fatal("PrefetchMissingObjects succeeded with an unreachable promisor")
+			}
+			var missingErr *MissingObjectsError
+			if !errors.As(err, &missingErr) {
+				t.Fatalf("error type = %T, want *MissingObjectsError: %v", err, err)
+			}
+			for _, blob := range oldBlobs {
+				if !containsString(missingErr.ObjectIDs, blob) {
+					t.Fatalf("MissingObjectsError.ObjectIDs = %v, want %s", missingErr.ObjectIDs, blob)
+				}
+			}
+
+			run(t, partial, "git", "remote", "set-url", "origin", origin)
+			if err := PrefetchMissingObjects(ctx, partial, "HEAD"); err != nil {
+				t.Fatalf("retry after restoring the promisor: %v", err)
+			}
+			for _, blob := range oldBlobs {
+				if _, err := RunWithEnv(ctx, partial, []string{"GIT_NO_LAZY_FETCH=1"}, "cat-file", "-e", blob); err != nil {
+					t.Fatalf("historical blob %s was not fetched locally: %v", blob, err)
+				}
+			}
+		})
 	}
 }

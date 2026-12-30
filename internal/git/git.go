@@ -800,10 +800,11 @@ func PrefetchMissingObjects(ctx context.Context, dir, revision string) error {
 }
 
 // hasPartialCloneConfig reports whether dir is a partial clone or configures a
-// promisor remote. Full clones have neither, so they can skip the reachable
-// object walk entirely.
+// promisor remote according to Git's effective config, including included and
+// active worktree config files. Full clones have neither, so they can skip the
+// reachable object walk entirely.
 func hasPartialCloneConfig(ctx context.Context, dir string) (bool, error) {
-	out, err := RunRaw(ctx, dir, "config", "--local", "--null", "--list")
+	out, err := RunRaw(ctx, dir, "config", "--null", "--list")
 	if err != nil {
 		return false, err
 	}
