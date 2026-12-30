@@ -84,7 +84,7 @@ func TestModel_Yolo_WaitsForTheReplyAndANewerGate(t *testing.T) {
 		next   types.ApprovalAction // what yolo sends at the next gate; "" for nothing
 	}{
 		{name: "withheld whole", result: ipc.RespondResult{OK: true, NothingDispatched: true}, next: types.ActionFix},
-		{name: "dispatched", result: ipc.RespondResult{OK: true}, next: types.ActionApprove},
+		{name: "dispatched", result: ipc.RespondResult{OK: true}},
 		{name: "refused", result: ipc.RespondResult{Refusal: "cannot tell what may be repaired"}},
 	} {
 		for _, replyFirst := range []bool{true, false} {
@@ -143,7 +143,10 @@ func TestModel_Yolo_WaitsForTheReplyAndANewerGate(t *testing.T) {
 				}
 				if tc.next == "" {
 					if len(sent) != 0 {
-						t.Fatal("yolo answered again after a refusal")
+						t.Fatal("yolo answered a gate it had to leave alone")
+					}
+					if calls := snapshot(); len(calls) != 1 || calls[0].Action != types.ActionFix {
+						t.Fatalf("calls = %+v, want only the first fix", calls)
 					}
 					return
 				}
@@ -152,7 +155,7 @@ func TestModel_Yolo_WaitsForTheReplyAndANewerGate(t *testing.T) {
 				}
 				sent[0]()
 				calls := snapshot()
-				if len(calls) != 2 || calls[1].Action != tc.next || tc.next == types.ActionFix && !slices.Equal(calls[1].FindingIDs, []string{"ci-7"}) {
+				if len(calls) != 2 || calls[1].Action != tc.next || !slices.Equal(calls[1].FindingIDs, []string{"ci-7"}) {
 					t.Fatalf("calls = %+v, want a second %s for the new gate", calls, tc.next)
 				}
 			})
