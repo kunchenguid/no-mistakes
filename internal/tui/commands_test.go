@@ -599,7 +599,7 @@ func tuiIdentityCheckout(t *testing.T) string {
 	t.Setenv("GIT_CONFIG_GLOBAL", global)
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	t.Setenv("GIT_CONFIG_COUNT", "0")
-	for _, key := range []string{"GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_AUTHOR_DATE", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL", "GIT_COMMITTER_DATE"} {
+	for _, key := range []string{"GIT_CONFIG_PARAMETERS", "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_AUTHOR_DATE", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL", "GIT_COMMITTER_DATE"} {
 		t.Setenv(key, "")
 		if err := os.Unsetenv(key); err != nil {
 			t.Fatal(err)
@@ -627,6 +627,7 @@ func tuiIdentityCheckout(t *testing.T) string {
 }
 
 func TestModel_RerunBindsLinkedCheckoutIdentity(t *testing.T) {
+	t.Setenv("GIT_CONFIG_PARAMETERS", "'user.name=Ambient'")
 	for _, status := range []types.RunStatus{types.RunFailed, types.RunCancelled} {
 		t.Run(string(status), func(t *testing.T) {
 			main := tuiIdentityCheckout(t)

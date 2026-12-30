@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -177,6 +178,23 @@ func TestCommitIdentityPushPathsCarryLinkedCheckoutSnapshot(t *testing.T) {
 				t.Fatalf("pushed snapshot = %+v, found=%v, want %+v", got, found, want)
 			}
 		})
+	}
+}
+
+func TestCommitIdentityFixturesIgnoreAmbientGitIdentity(t *testing.T) {
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestCommitIdentityPushPathsCarryLinkedCheckoutSnapshot$/^ordinary$", "-test.count=1", "-test.v")
+	cmd.Env = append(os.Environ(),
+		"GIT_AUTHOR_NAME=Ambient", "GIT_AUTHOR_EMAIL=ambient@example.test",
+		"GIT_COMMITTER_NAME=Ambient", "GIT_COMMITTER_EMAIL=ambient@example.test",
+		"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=user.name", "GIT_CONFIG_VALUE_0=Ambient",
+		"GIT_CONFIG_PARAMETERS='user.name=Ambient'",
+	)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("fixture took the ambient identity: %v\n%s", err, out)
+	}
+	if !strings.Contains(string(out), "--- PASS: TestCommitIdentityPushPathsCarryLinkedCheckoutSnapshot/ordinary") {
+		t.Fatalf("identity test did not run:\n%s", out)
 	}
 }
 

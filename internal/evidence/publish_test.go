@@ -15,6 +15,7 @@ import (
 // git call these tests make, so drop it for the package.
 func TestMain(m *testing.M) {
 	os.Unsetenv("GIT_CONFIG_COUNT")
+	os.Unsetenv("GIT_CONFIG_PARAMETERS")
 	// Fixtures must not depend on the machine's system git config: some
 	// distributions ship safe.bareRepository=explicit there, which refuses
 	// the in-directory use of the bare fixture repositories these tests
@@ -575,5 +576,20 @@ func TestPublishCommitIdentityBoundAndUnboundContexts(t *testing.T) {
 				t.Fatalf("appended evidence parent = %q, want %q", got, result.CommitSHA)
 			}
 		})
+	}
+}
+
+func TestPublishCommitIdentityFixturesIgnoreInjectedGitIdentity(t *testing.T) {
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestPublishCommitIdentityBoundAndUnboundContexts$/^configured$", "-test.count=1", "-test.v")
+	cmd.Env = append(os.Environ(),
+		"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=user.name", "GIT_CONFIG_VALUE_0=Ambient",
+		"GIT_CONFIG_PARAMETERS='user.name=Ambient'",
+	)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("fixture took the injected identity: %v\n%s", err, out)
+	}
+	if !strings.Contains(string(out), "--- PASS: TestPublishCommitIdentityBoundAndUnboundContexts/configured") {
+		t.Fatalf("identity test did not run:\n%s", out)
 	}
 }

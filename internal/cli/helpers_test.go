@@ -92,6 +92,13 @@ func TestMain(m *testing.M) {
 	_ = os.Setenv("NM_HOME", root)
 	_ = os.Setenv("HOME", home)
 	_ = os.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(home, "gitconfig"))
+	// Git ranks these above the user.* a fixture writes to its repository.
+	for _, key := range []string{
+		"GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL",
+		"GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS",
+	} {
+		_ = os.Unsetenv(key)
+	}
 	_ = os.Setenv("NO_MISTAKES_TELEMETRY", "off")
 	_ = os.Setenv("NO_MISTAKES_NO_UPDATE_CHECK", "1")
 
