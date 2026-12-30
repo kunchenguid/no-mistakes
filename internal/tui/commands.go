@@ -153,6 +153,9 @@ func (m Model) maybeAutoApproveCmd() tea.Cmd {
 	if pipeline.HasUnreadableReviewQuestionHistory(m.stepFindings[step.StepName]) {
 		return nil
 	}
+	if pipeline.HasCopilotRequestDecision(m.stepFindings[step.StepName]) {
+		return nil
+	}
 	if !m.approvalReady(step) {
 		return nil
 	}

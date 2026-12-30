@@ -740,7 +740,9 @@ func (s *CIStep) otherChecksSettledGreen(sctx *pipeline.StepContext) (settled bo
 	if err != nil || moved {
 		return false, false
 	}
-	if hasExecutingPendingChecks(checks) {
+	// A missing required Copilot review must still hold the step here, so it
+	// is never excluded.
+	if hasExecutingPendingChecks(checks, false) {
 		return false, false
 	}
 	bots := scm.ReviewBotsFor(requiredReviews(sctx))

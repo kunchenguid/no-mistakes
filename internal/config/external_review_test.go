@@ -1,6 +1,48 @@
 package config
 
-import "testing"
+import (
+	"strings"
+
+	"gopkg.in/yaml.v3"
+	"testing"
+)
+
+func TestCopilotReviewRequestsConfiguration(t *testing.T) {
+	loadRepo := func(value string) *RepoConfig {
+		t.Helper()
+		repo, err := LoadRepoFromBytes([]byte("ci:\n  copilot_review_requests: " + value + "\n"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return repo
+	}
+	if got := Merge(DefaultGlobalConfig(), &RepoConfig{}).CI.CopilotReviewRequests; got != 0 {
+		t.Fatalf("default budget = %d, want 0", got)
+	}
+	global, err := LoadGlobalFromBytes([]byte("ci:\n  copilot_review_requests: 2\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pushed, trusted := loadRepo("3"), loadRepo("0")
+	for _, allow := range []bool{false, true} {
+		if got := Merge(global, EffectiveRepoConfig(pushed, trusted, allow)).CI.CopilotReviewRequests; got != 0 {
+			t.Fatalf("trusted explicit zero with allow_repo_commands=%v: budget = %d", allow, got)
+		}
+		if got := Merge(global, EffectiveRepoConfig(pushed, &RepoConfig{}, allow)).CI.CopilotReviewRequests; got != 2 {
+			t.Fatalf("global fallback with allow_repo_commands=%v: budget = %d", allow, got)
+		}
+	}
+	for _, value := range []string{"-1", "1.5", "\"1\"", "true"} {
+		raw := []byte("ci:\n  copilot_review_requests: " + value + "\n")
+		_, globalErr := LoadGlobalFromBytes(raw)
+		_, repoErr := LoadRepoFromBytes(raw)
+		for _, err := range []error{globalErr, repoErr} {
+			if err == nil || !strings.Contains(err.Error(), "ci.copilot_review_requests must be a non-negative integer") {
+				t.Fatalf("invalid %s: err=%v", value, err)
+			}
+		}
+	}
+}
 
 func TestRequiredReviewsConfiguration(t *testing.T) {
 	t.Parallel()
@@ -117,5 +159,27 @@ func TestRequiredReviewsAcceptsCopilot(t *testing.T) {
 		if _, err := LoadRepoFromBytes(data); err == nil {
 			t.Errorf("repo accepted %s", bad)
 		}
+	}
+}
+
+// An unset cap must keep the pre-upgrade snapshot shape (no key at all) so a
+// saved run still compares equal; an explicit 0 must stay recorded.
+func TestCopilotReviewRequestsSnapshotShape(t *testing.T) {
+	marshal := func(cfg *RepoConfig) string {
+		out, err := yaml.Marshal(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(out)
+	}
+	if got := marshal(&RepoConfig{}); strings.Contains(got, "copilot_review_requests") {
+		t.Fatalf("unset cap leaked into the snapshot:\n%s", got)
+	}
+	repo, err := LoadRepoFromBytes([]byte("ci:\n  copilot_review_requests: 0\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := marshal(repo); !strings.Contains(got, "copilot_review_requests: 0") {
+		t.Fatalf("explicit zero not recorded:\n%s", got)
 	}
 }

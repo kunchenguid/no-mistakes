@@ -102,6 +102,9 @@ const (
 	FindingCategoryCIBehindBase    = "ci-behind-base"
 	FindingCategoryCITransient     = "ci-transient"
 	FindingCategoryCIReviewBot     = "ci-review-bot"
+	// FindingCategoryCICopilotRequest asks a person whether to request another
+	// Copilot review or proceed without a fresh one.
+	FindingCategoryCICopilotRequest = "ci-copilot-request"
 	// FindingCategoryCIReportOnly is a failing check that trusted
 	// ci.report_only_checks keeps out of automatic repair.
 	FindingCategoryCIReportOnly = "ci-report-only"

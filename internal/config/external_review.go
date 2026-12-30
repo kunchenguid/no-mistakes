@@ -3,7 +3,20 @@ package config
 import (
 	"fmt"
 	"strconv"
+
+	"gopkg.in/yaml.v3"
 )
+
+type copilotReviewRequestLimit int
+
+func (l *copilotReviewRequestLimit) UnmarshalYAML(node *yaml.Node) error {
+	var value int
+	if node.Tag != "!!int" || node.Decode(&value) != nil || value < 0 {
+		return fmt.Errorf("ci.copilot_review_requests must be a non-negative integer")
+	}
+	*l = copilotReviewRequestLimit(value)
+	return nil
+}
 
 func validateRequiredReviewBotID(botID *string) error {
 	if botID != nil {

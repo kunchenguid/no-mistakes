@@ -779,6 +779,12 @@ func TestDefaultConfigYAML_MatchesGoDefaults(t *testing.T) {
 	if raw.CI.RerunTransient == nil || *raw.CI.RerunTransient != ciDefaults().RerunTransient {
 		t.Errorf("YAML ci.rerun_transient = %v, Go default = %d", raw.CI.RerunTransient, ciDefaults().RerunTransient)
 	}
+	if raw.CI.CopilotReviewRequests == nil || int(*raw.CI.CopilotReviewRequests) != 0 {
+		t.Errorf("YAML ci.copilot_review_requests = %v, want the opt-in default 0", raw.CI.CopilotReviewRequests)
+	}
+	if got := ciDefaults().CopilotReviewRequests; got != 0 {
+		t.Errorf("Go ci.copilot_review_requests default = %d, want the opt-in default 0", got)
+	}
 	if raw.CI.ReviewBotCommentsEarly == nil || *raw.CI.ReviewBotCommentsEarly != ciDefaults().ReviewBotCommentsEarly {
 		t.Errorf("YAML ci.review_bot_comments_early = %v, Go default = %t", raw.CI.ReviewBotCommentsEarly, ciDefaults().ReviewBotCommentsEarly)
 	}
