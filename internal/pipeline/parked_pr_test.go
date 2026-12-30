@@ -3,6 +3,8 @@ package pipeline
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -279,5 +281,74 @@ func TestExecutor_ParkedGatePRReadErrorsNeverLogProviderText(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestExecutor_ParkedGateKeepsPendingCherryPickSequencer(t *testing.T) {
+	database, p, run, _ := setupTest(t)
+	dir := t.TempDir()
+	initGitRepo(t, dir)
+	base, err := git.HeadSHA(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	execGit(t, dir, "checkout", "-b", "picks")
+	writeTestFile(t, dir, "README.md", "first pick\n")
+	execGit(t, dir, "commit", "-am", "first pick")
+	first, err := git.HeadSHA(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, dir, "second.txt", "remaining pick\n")
+	execGit(t, dir, "add", "second.txt")
+	execGit(t, dir, "commit", "-m", "remaining pick")
+	second, err := git.HeadSHA(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	execGit(t, dir, "checkout", "-b", "target", base)
+	writeTestFile(t, dir, "README.md", "target edit\n")
+	execGit(t, dir, "commit", "-am", "target edit")
+	if _, err := git.Run(context.Background(), dir, "cherry-pick", first, second); err == nil {
+		t.Fatal("the first cherry-pick must conflict")
+	}
+	writeTestFile(t, dir, "README.md", "resolved first pick\n")
+	execGit(t, dir, "add", "README.md")
+	execGit(t, dir, "commit", "-m", "resolved first pick")
+	if status, err := git.Run(context.Background(), dir, "status", "--porcelain"); err != nil || status != "" {
+		t.Fatalf("the resolved pick must leave a clean checkout: status=%q, error=%v", status, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".git", "CHERRY_PICK_HEAD")); !os.IsNotExist(err) {
+		t.Fatalf("the manual commit must clear CHERRY_PICK_HEAD: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".git", "sequencer", "todo")); err != nil {
+		t.Fatalf("the remaining pick must still be queued: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "second.txt")); !os.IsNotExist(err) {
+		t.Fatalf("the second pick must not have run yet: %v", err)
+	}
+	head, err := git.HeadSHA(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := database.UpdateRunHeadSHA(run.ID, head); err != nil {
+		t.Fatal(err)
+	}
+	executor := NewExecutor(database, p, nil, nil, nil, nil)
+	executor.workDir = dir
+	executor.waiting = true
+	executor.waitingStep = types.StepReview
+	var logs []string
+	sctx := &StepContext{Run: run, Log: func(message string) { logs = append(logs, message) }}
+	terminal := executor.checkParkedGatePR(context.Background(), deadlinePRObserver{}, findingsParkStep{name: types.StepReview}, sctx)
+	if terminal != nil || !executor.waiting || !strings.Contains(strings.Join(logs, "\n"), "sequencer") {
+		t.Fatalf("a pending sequence must keep the gate parked: terminal=%v, waiting=%v, logs=%v", terminal, executor.waiting, logs)
+	}
+	execGit(t, dir, "cherry-pick", "--continue")
+	if content, err := os.ReadFile(filepath.Join(dir, "second.txt")); err != nil || string(content) != "remaining pick\n" {
+		t.Fatalf("the pending pick must remain executable: content=%q, error=%v", content, err)
+	}
+	if terminal := executor.checkParkedGatePR(context.Background(), deadlinePRObserver{}, findingsParkStep{name: types.StepReview}, sctx); terminal == nil || executor.waiting {
+		t.Fatal("the completed sequence must allow ordinary cancellation")
 	}
 }

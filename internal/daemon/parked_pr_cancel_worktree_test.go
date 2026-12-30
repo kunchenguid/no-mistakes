@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kunchenguid/no-mistakes/internal/config"
 	"github.com/kunchenguid/no-mistakes/internal/db"
 	"github.com/kunchenguid/no-mistakes/internal/paths"
 	"github.com/kunchenguid/no-mistakes/internal/pipeline"
@@ -34,6 +35,8 @@ func TestParkedPRCancelKeepsWorkWrittenAfterTheCleanCheck(t *testing.T) {
 		afterSweep     bool
 		failCancel     bool
 		failFallback   bool
+		failStep       bool
+		external       bool
 		writersUnknown bool
 		lateFile       string
 	}{
@@ -60,6 +63,12 @@ func TestParkedPRCancelKeepsWorkWrittenAfterTheCleanCheck(t *testing.T) {
 		}},
 		{name: "both terminal writes rejected", keep: true, failCancel: true, failFallback: true, duringSweep: true, lateFile: "active.txt", late: func(t *testing.T, wtDir string) {
 			writeLateFile(t, filepath.Join(wtDir, "active.txt"))
+		}},
+		{name: "both terminal writes rejected external ignored work", keep: true, failCancel: true, failFallback: true, external: true, duringSweep: true, lateFile: "active.ignored", late: func(t *testing.T, wtDir string) {
+			writeLateFile(t, filepath.Join(wtDir, "active.ignored"))
+		}},
+		{name: "failed step write retains recorded run reason", keep: true, failCancel: true, failStep: true, duringSweep: true, lateFile: "failed-step.txt", late: func(t *testing.T, wtDir string) {
+			writeLateFile(t, filepath.Join(wtDir, "failed-step.txt"))
 		}},
 		{name: "failed cancellation clean", failCancel: true, late: func(*testing.T, string) {}},
 		{name: "writer shutdown unproven", keep: true, writersUnknown: true, late: func(*testing.T, string) {}},
@@ -96,6 +105,12 @@ func TestParkedPRCancelKeepsWorkWrittenAfterTheCleanCheck(t *testing.T) {
 				t.Fatal(err)
 			}
 			wtDir := p.WorktreeDir(repo.ID, run.ID)
+			if tc.external {
+				wtDir = filepath.Join(t.TempDir(), run.ID)
+				if err := d.SetRunWorktreeDir(run.ID, wtDir); err != nil {
+					t.Fatal(err)
+				}
+			}
 			gitCmd(t, gateDir, "worktree", "add", "--detach", wtDir, head)
 
 			if tc.failCancel {
@@ -111,6 +126,11 @@ func TestParkedPRCancelKeepsWorkWrittenAfterTheCleanCheck(t *testing.T) {
 				if _, err := conn.Exec(`CREATE TRIGGER reject_terminal_cancel BEFORE UPDATE OF status ON runs WHEN NEW.status IN (` + statuses + `) BEGIN SELECT RAISE(FAIL, 'cancel transaction rejected'); END`); err != nil {
 					t.Fatal(err)
 				}
+				if tc.failStep {
+					if _, err := conn.Exec(`CREATE TRIGGER reject_step_failure BEFORE UPDATE OF status ON step_results WHEN NEW.status = 'failed' BEGIN SELECT RAISE(FAIL, 'step failure rejected'); END`); err != nil {
+						t.Fatal(err)
+					}
+				}
 			}
 			executor := pipeline.NewExecutor(d, p, nil, nil, []pipeline.Step{
 				&mockApprovalStep{name: types.StepReview},
@@ -124,7 +144,11 @@ func TestParkedPRCancelKeepsWorkWrittenAfterTheCleanCheck(t *testing.T) {
 				if tc.failFallback {
 					wantStatus = types.RunRunning
 				}
-				if err == nil || !strings.Contains(err.Error(), "cancel transaction rejected") || readErr != nil || recorded.Status != wantStatus || run.Status != types.RunFailed {
+				failureMessage := "cancel transaction rejected"
+				if tc.failStep {
+					failureMessage = "step failure rejected"
+				}
+				if err == nil || !strings.Contains(err.Error(), failureMessage) || readErr != nil || recorded.Status != wantStatus || run.Status != types.RunFailed {
 					t.Fatalf("failed cancellation = %v, run = %+v, read error = %v", err, recorded, readErr)
 				}
 			} else if err == nil || err.Error() != types.RunCancelReasonPRClosedWhileParked {
@@ -157,6 +181,39 @@ func TestParkedPRCancelKeepsWorkWrittenAfterTheCleanCheck(t *testing.T) {
 			}
 			NewRunManager(d, p, nil).removeRunWorktree(repo.ID, run.ID, gateDir, wtDir, "run_finished")
 			assertLateWork(t, wtDir, tc.keep, "run cleanup")
+			if tc.failFallback {
+				conn, err := sql.Open("sqlite", p.DB())
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, err = conn.Exec(`DROP TRIGGER reject_terminal_cancel`)
+				conn.Close()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := d.Close(); err != nil {
+					t.Fatal(err)
+				}
+				d, err = db.Open(p.DB())
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer d.Close()
+				layout, err := validatedWorktreeLayout(d, p, config.DefaultGlobalConfig())
+				if err != nil {
+					t.Fatal(err)
+				}
+				recoverOnStartup(d, p, NewRunManager(d, p, nil), layout)
+				recovered, err := d.GetRun(run.ID)
+				if err != nil || recovered.Status != types.RunFailed || recovered.Error == nil || *recovered.Error != "daemon crashed during execution" {
+					t.Fatalf("restart did not replace the active run's error: run=%+v, error=%v", recovered, err)
+				}
+				assertLateWork(t, wtDir, true, "restart cleanup")
+				reapWorktrees(d, p, worktreeReapPolicy{Retention: time.Nanosecond}, time.Now().Add(time.Hour))
+				assertLateWork(t, wtDir, true, "retention after restart")
+				NewRunManager(d, p, nil).removeRunWorktree(repo.ID, run.ID, gateDir, wtDir, "run_finished")
+				assertLateWork(t, wtDir, true, "finished-run cleanup after restart")
+			}
 			if tc.lateFile != "" {
 				content, err := os.ReadFile(filepath.Join(wtDir, tc.lateFile))
 				if err != nil || string(content) != "late work\n" {
@@ -206,6 +263,13 @@ func TestParkedPRCleanupRechecksEachEntryPointAfterItsSweep(t *testing.T) {
 				status, reason := types.RunCancelled, types.RunCancelReasonPRClosedWhileParked
 				if scenario == "failed cancellation late file" {
 					status, reason = types.RunFailed, "cancel run after its PR was closed: cancel transaction rejected"
+					step, err := d.InsertStepResult(run.ID, types.StepReview)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := d.FailStep(step.ID, reason, 0); err != nil {
+						t.Fatal(err)
+					}
 				}
 				if err := d.UpdateRunErrorStatus(run.ID, reason, status); err != nil {
 					t.Fatal(err)
@@ -328,5 +392,20 @@ func TestRemoveRunWorktreeKeepsActiveRun(t *testing.T) {
 			NewRunManager(d, p, nil).removeRunWorktree(repo.ID, run.ID, p.RepoDir(repo.ID), wtDir, "run_finished")
 			assertLateWork(t, wtDir, true, "active-row guard")
 		})
+	}
+}
+
+func TestParkedPRCleanupKeepsWorkWhenStepsUnreadable(t *testing.T) {
+	d, err := db.Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reason := "daemon crashed during execution"
+	run := &db.Run{ID: "failed-run", Status: types.RunFailed, Error: &reason}
+	if refusal := parkedPRCancelCleanupReason(context.Background(), d, run, t.TempDir(), true); refusal == "" {
+		t.Fatal("an unreadable step history must retain the failed run's checkout")
 	}
 }

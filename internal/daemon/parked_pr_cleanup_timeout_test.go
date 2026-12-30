@@ -5,6 +5,7 @@ package daemon
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -12,11 +13,17 @@ import (
 	"time"
 
 	"github.com/kunchenguid/no-mistakes/internal/db"
+	"github.com/kunchenguid/no-mistakes/internal/git"
 	"github.com/kunchenguid/no-mistakes/internal/paths"
 	"github.com/kunchenguid/no-mistakes/internal/types"
 )
 
 func TestParkedPRCleanupBoundsGitProbe(t *testing.T) {
+	d, err := db.Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
 	bin := t.TempDir()
 	pipe := filepath.Join(bin, "blocked")
 	if err := syscall.Mkfifo(pipe, 0o600); err != nil {
@@ -38,7 +45,7 @@ func TestParkedPRCleanupBoundsGitProbe(t *testing.T) {
 	reason := types.RunCancelReasonPRClosedWhileParked
 	run := &db.Run{ID: "test", Status: types.RunCancelled, Error: &reason}
 	done := make(chan string, 1)
-	go func() { done <- parkedPRCancelCleanupReason(context.Background(), run, bin, true) }()
+	go func() { done <- parkedPRCancelCleanupReason(context.Background(), d, run, bin, true) }()
 	select {
 	case refusal := <-done:
 		if !strings.Contains(refusal, "could not read the worktree status") {
@@ -71,13 +78,35 @@ func TestParkedPRStartupDirectoryListingSkipsCustodyProbes(t *testing.T) {
 	}
 	wtDir := p.WorktreeDir(repo.ID, run.ID)
 	gitCmd(t, p.RepoDir(repo.ID), "worktree", "add", "--detach", wtDir, head)
-	original := parkedPRWritersStopped
-	t.Cleanup(func() { parkedPRWritersStopped = original })
-	calls := 0
-	parkedPRWritersStopped = func(string) error { calls++; return nil }
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	callsPath := filepath.Join(bin, "git-calls")
+	if err := os.WriteFile(callsPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("NM_TEST_REAL_GIT", realGit)
+	t.Setenv("NM_TEST_GIT_CALLS", callsPath)
+	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$NM_TEST_GIT_CALLS\"\nexec \"$NM_TEST_REAL_GIT\" \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if _, err := git.Run(context.Background(), wtDir, "status", "--porcelain"); err != nil {
+		t.Fatal(err)
+	}
+	if calls, err := os.ReadFile(callsPath); err != nil || len(calls) == 0 {
+		t.Fatalf("the Git command boundary must record a control probe: calls=%q, error=%v", calls, err)
+	}
+	if err := os.WriteFile(callsPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	cleanupOrphanWorktrees(d, p, nil)
-	if calls != 0 {
-		t.Fatalf("directory discovery invoked %d custody probes for retained default-tree worktrees", calls)
+	calls, err := os.ReadFile(callsPath)
+	if err != nil || len(calls) != 0 {
+		t.Fatalf("directory discovery ran Git custody probes for a retained checkout: %q, read error=%v", calls, err)
 	}
 	assertLateWork(t, wtDir, true, "directory discovery")
 }

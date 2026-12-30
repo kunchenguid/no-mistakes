@@ -43,7 +43,7 @@ func (t *parkedPRTerminal) Error() string {
 
 // unfinishedGitOperations are the state files Git leaves while a rebase,
 // merge, cherry-pick, revert, or bisect is in progress.
-var unfinishedGitOperations = []string{"rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG"}
+var unfinishedGitOperations = []string{"rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG", "sequencer"}
 
 // ErrParkedPRStateUnresolved is the observer's answer for a PR state that is
 // neither open, merged, nor closed (for example GitLab's transient locked).

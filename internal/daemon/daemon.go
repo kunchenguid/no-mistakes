@@ -959,7 +959,7 @@ func removableOrphanWorktree(d *db.DB, wt orphanWorktree, afterSweep bool) bool 
 		slog.Info("skipping worktree cleanup", "path", wt.dir, "reason", reason)
 		return false
 	}
-	if reason := parkedPRCancelCleanupReason(context.Background(), run, wt.dir, afterSweep); reason != "" {
+	if reason := parkedPRCancelCleanupReason(context.Background(), d, run, wt.dir, afterSweep); reason != "" {
 		slog.Info("skipping worktree cleanup", "path", wt.dir, "reason", reason)
 		return false
 	}
@@ -1062,14 +1062,27 @@ const parkedPRCleanupTimeout = 5 * time.Second
 
 var parkedPRWritersStopped = procreap.WorktreeIdle
 
-func parkedPRCancelCleanupReason(ctx context.Context, run *db.Run, wtDir string, afterSweep bool) string {
-	if run == nil || run.Error == nil {
+func parkedPRCancelCleanupReason(ctx context.Context, d *db.DB, run *db.Run, wtDir string, afterSweep bool) string {
+	if run == nil {
 		return ""
 	}
-	cancelled := run.Status == types.RunCancelled &&
+	cancelled := run.Status == types.RunCancelled && run.Error != nil &&
 		(*run.Error == types.RunCancelReasonPRMergedWhileParked || *run.Error == types.RunCancelReasonPRClosedWhileParked)
-	failed := run.Status == types.RunFailed &&
+	failed := run.Status == types.RunFailed && run.Error != nil &&
 		(strings.HasPrefix(*run.Error, "cancel run after its PR was merged: ") || strings.HasPrefix(*run.Error, "cancel run after its PR was closed: "))
+	if run.Status == types.RunFailed {
+		steps, err := d.GetStepsByRun(run.ID)
+		if err != nil {
+			return fmt.Sprintf("cannot read failed parked steps for run %s; preserving", run.ID)
+		}
+		for _, step := range steps {
+			if step.Status == types.StepStatusFailed && step.Error != nil &&
+				(strings.HasPrefix(*step.Error, "cancel run after its PR was merged: ") || strings.HasPrefix(*step.Error, "cancel run after its PR was closed: ")) {
+				failed = true
+				break
+			}
+		}
+	}
 	if !cancelled && !failed {
 		return ""
 	}

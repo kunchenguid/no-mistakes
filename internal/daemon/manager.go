@@ -837,7 +837,7 @@ func (m *RunManager) removeRunWorktree(repoID, runID, gateDir, wtDir, reason str
 		slog.Warn("preserving run worktree", "run_id", runID, "path", wtDir, "reason", refusal)
 		return
 	}
-	if refusal := parkedPRCancelCleanupReason(context.Background(), run, wtDir, true); refusal != "" {
+	if refusal := parkedPRCancelCleanupReason(context.Background(), m.db, run, wtDir, true); refusal != "" {
 		slog.Warn("preserving run worktree", "run_id", runID, "path", wtDir, "reason", refusal)
 		return
 	}
