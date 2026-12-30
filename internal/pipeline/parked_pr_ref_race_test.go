@@ -5,6 +5,7 @@ package pipeline
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"syscall"
 	"testing"
@@ -139,5 +140,91 @@ func TestExecutor_ParkedGateRecoveryRefLandingAtTheDeadlineIsNotLeftBehind(t *te
 	}
 	if err := custody.PreserveRecoveryHead(context.Background(), dir, run.ID, later); err != nil {
 		t.Fatalf("the refused cancel left %s at %s, so a later repair cannot be preserved: %v", ref, anchored, err)
+	}
+}
+
+func TestExecutor_ParkedGateSettlesWriteAfterItsOwnDeadline(t *testing.T) {
+	database, p, run, _ := setupTest(t)
+	dir := t.TempDir()
+	initGitRepo(t, dir)
+	head, err := git.HeadSHA(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := database.UpdateRunHeadSHA(run.ID, head); err != nil {
+		t.Fatal(err)
+	}
+	landed, release := holdRecoveryRefWrite(t, dir, custody.RecoveryRef(run.ID))
+	defer release()
+	executor := NewExecutor(database, p, nil, nil, nil, nil)
+	executor.workDir = dir
+	executor.waiting = true
+	executor.waitingStep = types.StepReview
+	result := make(chan *parkedPRTerminal, 1)
+	go func() {
+		result <- executor.checkParkedGatePR(context.Background(), deadlinePRObserver{}, findingsParkStep{name: types.StepReview}, &StepContext{Run: run})
+	}()
+	select {
+	case <-landed:
+	case terminal := <-result:
+		t.Fatalf("check ended before publishing the ref: %v", terminal)
+	case <-time.After(15 * time.Second):
+		t.Fatal("recovery write did not reach the committed hook")
+	}
+	select {
+	case terminal := <-result:
+		if terminal == nil || terminal.verifiedHead != head || executor.waiting {
+			t.Fatalf("a published exact ref must settle cancellation after the write deadline: %+v", terminal)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("recovery write did not finish at its own deadline")
+	}
+}
+
+func TestExecutor_ParkedGateDoesNotRetryARefLockFailure(t *testing.T) {
+	database, p, run, _ := setupTest(t)
+	dir := t.TempDir()
+	initGitRepo(t, dir)
+	head, err := git.HeadSHA(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := custody.RecoveryRef(run.ID)
+	lock := filepath.Join(dir, ".git", filepath.FromSlash(ref)+".lock")
+	if err := os.MkdirAll(filepath.Dir(lock), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(lock, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	writes := filepath.Join(bin, "writes")
+	t.Setenv("NM_TEST_REAL_GIT", realGit)
+	t.Setenv("NM_TEST_REF_LOCK", lock)
+	t.Setenv("NM_TEST_REF_WRITES", writes)
+	script := "#!/bin/sh\ncase \" $* \" in *' update-ref '*)\n printf x >> \"$NM_TEST_REF_WRITES\"\n \"$NM_TEST_REAL_GIT\" \"$@\"\n result=$?\n rm -f \"$NM_TEST_REF_LOCK\"\n exit $result\n ;; esac\nexec \"$NM_TEST_REAL_GIT\" \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	executor := NewExecutor(database, p, nil, nil, nil, nil)
+	executor.workDir = dir
+	executor.waiting = true
+	claimed, err := executor.claimGateForTerminalPR(context.Background(), func(context.Context) error { return nil }, func() error {
+		return executor.pinParkedRunHead(context.Background(), run, head)
+	})
+	if err == nil || claimed || !executor.waiting {
+		t.Fatalf("a failed write must leave the gate parked: claimed=%v, error=%v", claimed, err)
+	}
+	attempts, err := os.ReadFile(writes)
+	if err != nil || string(attempts) != "x" {
+		t.Fatalf("write attempts = %q, error = %v; want one", attempts, err)
+	}
+	if _, exists, err := git.ExactRefTarget(context.Background(), dir, ref); err != nil || exists {
+		t.Fatalf("failed write left a recovery ref: exists=%v, error=%v", exists, err)
 	}
 }

@@ -41,6 +41,7 @@
 package procreap
 
 import (
+	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -486,4 +487,31 @@ func signalVictim(v Victim, sig procSignal) {
 	if v.PGID == v.PID && v.PGID > 1 {
 		_ = signalGroupFunc(v.PGID, sig)
 	}
+}
+
+var worktreeProcessStates = listProcessStates
+
+func WorktreeIdle(dir string) error {
+	procs, err := worktreeProcessStates()
+	if err != nil {
+		return errors.New("could not verify that worktree writers stopped")
+	}
+	var pids []int
+	for _, p := range procs {
+		if p.PID > 1 && !strings.HasPrefix(p.Stat, "Z") {
+			pids = append(pids, p.PID)
+		}
+	}
+	cwds := processCWDsFunc(pids)
+	prefixes := pathPrefixes(dir)
+	for _, pid := range pids {
+		cwd, known := cwds[pid]
+		if (!known || strings.TrimSpace(cwd) == "") && processAliveFunc(pid) {
+			return errors.New("could not verify that worktree writers stopped")
+		}
+		if known && underAny(prefixes, cwd) {
+			return errors.New("a process still has its working directory in the worktree")
+		}
+	}
+	return nil
 }

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/kunchenguid/no-mistakes/internal/custody"
 	"github.com/kunchenguid/no-mistakes/internal/db"
 	"github.com/kunchenguid/no-mistakes/internal/git"
 	"github.com/kunchenguid/no-mistakes/internal/ipc"
@@ -185,21 +186,23 @@ func (e *Executor) checkParkedRunCancel(ctx context.Context, run *db.Run) (*db.R
 // `no-mistakes axi sync --recover` returns it when its custody checks pass;
 // blocked_recover_diverged leaves the commit on the ref for manual reconciliation.
 // If the pin cannot be written, the run stays parked.
-//
-// A ref left behind by a refusal would block the pin of a later repair, so this
-// never runs under the reconcile deadline: each attempt has its own short bound
-// and waits for its Git process to end. The second attempt settles a write that
-// landed while the first attempt was stopped, because the pin is idempotent.
 func (e *Executor) pinParkedRunHead(ctx context.Context, recorded *db.Run, head string) error {
-	for range 2 {
-		attemptCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), terminalHeadTimeout)
-		preserved := e.preserveUnpublishedTerminalHead(attemptCtx, recorded, head)
-		cancel()
-		if preserved {
-			return nil
-		}
+	attemptCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), terminalHeadTimeout)
+	preserved := e.preserveUnpublishedTerminalHead(attemptCtx, recorded, head)
+	cancel()
+	if preserved {
+		return nil
 	}
-	return errors.New("the run head could not be preserved")
+	checkCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), terminalHeadTimeout)
+	defer cancel()
+	target, exists, err := git.DirectRefTarget(checkCtx, e.workDir, custody.RecoveryRef(recorded.ID))
+	if err != nil {
+		return errors.New("the recovery-ref write ended, but its result could not be verified; the gate remains parked")
+	}
+	if !exists || target != head {
+		return errors.New("the run head could not be preserved")
+	}
+	return nil
 }
 
 // checkParkedGatePR reads the run's PR for a parked non-CI gate and claims the

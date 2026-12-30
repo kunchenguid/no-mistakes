@@ -756,7 +756,7 @@ func (m *RunManager) broadcast(event ipc.Event) {
 // and its rationale live on procreap.SweepRunWorktree, which every removal site
 // in every package goes through.
 func (m *RunManager) sweepRunWorktreeProcesses(repoID, runID, wtDir string) {
-	procreap.SweepRunWorktree(m.paths.WorktreesDir(), repoID, runID, wtDir, "run_cleanup")
+	sweepRunWorktrees(m.paths.WorktreesDir(), []procreap.Worktree{{Dir: wtDir, RepoID: repoID, RunID: runID}}, "run_cleanup")
 }
 
 // cleanupRunEvidence tidies up after one finished run, then bounds the whole

@@ -69,7 +69,7 @@ func worktreeReapPolicyFor(global *config.GlobalConfig) worktreeReapPolicy {
 // cleanup already reclaims it exactly once per crash, which is this
 // function's counterpart for the tree no-mistakes owns outright.
 func reapWorktrees(d *db.DB, p *paths.Paths, policy worktreeReapPolicy, now time.Time) {
-	removable, _ := defaultTreeOrphanWorktrees(d, p)
+	removable := defaultTreeOrphanWorktrees(d, p)
 	if len(removable) == 0 {
 		return
 	}

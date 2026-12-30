@@ -628,7 +628,7 @@ func sweepOrphanRunProcesses(d *db.DB, p *paths.Paths, worktrees []procreap.Work
 // restart could kill a process still using a checkout the operator configured
 // to retain (see worktreeReapCandidates).
 func retainedDefaultTreeRunIDs(d *db.DB, p *paths.Paths, policy worktreeReapPolicy, now time.Time) map[string]bool {
-	removable, _ := defaultTreeOrphanWorktrees(d, p)
+	removable := defaultTreeOrphanWorktrees(d, p)
 	if len(removable) == 0 {
 		return nil
 	}
@@ -847,7 +847,13 @@ func reportUnusableWorktreeRoots(d *db.DB, layout *worktrees.Layout) {
 // slower to start the more there is to clean up.
 func cleanupOrphanWorktrees(d *db.DB, p *paths.Paths, leftover []db.RunWorktree) {
 	ctx := context.Background()
-	_, repoDirs := defaultTreeOrphanWorktrees(d, p)
+	var repoDirs []string
+	entries, _ := os.ReadDir(p.WorktreesDir())
+	for _, entry := range entries {
+		if entry.IsDir() {
+			repoDirs = append(repoDirs, filepath.Join(p.WorktreesDir(), entry.Name()))
+		}
+	}
 	removable := recordedOrphanWorktrees(d, p, leftover)
 
 	sweepable := make([]procreap.Worktree, 0, len(removable))
@@ -876,14 +882,11 @@ type orphanWorktree struct {
 	runID   string
 }
 
-// defaultTreeOrphanWorktrees walks <NM_HOME>/worktrees, which no-mistakes owns
-// outright, and returns the run worktrees no run still owns plus the repository
-// directories to drop once they are empty.
-func defaultTreeOrphanWorktrees(d *db.DB, p *paths.Paths) (removable []orphanWorktree, repoDirs []string) {
+func defaultTreeOrphanWorktrees(d *db.DB, p *paths.Paths) (removable []orphanWorktree) {
 	wtRoot := p.WorktreesDir()
 	entries, err := os.ReadDir(wtRoot)
 	if err != nil {
-		return nil, nil // directory may not exist yet
+		return nil // directory may not exist yet
 	}
 	for _, repoEntry := range entries {
 		if !repoEntry.IsDir() {
@@ -908,9 +911,8 @@ func defaultTreeOrphanWorktrees(d *db.DB, p *paths.Paths) (removable []orphanWor
 				removable = append(removable, wt)
 			}
 		}
-		repoDirs = append(repoDirs, repoPath)
 	}
-	return removable, repoDirs
+	return removable
 }
 
 // recordedOrphanWorktrees names the leftover worktrees of runs the operator
@@ -1056,24 +1058,34 @@ func protectedPathCleanupReason(d *db.DB, run *db.Run) string {
 	return ""
 }
 
-// parkedPRCancelCleanupReason protects work that a leftover subprocess wrote
-// after the parked-gate cancel checked the worktree (see
-// pipeline.UnsavedWorktreeWork). No operator asked for that cancel, so nobody
-// chose to discard the work. Call it after the process sweep, so that no swept
-// process can still write.
+const parkedPRCleanupTimeout = 5 * time.Second
+
+var parkedPRWritersStopped = procreap.WorktreeIdle
+
 func parkedPRCancelCleanupReason(ctx context.Context, run *db.Run, wtDir string) string {
-	if run == nil || run.Status != types.RunCancelled || run.Error == nil ||
-		(*run.Error != types.RunCancelReasonPRMergedWhileParked && *run.Error != types.RunCancelReasonPRClosedWhileParked) {
+	if run == nil || run.Error == nil {
+		return ""
+	}
+	cancelled := run.Status == types.RunCancelled &&
+		(*run.Error == types.RunCancelReasonPRMergedWhileParked || *run.Error == types.RunCancelReasonPRClosedWhileParked)
+	failed := run.Status == types.RunFailed &&
+		(strings.HasPrefix(*run.Error, "cancel run after its PR was merged: ") || strings.HasPrefix(*run.Error, "cancel run after its PR was closed: "))
+	if !cancelled && !failed {
 		return ""
 	}
 	if _, err := os.Stat(wtDir); errors.Is(err, os.ErrNotExist) {
 		return ""
 	}
+	if err := parkedPRWritersStopped(wtDir); err != nil {
+		return fmt.Sprintf("run %s ended after its PR ended, but %v; preserving", run.ID, err)
+	}
+	ctx, cancel := context.WithTimeout(ctx, parkedPRCleanupTimeout)
+	defer cancel()
 	if err := pipeline.UnsavedWorktreeWork(ctx, wtDir); err != nil {
-		return fmt.Sprintf("run %s was cancelled because its PR ended, but %v; preserving", run.ID, err)
+		return fmt.Sprintf("run %s ended after its PR ended, but %v; preserving", run.ID, err)
 	}
 	if head, err := git.HeadSHA(ctx, wtDir); err != nil || strings.TrimSpace(head) != run.HeadSHA {
-		return fmt.Sprintf("run %s was cancelled because its PR ended, but its worktree head is not the preserved head %s; preserving", run.ID, run.HeadSHA)
+		return fmt.Sprintf("run %s ended after its PR ended, but its worktree head is not the preserved head %s; preserving", run.ID, run.HeadSHA)
 	}
 	return ""
 }
