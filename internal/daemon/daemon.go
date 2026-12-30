@@ -857,7 +857,10 @@ func cleanupOrphanWorktrees(d *db.DB, p *paths.Paths, leftover []db.RunWorktree)
 	sweepRunWorktrees(p.WorktreesDir(), sweepable, "worktree_cleanup")
 
 	for _, wt := range removable {
-		removeOrphanWorktree(ctx, wt)
+		// Decide again: a swept process could write until the sweep ended it.
+		if removableOrphanWorktree(d, wt) {
+			removeOrphanWorktree(ctx, wt)
+		}
 	}
 	for _, dir := range repoDirs {
 		os.Remove(dir)
@@ -954,6 +957,10 @@ func removableOrphanWorktree(d *db.DB, wt orphanWorktree) bool {
 		slog.Info("skipping worktree cleanup", "path", wt.dir, "reason", reason)
 		return false
 	}
+	if reason := parkedPRCancelCleanupReason(context.Background(), run, wt.dir); reason != "" {
+		slog.Info("skipping worktree cleanup", "path", wt.dir, "reason", reason)
+		return false
+	}
 	return true
 }
 
@@ -1045,6 +1052,28 @@ func protectedPathCleanupReason(d *db.DB, run *db.Run) string {
 			continue
 		}
 		return fmt.Sprintf("run %s has an unresolved protected-path refusal; preserving index and worktree", run.ID)
+	}
+	return ""
+}
+
+// parkedPRCancelCleanupReason protects work that a leftover subprocess wrote
+// after the parked-gate cancel checked the worktree (see
+// pipeline.UnsavedWorktreeWork). No operator asked for that cancel, so nobody
+// chose to discard the work. Call it after the process sweep, so that no swept
+// process can still write.
+func parkedPRCancelCleanupReason(ctx context.Context, run *db.Run, wtDir string) string {
+	if run == nil || run.Status != types.RunCancelled || run.Error == nil ||
+		(*run.Error != types.RunCancelReasonPRMergedWhileParked && *run.Error != types.RunCancelReasonPRClosedWhileParked) {
+		return ""
+	}
+	if _, err := os.Stat(wtDir); errors.Is(err, os.ErrNotExist) {
+		return ""
+	}
+	if err := pipeline.UnsavedWorktreeWork(ctx, wtDir); err != nil {
+		return fmt.Sprintf("run %s was cancelled because its PR ended, but %v; preserving", run.ID, err)
+	}
+	if head, err := git.HeadSHA(ctx, wtDir); err != nil || strings.TrimSpace(head) != run.HeadSHA {
+		return fmt.Sprintf("run %s was cancelled because its PR ended, but its worktree head is not the preserved head %s; preserving", run.ID, run.HeadSHA)
 	}
 	return ""
 }

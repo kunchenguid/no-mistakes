@@ -118,57 +118,88 @@ func (e *Executor) parkedGatePRObserver(step Step, sctx *StepContext, findingsJS
 	return nil
 }
 
-// prepareParkedRunCancel decides, while the gate claim is held, whether the run
-// can be cancelled without losing work. A dirty worktree or an unfinished Git
-// operation keeps the run parked. An unpublished head (for example the CI
-// conflict repair that restarted Review) is kept on the run's recovery ref.
-// `no-mistakes axi sync --recover` returns it when its custody checks pass;
-// blocked_recover_diverged leaves the commit on the ref for manual reconciliation.
-// If the pin cannot be written, the run stays parked too.
+// UnsavedWorktreeWork returns an error when dir holds work that removing it
+// would lose: a tracked, untracked, or ignored change, or an unfinished Git
+// operation. A state it cannot read is an error too. The parked-gate cancel
+// checks it before it ends a run, and the daemon checks it again before it
+// removes that run's worktree.
 //
 // Its errors are fixed messages that never wrap command output, because they
 // are logged.
-func (e *Executor) prepareParkedRunCancel(ctx context.Context, run *db.Run) (string, error) {
+func UnsavedWorktreeWork(ctx context.Context, dir string) error {
+	status, err := git.Run(ctx, dir, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none")
+	if err != nil {
+		return errors.New("could not read the worktree status")
+	}
+	if strings.TrimSpace(status) != "" {
+		return errors.New("the worktree has uncommitted changes")
+	}
+	// The crash-retry check's predicate: ignored files can hold an agent's
+	// partial work.
+	if dirty, err := worktreeHasPossibleAgentWork(ctx, dir); err != nil {
+		return errors.New("could not read the worktree status")
+	} else if dirty {
+		return errors.New("the worktree has ignored files that may hold agent work")
+	}
+	for _, name := range unfinishedGitOperations {
+		path, err := git.Run(ctx, dir, "rev-parse", "--git-path", name)
+		if err != nil {
+			return fmt.Errorf("could not locate %s", name)
+		}
+		path = strings.TrimSpace(path)
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(dir, path)
+		}
+		if _, err := os.Stat(path); err == nil {
+			return fmt.Errorf("the worktree has an unfinished Git operation (%s)", name)
+		} else if !os.IsNotExist(err) {
+			return fmt.Errorf("could not inspect %s", name)
+		}
+	}
+	return nil
+}
+
+// checkParkedRunCancel decides, while the gate claim is held, whether the run
+// can be cancelled without losing work, and returns the recorded run and its
+// verified worktree head. Unsaved work or an unverifiable head keeps the run
+// parked. It writes nothing, so the claim can abandon it at the deadline.
+func (e *Executor) checkParkedRunCancel(ctx context.Context, run *db.Run) (*db.Run, string, error) {
 	if e.parkedPrepareHook != nil {
 		e.parkedPrepareHook(ctx)
 	}
 	if strings.TrimSpace(e.workDir) == "" {
-		return "", errors.New("the run has no worktree to verify")
+		return nil, "", errors.New("the run has no worktree to verify")
 	}
-	status, err := git.Run(ctx, e.workDir, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none")
-	if err != nil {
-		return "", errors.New("could not read the worktree status")
+	if err := UnsavedWorktreeWork(ctx, e.workDir); err != nil {
+		return nil, "", err
 	}
-	if strings.TrimSpace(status) != "" {
-		return "", errors.New("the worktree has uncommitted changes")
-	}
-	// The crash-retry check's predicate: ignored files can hold an agent's
-	// partial work, and the daemon removes the worktree once the run ends.
-	if dirty, err := worktreeHasPossibleAgentWork(ctx, e.workDir); err != nil {
-		return "", errors.New("could not read the worktree status")
-	} else if dirty {
-		return "", errors.New("the worktree has ignored files that may hold agent work")
-	}
-	for _, name := range unfinishedGitOperations {
-		path, err := git.Run(ctx, e.workDir, "rev-parse", "--git-path", name)
-		if err != nil {
-			return "", fmt.Errorf("could not locate %s", name)
-		}
-		path = strings.TrimSpace(path)
-		if !filepath.IsAbs(path) {
-			path = filepath.Join(e.workDir, path)
-		}
-		if _, err := os.Stat(path); err == nil {
-			return "", fmt.Errorf("the worktree has an unfinished Git operation (%s)", name)
-		} else if !os.IsNotExist(err) {
-			return "", fmt.Errorf("could not inspect %s", name)
-		}
-	}
-	head, verified := e.reconcileTerminalRunHeadContext(ctx, run)
+	recorded, head, verified := e.verifyTerminalRunHead(ctx, run)
 	if !verified {
-		return "", fmt.Errorf("the run head could not be verified and preserved")
+		return nil, "", errors.New("the run head could not be verified")
 	}
-	return head, nil
+	return recorded, head, nil
+}
+
+// pinParkedRunHead keeps an unpublished head (for example the CI conflict
+// repair that restarted Review) on the run's recovery ref.
+// `no-mistakes axi sync --recover` returns it when its custody checks pass;
+// blocked_recover_diverged leaves the commit on the ref for manual reconciliation.
+// If the pin cannot be written, the run stays parked.
+//
+// A ref left behind by a refusal would block the pin of a later repair, so this
+// never runs under the reconcile deadline: each attempt has its own short bound
+// and waits for its Git process to end. The second attempt settles a write that
+// landed while the first attempt was stopped, because the pin is idempotent.
+func (e *Executor) pinParkedRunHead(ctx context.Context, recorded *db.Run, head string) error {
+	for range 2 {
+		attemptCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), terminalHeadTimeout)
+		preserved := e.preserveUnpublishedTerminalHead(attemptCtx, recorded, head)
+		cancel()
+		if preserved {
+			return nil
+		}
+	}
+	return errors.New("the run head could not be preserved")
 }
 
 // checkParkedGatePR reads the run's PR for a parked non-CI gate and claims the
@@ -205,10 +236,12 @@ func (e *Executor) checkParkedGatePR(ctx context.Context, observer ParkedGatePRO
 		return nil
 	}
 	terminal := &parkedPRTerminal{step: step.Name(), state: state}
-	claimed, err := e.claimGateForTerminalPR(attemptCtx, func(prepareCtx context.Context) error {
-		head, err := e.prepareParkedRunCancel(prepareCtx, sctx.Run)
-		terminal.verifiedHead = head
+	var recorded *db.Run
+	claimed, err := e.claimGateForTerminalPR(attemptCtx, func(checkCtx context.Context) (err error) {
+		recorded, terminal.verifiedHead, err = e.checkParkedRunCancel(checkCtx, sctx.Run)
 		return err
+	}, func() error {
+		return e.pinParkedRunHead(ctx, recorded, terminal.verifiedHead)
 	})
 	if err != nil {
 		logWarning(fmt.Sprintf("PR is %s, but not cancelling the", strings.ToLower(string(state))), err.Error())
@@ -223,15 +256,14 @@ func (e *Executor) checkParkedGatePR(ctx context.Context, observer ParkedGatePRO
 	return terminal
 }
 
-// claimGateForTerminalPR claims the parked gate only if prepare succeeds while
-// the claim is held, so an operator response that arrives first always wins
-// and a refused prepare leaves the gate parked and answerable. prepare runs
-// under ctx, and the claim gives up when ctx ends even if prepare is stalled in
-// a call that does not honor it (a file stat, a database read), so the
-// executor lock and the gate claim guard are never held past the reconcile
-// deadline. A prepare that finished by then still counts, so a recovery ref it
-// already wrote is never left behind by a refusal.
-func (e *Executor) claimGateForTerminalPR(ctx context.Context, prepare func(context.Context) error) (claimed bool, err error) {
+// claimGateForTerminalPR claims the parked gate only if check and then pin
+// succeed while the claim is held, so an operator response that arrives first
+// always wins and a refusal leaves the gate parked and answerable. check must
+// be read-only: it runs under ctx, and the claim gives up when ctx ends even if
+// check is stalled in a call that does not honor it (a file stat, a database
+// read). pin writes the recovery ref, so the claim always waits for its result;
+// pin bounds itself.
+func (e *Executor) claimGateForTerminalPR(ctx context.Context, check func(context.Context) error, pin func() error) (claimed bool, err error) {
 	if e.gateClaimGuard != nil {
 		release, ok := e.gateClaimGuard()
 		if !ok {
@@ -250,7 +282,7 @@ func (e *Executor) claimGateForTerminalPR(ctx context.Context, prepare func(cont
 	done := make(chan error, 1)
 	go func() {
 		defer e.parkedPrepareActive.Store(false)
-		done <- prepare(ctx)
+		done <- check(ctx)
 	}()
 	select {
 	case err := <-done:
@@ -266,6 +298,9 @@ func (e *Executor) claimGateForTerminalPR(ctx context.Context, prepare func(cont
 		default:
 			return false, errParkedPrepareTimedOut
 		}
+	}
+	if err := pin(); err != nil {
+		return false, err
 	}
 	e.waiting = false
 	e.waitingStep = ""

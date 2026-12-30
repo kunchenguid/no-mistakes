@@ -2873,48 +2873,54 @@ func (e *Executor) terminalRunStatus(run *db.Run) (types.RunStatus, error) {
 	return types.RunCompleted, nil
 }
 
+// terminalHeadTimeout bounds the Git work that preserves a terminal run's head.
+const terminalHeadTimeout = 5 * time.Second
+
 func (e *Executor) reconcileTerminalRunHead(run *db.Run) (string, bool) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), terminalHeadTimeout)
 	defer cancel()
 	return e.reconcileTerminalRunHeadContext(ctx, run)
 }
 
 func (e *Executor) reconcileTerminalRunHeadContext(ctx context.Context, run *db.Run) (string, bool) {
-	if run == nil || strings.TrimSpace(e.workDir) == "" {
+	recordedRun, head, verified := e.verifyTerminalRunHead(ctx, run)
+	if !verified || !e.preserveUnpublishedTerminalHead(ctx, recordedRun, head) {
 		return "", false
+	}
+	return head, true
+}
+
+// verifyTerminalRunHead resolves the worktree head and proves that it is the
+// recorded run head or a descendant of it. It writes nothing.
+func (e *Executor) verifyTerminalRunHead(ctx context.Context, run *db.Run) (*db.Run, string, bool) {
+	if run == nil || strings.TrimSpace(e.workDir) == "" {
+		return nil, "", false
 	}
 	recordedRun, err := e.db.GetRun(run.ID)
 	if err != nil || recordedRun == nil {
 		slog.Warn("failed to load run head before terminalization", "run", run.ID, "error", err)
-		return "", false
+		return nil, "", false
 	}
 	recorded := strings.TrimSpace(recordedRun.HeadSHA)
 	if recorded == "" {
-		return "", false
+		return nil, "", false
 	}
 	observed, err := git.HeadSHA(ctx, e.workDir)
 	if err != nil {
 		slog.Warn("failed to resolve worktree head before terminalization", "run", run.ID, "error", err)
-		return "", false
+		return nil, "", false
 	}
 	observed = strings.TrimSpace(observed)
 	if observed == "" {
-		return "", false
+		return nil, "", false
 	}
-	if observed == recorded {
-		if !e.preserveUnpublishedTerminalHead(ctx, recordedRun, observed) {
-			return "", false
+	if observed != recorded {
+		if _, err := git.Run(ctx, e.workDir, "merge-base", "--is-ancestor", recorded, observed); err != nil {
+			slog.Warn("worktree head is not a verified descendant before terminalization", "run", run.ID, "error", err)
+			return nil, "", false
 		}
-		return recorded, true
 	}
-	if _, err := git.Run(ctx, e.workDir, "merge-base", "--is-ancestor", recorded, observed); err != nil {
-		slog.Warn("worktree head is not a verified descendant before terminalization", "run", run.ID, "error", err)
-		return "", false
-	}
-	if !e.preserveUnpublishedTerminalHead(ctx, recordedRun, observed) {
-		return "", false
-	}
-	return observed, true
+	return recordedRun, observed, true
 }
 
 func (e *Executor) preserveUnpublishedTerminalHead(ctx context.Context, run *db.Run, head string) bool {
