@@ -3,12 +3,8 @@ package update
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -332,25 +328,7 @@ func newActiveRunUpdater(t *testing.T) (*updater, string, *bytes.Buffer, *bytes.
 	allowInsecureDownloads = true
 	t.Cleanup(func() { allowInsecureDownloads = false })
 
-	archiveName := "no-mistakes-v1.2.3-darwin-arm64.tar.gz"
-	archive := makeTarGz(t, map[string][]byte{"bin/no-mistakes": []byte("new-binary")})
-	sum := sha256.Sum256(archive)
-	checksums := fmt.Sprintf("%s  %s\n", hex.EncodeToString(sum[:]), archiveName)
-	var server *httptest.Server
-	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/channels.json":
-			fmt.Fprintf(w, `{"schema_version":1,"stable":{"tag_name":"v1.2.3","assets":[{"name":%q,"browser_download_url":%q},{"name":"checksums.txt","browser_download_url":%q}]}}`,
-				archiveName, server.URL+"/archive", server.URL+"/checksums")
-		case "/archive":
-			_, _ = w.Write(archive)
-		case "/checksums":
-			fmt.Fprint(w, checksums)
-		default:
-			t.Errorf("unexpected path %q", r.URL.Path)
-		}
-	}))
-	t.Cleanup(server.Close)
+	manifestURL, client := serveRelease(t)
 
 	p := paths.WithRoot(t.TempDir())
 	if err := p.EnsureDirs(); err != nil {
@@ -384,8 +362,8 @@ func newActiveRunUpdater(t *testing.T) (*updater, string, *bytes.Buffer, *bytes.
 		appName:        "no-mistakes",
 		currentVersion: "v1.2.2",
 		platform:       platformSpec{GOOS: "darwin", GOARCH: "arm64"},
-		manifestURL:    server.URL + "/channels.json",
-		httpClient:     server.Client(),
+		manifestURL:    manifestURL,
+		httpClient:     client,
 		executablePath: execPath,
 		stdout:         stdout,
 		stderr:         stderr,

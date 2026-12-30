@@ -756,7 +756,7 @@ func (s *CIStep) commitRepair(sctx *pipeline.StepContext, summary string, produc
 		}
 		return message, nil
 	}
-	if err := conformAgentCommits(sctx, types.StepCI, render); err != nil {
+	if err := conformAgentCommits(sctx, types.StepCI, render, ""); err != nil {
 		return ciRepairResult{}, err
 	}
 	status, err := stepGitRun(sctx, "status", "--porcelain")

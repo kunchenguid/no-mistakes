@@ -70,18 +70,22 @@ func TestDownloadAsset_SendsAuthorizationHeaderFromEnvToken(t *testing.T) {
 
 	var gotAuth string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/archive" {
+			http.NotFound(w, r)
+			return
+		}
 		gotAuth = r.Header.Get("Authorization")
 		fmt.Fprint(w, "asset-bytes")
 	}))
 	defer server.Close()
 
 	u := &updater{
-		httpClient: server.Client(),
+		httpClient: updaterClient(t, server, "/archive"),
 	}
 
 	t.Setenv("GITHUB_TOKEN", "download-token-value")
 	t.Setenv("GH_TOKEN", "")
-	if _, err := u.downloadAsset(context.Background(), server.URL, 1<<20); err != nil {
+	if _, err := u.downloadAsset(context.Background(), server.URL+"/archive", 1<<20); err != nil {
 		t.Fatalf("downloadAsset error = %v", err)
 	}
 	if want := "Bearer download-token-value"; gotAuth != want {

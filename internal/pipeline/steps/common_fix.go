@@ -480,6 +480,10 @@ func commitAgentFixes(sctx *pipeline.StepContext, stepName types.StepName, summa
 // commitAgentFixesWithResult commits the worktree changes left by producer, the
 // agent invocation that made them. A nil producer commits without trailers.
 func commitAgentFixesWithResult(sctx *pipeline.StepContext, stepName types.StepName, summary, fallbackSummary string, producer *agent.Result) (bool, error) {
+	return commitFixRound(sctx, stepName, summary, fallbackSummary, producer, "")
+}
+
+func commitFixRound(sctx *pipeline.StepContext, stepName types.StepName, summary, fallbackSummary string, producer *agent.Result, formatBase string) (bool, error) {
 	ctx := sctx.Ctx
 	if err := assertPipelineHeadContinuity(sctx, stepName); err != nil {
 		return false, err
@@ -487,14 +491,21 @@ func commitAgentFixesWithResult(sctx *pipeline.StepContext, stepName types.StepN
 	render := func() (string, error) {
 		return renderFixCommitMessage(sctx, stepName, summary, fallbackSummary, producer)
 	}
-	if err := conformAgentCommits(sctx, stepName, render); err != nil {
-		return false, err
-	}
 	status, err := git.Run(ctx, sctx.WorkDir, "status", "--porcelain")
 	if err != nil {
 		return false, fmt.Errorf("check %s changes: %w", stepName, err)
 	}
-	if strings.TrimSpace(status) == "" {
+	// A clean fixer may have committed its edits itself. Format that tip
+	// during the rewrite, or format the pending correction below, never both.
+	clean := strings.TrimSpace(status) == ""
+	var tipFormatBase string
+	if clean {
+		tipFormatBase = formatBase
+	}
+	if err := conformAgentCommits(sctx, stepName, render, tipFormatBase); err != nil {
+		return false, err
+	}
+	if clean {
 		sctx.Log("no agent changes to commit")
 		headSHA, err := git.HeadSHA(ctx, sctx.WorkDir)
 		if err != nil {
@@ -508,6 +519,11 @@ func commitAgentFixesWithResult(sctx *pipeline.StepContext, stepName types.StepN
 	}
 	if err := stagePipelineChanges(sctx); err != nil {
 		return false, fmt.Errorf("stage %s changes: %w", stepName, err)
+	}
+	if formatBase != "" {
+		if err := formatStagedFixFiles(sctx, stepName, formatBase); err != nil {
+			return false, err
+		}
 	}
 	headBeforeCommit, err := git.HeadSHA(ctx, sctx.WorkDir)
 	if err != nil {
@@ -641,6 +657,13 @@ func executeFixMode(sctx *pipeline.StepContext, stepName types.StepName, opts fi
 			return "", fmt.Errorf("resolve head before %s fix: %w", stepName, err)
 		}
 	}
+	var formatBase string
+	if (stepName == types.StepReview || stepName == types.StepTest) && strings.TrimSpace(sctx.Config.Commands.FormatFiles) != "" {
+		formatBase, err = fixerStartTree(sctx)
+		if err != nil {
+			return "", fmt.Errorf("snapshot files before %s fix: %w", stepName, err)
+		}
+	}
 	var result *agent.Result
 	if opts.RunAgent != nil {
 		result, err = opts.RunAgent(runOpts)
@@ -665,7 +688,7 @@ func executeFixMode(sctx *pipeline.StepContext, stepName types.StepName, opts fi
 		}
 		sctx.Log(fmt.Sprintf("warning: could not parse fix summary: %v", err))
 	}
-	committed, err := commitAgentFixesWithResult(sctx, stepName, summary, opts.FallbackSummary, result)
+	committed, err := commitFixRound(sctx, stepName, summary, opts.FallbackSummary, result, formatBase)
 	if err != nil {
 		return "", err
 	}

@@ -107,15 +107,10 @@ func TestFetchLatestRelease_ManifestPathDoesNotCallGitHubRESTAPI(t *testing.T) {
 	allowInsecureDownloads = true
 	t.Cleanup(func() { allowInsecureDownloads = false })
 
-	var apiHits []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.Contains(r.URL.Path, "/repos/") {
-			apiHits = append(apiHits, r.URL.Path)
-			http.Error(w, "rate limited", http.StatusForbidden)
+		if r.URL.Path != channelsPath {
+			http.NotFound(w, r)
 			return
-		}
-		if r.URL.Path != "/releases/download/channels/channels.json" {
-			t.Fatalf("unexpected path %q", r.URL.Path)
 		}
 		if got := r.Header.Get("Authorization"); got != "" {
 			t.Fatalf("manifest fetch sent Authorization %q, want anonymous", got)
@@ -133,8 +128,8 @@ func TestFetchLatestRelease_ManifestPathDoesNotCallGitHubRESTAPI(t *testing.T) {
 
 	u := &updater{
 		currentVersion: "v1.2.2",
-		manifestURL:    server.URL + "/releases/download/channels/channels.json",
-		httpClient:     server.Client(),
+		manifestURL:    server.URL + channelsPath,
+		httpClient:     updaterClient(t, server, channelsPath),
 	}
 
 	stable, err := u.fetchLatestRelease(context.Background())
@@ -152,9 +147,6 @@ func TestFetchLatestRelease_ManifestPathDoesNotCallGitHubRESTAPI(t *testing.T) {
 	}
 	if beta.TagName != "v1.3.0-beta.2" {
 		t.Fatalf("beta tag = %q, want v1.3.0-beta.2", beta.TagName)
-	}
-	if len(apiHits) != 0 {
-		t.Fatalf("REST API paths hit on the manifest happy path: %v", apiHits)
 	}
 }
 

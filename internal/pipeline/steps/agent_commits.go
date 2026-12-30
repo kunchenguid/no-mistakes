@@ -32,12 +32,13 @@ var errAgentCommitSigningTimeout = errors.New("signing timed out")
 // assertPipelineHeadContinuity and ciHeadAwaitsRecording use: every commit above
 // sctx.Run.HeadSHA is work the pipeline has not recorded yet, including commits
 // an earlier failed agent turn left behind. Only a linear, non-merge chain on
-// that head is rewritten. Trees, author attribution and author dates are kept.
+// that head is rewritten. Author attribution and author dates are kept.
+// Trees are kept except for opt-in formatting of a clean fixer tip.
 // Rewritten commits use the run's bound committer. HEAD moves with a
 // compare-and-swap against the head observed. An unexpected shape or a git
 // failure returns an error with the agent's commits
 // untouched, so the change is never dropped and never published unshaped.
-func conformAgentCommits(sctx *pipeline.StepContext, stepName types.StepName, render func() (string, error)) error {
+func conformAgentCommits(sctx *pipeline.StepContext, stepName types.StepName, render func() (string, error), formatBase string) error {
 	anchor := strings.TrimSpace(sctx.Run.HeadSHA)
 	if anchor == "" {
 		return nil
@@ -89,7 +90,17 @@ func conformAgentCommits(sctx *pipeline.StepContext, stepName types.StepName, re
 		if len(fields) != 5 {
 			return fmt.Errorf("read %s agent commit %s: unexpected git output", stepName, sha)
 		}
-		if !changed && strings.TrimSpace(fields[4]) == message {
+		tree := fields[0]
+		if sha == head && formatBase != "" {
+			if err := formatStagedFixFiles(sctx, stepName, formatBase); err != nil {
+				return err
+			}
+			tree, err = stepGitRun(sctx, "write-tree")
+			if err != nil {
+				return fmt.Errorf("write formatted %s agent tree: %w", stepName, err)
+			}
+		}
+		if !changed && tree == fields[0] && strings.TrimSpace(fields[4]) == message {
 			parent = sha
 			continue
 		}
@@ -122,7 +133,7 @@ func conformAgentCommits(sctx *pipeline.StepContext, stepName types.StepName, re
 			args = append(args, "-S")
 			rewrite.Ctx, cancelSigning = context.WithTimeoutCause(sctx.Ctx, agentCommitSigningTimeout, errAgentCommitSigningTimeout)
 		}
-		args = append(args, fields[0], "-p", parent, "-m", message)
+		args = append(args, tree, "-p", parent, "-m", message)
 		parent, err = stepGitRunTreeWithEnv(&rewrite, shellenv.ConfigureDetachedShellCommand, env, args...)
 		if cancelSigning != nil {
 			if err != nil && context.Cause(rewrite.Ctx) == errAgentCommitSigningTimeout {
