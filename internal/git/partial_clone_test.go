@@ -80,6 +80,42 @@ func TestPrefetchMissingObjectsFetchesPartialCloneBatch(t *testing.T) {
 	}
 }
 
+func TestHasPartialCloneConfigDistinguishesFullAndPromisorRepositories(t *testing.T) {
+	partial, _, origin := newBloblessPartialCloneFixture(t)
+	root := filepath.Dir(partial)
+	full := filepath.Join(root, "full")
+	run(t, root, "git", "clone", "--no-local", origin, full)
+	promisorOnly := filepath.Join(root, "promisor-only")
+	run(t, root, "git", "clone", "--no-local", origin, promisorOnly)
+	run(t, promisorOnly, "git", "config", "remote.origin.promisor", "yes")
+
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name string
+		dir  string
+		want bool
+	}{
+		{name: "full clone", dir: full, want: false},
+		{name: "blob:none clone", dir: partial, want: true},
+		{name: "promisor remote only", dir: promisorOnly, want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := hasPartialCloneConfig(ctx, tc.dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != tc.want {
+				t.Fatalf("hasPartialCloneConfig(%s) = %v, want %v", tc.dir, got, tc.want)
+			}
+		})
+	}
+
+	run(t, promisorOnly, "git", "config", "remote.origin.promisor", "false")
+	if got, err := hasPartialCloneConfig(ctx, promisorOnly); err != nil || got {
+		t.Fatalf("hasPartialCloneConfig after disabling promisor = %v, %v; want false", got, err)
+	}
+}
+
 func TestPrefetchMissingObjectsReportsMissingPromisorBatch(t *testing.T) {
 	partial, oldBlobs, origin := newBloblessPartialCloneFixture(t)
 	ctx := context.Background()

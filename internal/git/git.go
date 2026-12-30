@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -123,6 +124,24 @@ func runInDirWithEnvAndInputRaw(ctx context.Context, dir string, extraEnv []stri
 		return nil, fmt.Errorf("git %s: %w: %s", safeurl.RedactText(strings.Join(args, " ")), err, safeurl.RedactText(strings.TrimSpace(stderr.String())))
 	}
 	return out, nil
+}
+
+func runInDirWithEnvAndInputStream(ctx context.Context, dir string, extraEnv []string, stdout io.Writer, args ...string) error {
+	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd.Dir = dir
+	cmd.Env = append(nonInteractiveEnvForContext(ctx, dir), extraEnv...)
+	winproc.Harden(cmd)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	cmd.Stdout = stdout
+	shellenv.ConfigureShellCommand(cmd)
+	if err := shellenv.RunShellCommand(cmd); err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			err = fmt.Errorf("%w (%v)", ctxErr, err)
+		}
+		return fmt.Errorf("git %s: %w: %s", safeurl.RedactText(strings.Join(args, " ")), err, safeurl.RedactText(strings.TrimSpace(stderr.String())))
+	}
+	return nil
 }
 
 // StablePatchID returns Git's stable patch identity for one file between two
@@ -749,6 +768,13 @@ func (e *MissingObjectsError) Unwrap() error {
 // the caller must refuse before changing gate state and show its recovery
 // command.
 func PrefetchMissingObjects(ctx context.Context, dir, revision string) error {
+	partial, err := hasPartialCloneConfig(ctx, dir)
+	if err != nil {
+		return fmt.Errorf("detect partial clone for %s: %w", revision, err)
+	}
+	if !partial {
+		return nil
+	}
 	missing, err := missingObjects(ctx, dir, revision)
 	if err != nil {
 		return err
@@ -773,28 +799,97 @@ func PrefetchMissingObjects(ctx context.Context, dir, revision string) error {
 	return nil
 }
 
-func missingObjects(ctx context.Context, dir, revision string) ([]string, error) {
-	out, err := Run(ctx, dir, "rev-list", "--objects", "--missing=print", "--no-object-names", revision)
+// hasPartialCloneConfig reports whether dir is a partial clone or configures a
+// promisor remote. Full clones have neither, so they can skip the reachable
+// object walk entirely.
+func hasPartialCloneConfig(ctx context.Context, dir string) (bool, error) {
+	out, err := RunRaw(ctx, dir, "config", "--local", "--null", "--list")
 	if err != nil {
+		return false, err
+	}
+	for _, entry := range bytes.Split(out, []byte{0}) {
+		if len(entry) == 0 {
+			continue
+		}
+		key, value, hasValue := bytes.Cut(entry, []byte{'\n'})
+		key = bytes.ToLower(key)
+		if string(key) == "extensions.partialclone" {
+			return true, nil
+		}
+		if bytes.HasPrefix(key, []byte("remote.")) && bytes.HasSuffix(key, []byte(".promisor")) {
+			if !hasValue || configBoolEnabled(string(value)) {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
+func configBoolEnabled(value string) bool {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "true", "yes", "on", "1":
+		return true
+	default:
+		return false
+	}
+}
+
+func missingObjects(ctx context.Context, dir, revision string) ([]string, error) {
+	collector := &missingObjectCollector{seen: make(map[string]struct{})}
+	args := []string{"rev-list", "--objects", "--missing=print", "--no-object-names", revision}
+	if isBareGitDir(dir) {
+		args = append([]string{"--git-dir=" + dir}, args...)
+	}
+	if err := runInDirWithEnvAndInputStream(ctx, dir, nil, collector, args...); err != nil {
 		return nil, fmt.Errorf("list missing objects for %s: %w", revision, err)
 	}
-	var missing []string
-	seen := make(map[string]bool)
-	for _, line := range strings.Split(out, "\n") {
-		if !strings.HasPrefix(line, "?") {
-			continue
+	collector.flush()
+	return collector.missing, nil
+}
+
+type missingObjectCollector struct {
+	pending []byte
+	seen    map[string]struct{}
+	missing []string
+}
+
+func (c *missingObjectCollector) Write(p []byte) (int, error) {
+	c.pending = append(c.pending, p...)
+	for {
+		i := bytes.IndexByte(c.pending, '\n')
+		if i < 0 {
+			break
 		}
-		oid := strings.TrimPrefix(line, "?")
-		if i := strings.IndexAny(oid, " \t"); i >= 0 {
-			oid = oid[:i]
-		}
-		if oid == "" || seen[oid] {
-			continue
-		}
-		seen[oid] = true
-		missing = append(missing, oid)
+		c.addLine(c.pending[:i])
+		c.pending = c.pending[i+1:]
 	}
-	return missing, nil
+	return len(p), nil
+}
+
+func (c *missingObjectCollector) flush() {
+	if len(c.pending) > 0 {
+		c.addLine(c.pending)
+		c.pending = nil
+	}
+}
+
+func (c *missingObjectCollector) addLine(line []byte) {
+	line = bytes.TrimSuffix(line, []byte("\r"))
+	if len(line) == 0 || line[0] != '?' {
+		return
+	}
+	oid := string(line[1:])
+	if i := strings.IndexAny(oid, " \t\r"); i >= 0 {
+		oid = oid[:i]
+	}
+	if oid == "" {
+		return
+	}
+	if _, ok := c.seen[oid]; ok {
+		return
+	}
+	c.seen[oid] = struct{}{}
+	c.missing = append(c.missing, oid)
 }
 
 // HasUncommittedChanges reports whether the working tree or index differs from HEAD.
