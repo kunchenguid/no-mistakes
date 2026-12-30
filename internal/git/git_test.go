@@ -25,9 +25,15 @@ func TestMain(m *testing.M) {
 	}
 	// Agent harnesses inject git config (e.g. safe.bareRepository=explicit)
 	// via GIT_CONFIG_COUNT/KEY_n/VALUE_n; tests that need it re-set it with
-	// t.Setenv (issue #362).
-	if err := os.Unsetenv("GIT_CONFIG_COUNT"); err != nil {
-		panic(err)
+	// t.Setenv (issue #362). Git also ranks each of these above the user.* a
+	// fixture writes to its repository.
+	for _, key := range []string{
+		"GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS",
+		"GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL",
+	} {
+		if err := os.Unsetenv(key); err != nil {
+			panic(err)
+		}
 	}
 	code := m.Run()
 	_ = os.RemoveAll(dir)
