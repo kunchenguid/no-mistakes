@@ -22,24 +22,62 @@ func requireWindowsTestPOSIXShell(t *testing.T) string {
 
 func TestSelectWindowsPOSIXShell_ContinuesPastWSL(t *testing.T) {
 	system32 := filepath.Join(t.TempDir(), "System32")
-	if err := os.Mkdir(system32, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	sysnative := filepath.Join(t.TempDir(), "Sysnative")
+	windowsApps := filepath.Join(t.TempDir(), "Microsoft", "WindowsApps")
 	nativeDir := t.TempDir()
-	want := filepath.Join(nativeDir, "bash.exe")
 	// The selector only resolves paths; neither fixture should be executed.
-	for _, path := range []string{filepath.Join(system32, "bash.exe"), want} {
-		if err := os.WriteFile(path, nil, 0o755); err != nil {
+	for _, dir := range []string{system32, sysnative, windowsApps, nativeDir} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "bash.exe"), nil, 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
-	t.Setenv("PATH", strings.Join([]string{system32, nativeDir}, string(os.PathListSeparator)))
-	t.Setenv("PATHEXT", ".EXE")
-	t.Setenv("NoDefaultCurrentDirectoryInExePath", "1")
+	tests := []struct {
+		name    string
+		path    string
+		want    string
+		wantErr bool
+	}{
+		{
+			name: "System32 then native",
+			path: strings.Join([]string{system32, nativeDir}, string(os.PathListSeparator)),
+			want: filepath.Join(nativeDir, "bash.exe"),
+		},
+		{
+			name: "WindowsApps then native",
+			path: strings.Join([]string{windowsApps, nativeDir}, string(os.PathListSeparator)),
+			want: filepath.Join(nativeDir, "bash.exe"),
+		},
+		{
+			name: "all WSL aliases then native",
+			path: strings.Join([]string{system32, sysnative, windowsApps, nativeDir}, string(os.PathListSeparator)),
+			want: filepath.Join(nativeDir, "bash.exe"),
+		},
+		{
+			name:    "WSL-only fails closed",
+			path:    strings.Join([]string{system32, sysnative, windowsApps}, string(os.PathListSeparator)),
+			wantErr: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("PATH", tt.path)
+			t.Setenv("PATHEXT", ".EXE")
+			t.Setenv("NoDefaultCurrentDirectoryInExePath", "1")
 
-	got, err := selectWindowsPOSIXShell(exec.LookPath, os.Getenv("PATH"))
-	if err != nil || got != want {
-		t.Fatalf("selectWindowsPOSIXShell = %q, %v; want %q", got, err, want)
+			got, err := selectWindowsPOSIXShell(exec.LookPath, os.Getenv("PATH"))
+			if tt.wantErr {
+				if err == nil || err.Error() != noWindowsPOSIXShellMessage || got != "" {
+					t.Fatalf("selectWindowsPOSIXShell = %q, %v; want empty and %q", got, err, noWindowsPOSIXShellMessage)
+				}
+				return
+			}
+			if err != nil || got != tt.want {
+				t.Fatalf("selectWindowsPOSIXShell = %q, %v; want %q", got, err, tt.want)
+			}
+		})
 	}
 }
 

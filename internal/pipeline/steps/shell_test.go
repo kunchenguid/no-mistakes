@@ -66,6 +66,18 @@ func TestSelectWindowsPOSIXShell(t *testing.T) {
 			wantErr:   noWindowsPOSIXShellMessage,
 		},
 		{
+			name:      "skips the WSL Sysnative bash launcher",
+			available: map[string]string{"bash": `C:\Windows\Sysnative\bash.exe`},
+			wantCalls: []string{"sh", "bash"},
+			wantErr:   noWindowsPOSIXShellMessage,
+		},
+		{
+			name:      "skips the WSL WindowsApps bash alias",
+			available: map[string]string{"bash": `C:\Users\alice\AppData\Local\Microsoft\WindowsApps\bash.exe`},
+			wantCalls: []string{"sh", "bash"},
+			wantErr:   noWindowsPOSIXShellMessage,
+		},
+		{
 			name:      "fails closed with guidance when neither shell exists",
 			available: map[string]string{},
 			wantCalls: []string{"sh", "bash"},

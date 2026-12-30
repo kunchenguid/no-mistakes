@@ -360,8 +360,9 @@ const noWindowsPOSIXShellMessage = "no usable POSIX shell found on Windows: inst
 
 // selectWindowsPOSIXShell picks a product-owned shell for configured commands.
 // It does not consult SHELL or anything in the repository. sh is preferred
-// because Git for Windows ships it alongside bash, while Windows' built-in
-// System32 bash.exe is only the WSL launcher and is not a Windows shell.
+// because Git for Windows ships it alongside bash, while the WSL bash
+// launchers (System32, Sysnative, and the Microsoft\WindowsApps alias) are
+// not Windows shells.
 func selectWindowsPOSIXShell(lookPath func(string) (string, error), pathEnv string) (string, error) {
 	if sh, err := lookPath("sh"); err == nil && strings.TrimSpace(sh) != "" {
 		return sh, nil
@@ -386,7 +387,10 @@ func selectWindowsPOSIXShell(lookPath func(string) (string, error), pathEnv stri
 }
 
 func isWindowsWSLBash(path string) bool {
-	return strings.HasSuffix(strings.ToLower(strings.ReplaceAll(filepath.Clean(path), `\`, "/")), "/system32/bash.exe")
+	normalized := strings.ToLower(strings.ReplaceAll(filepath.Clean(path), `\`, "/"))
+	return strings.HasSuffix(normalized, "/system32/bash.exe") ||
+		strings.HasSuffix(normalized, "/sysnative/bash.exe") ||
+		strings.HasSuffix(normalized, "/microsoft/windowsapps/bash.exe")
 }
 
 func runShellCommandWithPriority(ctx context.Context, dir string, env []string, cmdStr string, nice int) (string, int, error) {
