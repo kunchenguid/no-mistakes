@@ -5,7 +5,6 @@ package daemon
 import (
 	"context"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -15,6 +14,7 @@ import (
 	"github.com/kunchenguid/no-mistakes/internal/db"
 	"github.com/kunchenguid/no-mistakes/internal/git"
 	"github.com/kunchenguid/no-mistakes/internal/paths"
+	"github.com/kunchenguid/no-mistakes/internal/testgit"
 	"github.com/kunchenguid/no-mistakes/internal/types"
 )
 
@@ -78,7 +78,7 @@ func TestParkedPRStartupDirectoryListingSkipsCustodyProbes(t *testing.T) {
 	}
 	wtDir := p.WorktreeDir(repo.ID, run.ID)
 	gitCmd(t, p.RepoDir(repo.ID), "worktree", "add", "--detach", wtDir, head)
-	realGit, err := exec.LookPath("git")
+	realGit, err := testgit.RealGit()
 	if err != nil {
 		t.Fatal(err)
 	}
