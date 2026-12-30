@@ -115,6 +115,19 @@ func TestHasPartialCloneConfigDistinguishesFullAndPromisorRepositories(t *testin
 	if got, err := hasPartialCloneConfig(ctx, promisorOnly); err != nil || got {
 		t.Fatalf("hasPartialCloneConfig after disabling promisor = %v, %v; want false", got, err)
 	}
+
+	emptyExtension := filepath.Join(root, "empty-extension")
+	run(t, root, "git", "clone", "--no-local", origin, emptyExtension)
+	run(t, emptyExtension, "git", "config", "extensions.worktreeConfig", "true")
+	run(t, emptyExtension, "git", "config", "--worktree", "extensions.partialClone", "")
+	if got, err := hasPartialCloneConfig(ctx, emptyExtension); err != nil || got {
+		t.Fatalf("hasPartialCloneConfig with empty extensions.partialClone = %v, %v; want false", got, err)
+	}
+
+	run(t, promisorOnly, "git", "config", "remote.origin.promisor", "not-a-bool")
+	if got, err := hasPartialCloneConfig(ctx, promisorOnly); err == nil {
+		t.Fatalf("hasPartialCloneConfig with invalid promisor boolean = %v, nil; want error", got)
+	}
 }
 
 func TestPrefetchMissingObjectsReportsMissingPromisorBatch(t *testing.T) {
@@ -232,5 +245,127 @@ func TestPrefetchMissingObjectsUsesEffectivePartialCloneConfig(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestPrefetchMissingObjectsCanceledCatFileIsNotMissingObjectsError runs a
+// real partial clone and cancels the context after the missing-object scan, so
+// the real cat-file prefetch fails for a non-missing reason. The failure must
+// not be reported as MissingObjectsError.
+func TestPrefetchMissingObjectsCanceledCatFileIsNotMissingObjectsError(t *testing.T) {
+	partial, oldBlobs, _ := newBloblessPartialCloneFixture(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	listCalls := 0
+	list := func(ctx context.Context, dir, revision string) ([]string, error) {
+		listCalls++
+		missing, err := missingObjects(ctx, dir, revision)
+		if listCalls == 1 {
+			cancel()
+		}
+		return missing, err
+	}
+
+	err := prefetchMissingObjects(ctx, partial, "HEAD", list, fetchMissingObjects)
+	if err == nil {
+		t.Fatal("prefetch with a canceled cat-file succeeded")
+	}
+	var missingErr *MissingObjectsError
+	if errors.As(err, &missingErr) {
+		t.Fatalf("canceled cat-file was misclassified as missing objects: %v", err)
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("error = %v, want context.Canceled in chain", err)
+	}
+	if listCalls != 1 {
+		t.Fatalf("verification scan ran after canceled fetch: list calls = %d, want 1", listCalls)
+	}
+	missing, scanErr := missingObjects(context.Background(), partial, "HEAD")
+	if scanErr != nil {
+		t.Fatal(scanErr)
+	}
+	for _, blob := range oldBlobs {
+		if !containsString(missing, blob) {
+			t.Fatalf("canceled prefetch unexpectedly fetched %s", blob)
+		}
+	}
+}
+
+// TestPrefetchMissingObjectsVerificationFailureIsNotMissingObjectsError
+// fetches real missing blobs, then cancels the context before the verification
+// scan. The failed verification must preserve its own error and must not reuse
+// the first scan's stale missing list in a MissingObjectsError.
+func TestPrefetchMissingObjectsVerificationFailureIsNotMissingObjectsError(t *testing.T) {
+	partial, oldBlobs, _ := newBloblessPartialCloneFixture(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	fetch := func(ctx context.Context, dir, revision string, missing []string) error {
+		if err := fetchMissingObjects(ctx, dir, revision, missing); err != nil {
+			return err
+		}
+		cancel()
+		return nil
+	}
+
+	err := prefetchMissingObjects(ctx, partial, "HEAD", missingObjects, fetch)
+	if err == nil {
+		t.Fatal("prefetch with a failed verification scan succeeded")
+	}
+	var missingErr *MissingObjectsError
+	if errors.As(err, &missingErr) {
+		t.Fatalf("verification failure was misclassified as missing objects: %v", err)
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("error = %v, want context.Canceled in chain", err)
+	}
+	for _, want := range []string{"verify missing objects", "HEAD"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("error = %q, want it to contain %q", err, want)
+		}
+	}
+	if strings.Contains(err.Error(), "partial clone is missing") || strings.Contains(err.Error(), PartialCloneRecoveryCommand) {
+		t.Fatalf("verification failure exposed missing-object guidance: %v", err)
+	}
+	for _, blob := range oldBlobs {
+		if strings.Contains(err.Error(), blob) {
+			t.Fatalf("verification failure reused stale missing list: %v", err)
+		}
+		if _, catErr := RunWithEnv(context.Background(), partial, []string{"GIT_NO_LAZY_FETCH=1"}, "cat-file", "-e", blob); catErr != nil {
+			t.Fatalf("fetch before verification failure did not retrieve %s: %v", blob, catErr)
+		}
+	}
+}
+
+func TestMissingObjectCollectorReleasesCompletedPendingBuffer(t *testing.T) {
+	collector := &missingObjectCollector{seen: make(map[string]struct{})}
+	first := "1111111111111111111111111111111111111111"
+	second := "2222222222222222222222222222222222222222"
+
+	if _, err := collector.Write([]byte("?" + first[:20])); err != nil {
+		t.Fatal(err)
+	}
+	chunk := first[20:] + "\r\nplain " + second + "\n?" + second + " path\n"
+	if _, err := collector.Write([]byte(chunk)); err != nil {
+		t.Fatal(err)
+	}
+	if collector.pending != nil {
+		t.Fatalf("collector retained pending buffer after complete lines: %q", collector.pending)
+	}
+	if len(collector.missing) != 2 || collector.missing[0] != first || collector.missing[1] != second {
+		t.Fatalf("missing = %v, want [%s %s]", collector.missing, first, second)
+	}
+
+	if _, err := collector.Write([]byte("?" + first + " trailing")); err != nil {
+		t.Fatal(err)
+	}
+	if collector.pending == nil {
+		t.Fatal("collector dropped an incomplete line before flush")
+	}
+	collector.flush()
+	if collector.pending != nil {
+		t.Fatalf("flush retained pending buffer: %q", collector.pending)
+	}
+	if len(collector.missing) != 2 {
+		t.Fatalf("duplicate OID was appended: %v", collector.missing)
 	}
 }

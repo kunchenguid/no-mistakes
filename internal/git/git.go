@@ -103,33 +103,24 @@ func runInDirWithEnvRaw(ctx context.Context, dir string, extraEnv []string, args
 }
 
 func runInDirWithEnvAndInputRaw(ctx context.Context, dir string, extraEnv []string, input string, args ...string) ([]byte, error) {
+	var out bytes.Buffer
+	if err := runInDirWithEnvAndIO(ctx, dir, extraEnv, input, &out, args...); err != nil {
+		return nil, err
+	}
+	return out.Bytes(), nil
+}
+
+// runInDirWithEnvAndIO is the single subprocess path for Git commands that
+// capture stdout (buffered or streaming) and optionally supply stdin. Keeping
+// one implementation ensures redaction, context-cancellation wrapping, shell
+// setup, and stderr capture cannot drift between callers.
+func runInDirWithEnvAndIO(ctx context.Context, dir string, extraEnv []string, input string, stdout io.Writer, args ...string) error {
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = dir
 	cmd.Env = append(nonInteractiveEnvForContext(ctx, dir), extraEnv...)
 	if input != "" {
 		cmd.Stdin = strings.NewReader(input)
 	}
-	winproc.Harden(cmd)
-	// OutputShellCommand captures stdout only, so unlike cmd.Output it never
-	// fills ExitError.Stderr. Capture stderr explicitly or the git error text
-	// below silently becomes empty.
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	shellenv.ConfigureShellCommand(cmd)
-	out, err := shellenv.OutputShellCommand(cmd)
-	if err != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			err = fmt.Errorf("%w (%v)", ctxErr, err)
-		}
-		return nil, fmt.Errorf("git %s: %w: %s", safeurl.RedactText(strings.Join(args, " ")), err, safeurl.RedactText(strings.TrimSpace(stderr.String())))
-	}
-	return out, nil
-}
-
-func runInDirWithEnvAndInputStream(ctx context.Context, dir string, extraEnv []string, stdout io.Writer, args ...string) error {
-	cmd := exec.CommandContext(ctx, "git", args...)
-	cmd.Dir = dir
-	cmd.Env = append(nonInteractiveEnvForContext(ctx, dir), extraEnv...)
 	winproc.Harden(cmd)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
@@ -766,7 +757,9 @@ func (e *MissingObjectsError) Unwrap() error {
 //
 // A returned MissingObjectsError means the submission cannot reach the gate:
 // the caller must refuse before changing gate state and show its recovery
-// command.
+// command. Canceled commands, invalid promisor config, and failed verification
+// scans are ordinary errors instead, so callers do not misreport them as
+// missing promisor objects.
 func PrefetchMissingObjects(ctx context.Context, dir, revision string) error {
 	partial, err := hasPartialCloneConfig(ctx, dir)
 	if err != nil {
@@ -775,19 +768,47 @@ func PrefetchMissingObjects(ctx context.Context, dir, revision string) error {
 	if !partial {
 		return nil
 	}
-	missing, err := missingObjects(ctx, dir, revision)
+	return prefetchMissingObjects(ctx, dir, revision, missingObjects, fetchMissingObjects)
+}
+
+type missingObjectLister func(context.Context, string, string) ([]string, error)
+type missingObjectFetcher func(context.Context, string, string, []string) error
+
+func fetchMissingObjects(ctx context.Context, dir, revision string, missing []string) error {
+	_, err := RunWithInput(ctx, dir, strings.Join(missing, "\n")+"\n", "cat-file", "--batch-check")
+	return err
+}
+
+// prefetchMissingObjects is PrefetchMissingObjects after partial-clone
+// detection. The list/fetch seams keep failure classification testable against
+// the real partial-clone fixtures.
+func prefetchMissingObjects(ctx context.Context, dir, revision string, list missingObjectLister, fetch missingObjectFetcher) error {
+	missing, err := list(ctx, dir, revision)
 	if err != nil {
 		return err
 	}
 	if len(missing) == 0 {
 		return nil
 	}
-	if _, err := RunWithInput(ctx, dir, strings.Join(missing, "\n")+"\n", "cat-file", "--batch-check"); err != nil {
-		return &MissingObjectsError{Revision: revision, ObjectIDs: missing, Err: err}
+	if fetchErr := fetch(ctx, dir, revision, missing); fetchErr != nil {
+		// A canceled operation or a broken cat-file invocation is not proof
+		// that objects are missing from the promisor remote. Only report a
+		// MissingObjectsError after a fresh scan confirms what is still absent.
+		if ctx.Err() != nil {
+			return fmt.Errorf("fetch missing objects for %s: %w", revision, fetchErr)
+		}
+		remaining, verifyErr := list(ctx, dir, revision)
+		if verifyErr != nil {
+			return fmt.Errorf("verify missing objects for %s after failed fetch: %w (fetch error: %v)", revision, verifyErr, fetchErr)
+		}
+		if len(remaining) == 0 {
+			return fmt.Errorf("fetch missing objects for %s: %w", revision, fetchErr)
+		}
+		return &MissingObjectsError{Revision: revision, ObjectIDs: remaining, Err: fetchErr}
 	}
-	remaining, err := missingObjects(ctx, dir, revision)
+	remaining, err := list(ctx, dir, revision)
 	if err != nil {
-		return &MissingObjectsError{Revision: revision, ObjectIDs: missing, Err: err}
+		return fmt.Errorf("verify missing objects for %s: %w", revision, err)
 	}
 	if len(remaining) > 0 {
 		return &MissingObjectsError{
@@ -808,31 +829,45 @@ func hasPartialCloneConfig(ctx context.Context, dir string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	var extensionPartial bool
+	var promisorKeys []string
+	seenPromisor := make(map[string]struct{})
 	for _, entry := range bytes.Split(out, []byte{0}) {
 		if len(entry) == 0 {
 			continue
 		}
-		key, value, hasValue := bytes.Cut(entry, []byte{'\n'})
-		key = bytes.ToLower(key)
+		rawKey, value, hasValue := bytes.Cut(entry, []byte{'\n'})
+		key := bytes.ToLower(rawKey)
 		if string(key) == "extensions.partialclone" {
-			return true, nil
+			// Later entries override earlier ones; an absent/empty value names
+			// no promisor remote and is not a partial-clone declaration.
+			extensionPartial = hasValue && len(bytes.TrimSpace(value)) > 0
+			continue
 		}
 		if bytes.HasPrefix(key, []byte("remote.")) && bytes.HasSuffix(key, []byte(".promisor")) {
-			if !hasValue || configBoolEnabled(string(value)) {
-				return true, nil
+			name := string(rawKey)
+			if _, ok := seenPromisor[name]; !ok {
+				seenPromisor[name] = struct{}{}
+				promisorKeys = append(promisorKeys, name)
 			}
 		}
 	}
-	return false, nil
-}
-
-func configBoolEnabled(value string) bool {
-	switch strings.ToLower(strings.TrimSpace(value)) {
-	case "true", "yes", "on", "1":
-		return true
-	default:
-		return false
+	if extensionPartial {
+		return true, nil
 	}
+	for _, key := range promisorKeys {
+		// Ask Git to parse the effective boolean value. This matches Git's
+		// true/false/empty/invalid semantics instead of maintaining a second
+		// parser here, and fails closed on an invalid value.
+		enabled, err := Run(ctx, dir, "config", "--type=bool", "--get", key)
+		if err != nil {
+			return false, fmt.Errorf("read %s as boolean: %w", key, err)
+		}
+		if enabled == "true" {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func missingObjects(ctx context.Context, dir, revision string) ([]string, error) {
@@ -841,7 +876,7 @@ func missingObjects(ctx context.Context, dir, revision string) ([]string, error)
 	if isBareGitDir(dir) {
 		args = append([]string{"--git-dir=" + dir}, args...)
 	}
-	if err := runInDirWithEnvAndInputStream(ctx, dir, nil, collector, args...); err != nil {
+	if err := runInDirWithEnvAndIO(ctx, dir, nil, "", collector, args...); err != nil {
 		return nil, fmt.Errorf("list missing objects for %s: %w", revision, err)
 	}
 	collector.flush()
@@ -863,6 +898,11 @@ func (c *missingObjectCollector) Write(p []byte) (int, error) {
 		}
 		c.addLine(c.pending[:i])
 		c.pending = c.pending[i+1:]
+	}
+	if len(c.pending) == 0 {
+		// Do not retain the whole stdout chunk's backing array once every line
+		// in it has been consumed.
+		c.pending = nil
 	}
 	return len(p), nil
 }
