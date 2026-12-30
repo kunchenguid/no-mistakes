@@ -1,0 +1,120 @@
+package git
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// newBloblessPartialCloneFixture creates a blob:none partial clone whose
+// history contains files that were removed after their introduction. Their
+// blobs are reachable from HEAD through history but absent from the partial
+// clone: exactly the shape that used to break an initial gate push.
+func newBloblessPartialCloneFixture(t *testing.T) (partial string, oldBlobs []string, origin string) {
+	t.Helper()
+	root := t.TempDir()
+	origin = filepath.Join(root, "origin.git")
+	work := filepath.Join(root, "work")
+	run(t, root, "git", "init", "--bare", origin)
+	run(t, root, "git", "init", "-b", "main", work)
+	run(t, work, "git", "config", "user.name", "Test")
+	run(t, work, "git", "config", "user.email", "test@example.com")
+	writeFile(t, filepath.Join(work, "old-one.txt"), "first historical blob\n")
+	writeFile(t, filepath.Join(work, "old-two.txt"), "second historical blob\n")
+	run(t, work, "git", "add", ".")
+	run(t, work, "git", "commit", "-m", "add historical files")
+	oldBlobs = []string{
+		run(t, work, "git", "rev-parse", "HEAD:old-one.txt"),
+		run(t, work, "git", "rev-parse", "HEAD:old-two.txt"),
+	}
+	run(t, work, "git", "rm", "old-one.txt", "old-two.txt")
+	writeFile(t, filepath.Join(work, "current.txt"), "current blob\n")
+	run(t, work, "git", "add", "current.txt")
+	run(t, work, "git", "commit", "-m", "remove historical files")
+	run(t, work, "git", "remote", "add", "origin", origin)
+	run(t, work, "git", "push", "origin", "main")
+	run(t, origin, "git", "config", "uploadpack.allowFilter", "true")
+	run(t, origin, "git", "config", "uploadpack.allowAnySHA1InWant", "true")
+
+	partial = filepath.Join(root, "partial")
+	run(t, root, "git", "clone", "--no-local", "--filter=blob:none", "--no-checkout", origin, partial)
+	run(t, partial, "git", "checkout", "main")
+	missing, err := missingObjects(context.Background(), partial, "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, blob := range oldBlobs {
+		if !containsString(missing, blob) {
+			t.Fatalf("partial clone is not missing historical blob %s: %v", blob, missing)
+		}
+	}
+	return partial, oldBlobs, origin
+}
+
+func containsString(items []string, want string) bool {
+	for _, item := range items {
+		if item == want {
+			return true
+		}
+	}
+	return false
+}
+
+func TestPrefetchMissingObjectsFetchesPartialCloneBatch(t *testing.T) {
+	partial, oldBlobs, _ := newBloblessPartialCloneFixture(t)
+	ctx := context.Background()
+
+	if err := PrefetchMissingObjects(ctx, partial, "HEAD"); err != nil {
+		t.Fatalf("PrefetchMissingObjects: %v", err)
+	}
+	missing, err := missingObjects(ctx, partial, "HEAD")
+	if err != nil || len(missing) != 0 {
+		t.Fatalf("missing objects after prefetch = %v, %v", missing, err)
+	}
+	for _, blob := range oldBlobs {
+		if _, err := RunWithEnv(ctx, partial, []string{"GIT_NO_LAZY_FETCH=1"}, "cat-file", "-e", blob); err != nil {
+			t.Fatalf("historical blob %s was not fetched locally: %v", blob, err)
+		}
+	}
+}
+
+func TestPrefetchMissingObjectsReportsMissingPromisorBatch(t *testing.T) {
+	partial, oldBlobs, origin := newBloblessPartialCloneFixture(t)
+	ctx := context.Background()
+	run(t, partial, "git", "remote", "set-url", "origin", filepath.Join(t.TempDir(), "unreachable.git"))
+
+	err := PrefetchMissingObjects(ctx, partial, "HEAD")
+	if err == nil {
+		t.Fatal("PrefetchMissingObjects succeeded with an unreachable promisor")
+	}
+	var missingErr *MissingObjectsError
+	if !errors.As(err, &missingErr) {
+		t.Fatalf("error type = %T, want *MissingObjectsError: %v", err, err)
+	}
+	for _, blob := range oldBlobs {
+		if !containsString(missingErr.ObjectIDs, blob) {
+			t.Fatalf("MissingObjectsError.ObjectIDs = %v, want %s", missingErr.ObjectIDs, blob)
+		}
+	}
+	for _, want := range []string{"partial clone is missing", "promisor remote", PartialCloneRecoveryCommand} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("error = %q, want it to contain %q", err, want)
+		}
+	}
+	missing, missingListErr := missingObjects(ctx, partial, "HEAD")
+	if missingListErr != nil {
+		t.Fatal(missingListErr)
+	}
+	for _, blob := range oldBlobs {
+		if !containsString(missing, blob) {
+			t.Fatalf("failed prefetch unexpectedly fetched %s", blob)
+		}
+	}
+
+	run(t, partial, "git", "remote", "set-url", "origin", origin)
+	if err := PrefetchMissingObjects(ctx, partial, "HEAD"); err != nil {
+		t.Fatalf("retry after restoring the promisor: %v", err)
+	}
+}

@@ -703,6 +703,100 @@ func LsRemote(ctx context.Context, dir, remote, ref string) (string, error) {
 	return parts[0], nil
 }
 
+// PartialCloneRecoveryCommand is the operator-verified way to fetch the
+// missing objects of a partial clone without rewriting history.
+const PartialCloneRecoveryCommand = `git rev-list --objects --missing=print HEAD | sed -n 's/^?//p' | git cat-file --batch-check`
+
+// MissingObjectsError reports that a partial clone is missing objects needed
+// by a submission and that the promisor remote could not provide them.
+type MissingObjectsError struct {
+	Revision  string
+	ObjectIDs []string
+	Err       error
+}
+
+func (e *MissingObjectsError) Error() string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "partial clone is missing %d object(s) reachable from %s and the promisor remote could not provide them", len(e.ObjectIDs), e.Revision)
+	if e.Err != nil {
+		fmt.Fprintf(&b, ": %v", e.Err)
+	}
+	b.WriteString(".")
+	if len(e.ObjectIDs) > 0 {
+		const maxNamed = 5
+		limit := min(len(e.ObjectIDs), maxNamed)
+		b.WriteString(" Missing object(s): ")
+		b.WriteString(strings.Join(e.ObjectIDs[:limit], ", "))
+		if len(e.ObjectIDs) > limit {
+			fmt.Fprintf(&b, " (and %d more)", len(e.ObjectIDs)-limit)
+		}
+		b.WriteString(".")
+	}
+	fmt.Fprintf(&b, "\nFetch the missing objects without rewriting history, then retry:\n  %s", PartialCloneRecoveryCommand)
+	return b.String()
+}
+
+func (e *MissingObjectsError) Unwrap() error {
+	return e.Err
+}
+
+// PrefetchMissingObjects fetches every object reachable from revision that a
+// partial clone does not have locally. It sends the complete missing-object
+// list through one git cat-file --batch-check invocation, which asks the
+// promisor remote for the batch, then verifies that no object remains missing.
+//
+// A returned MissingObjectsError means the submission cannot reach the gate:
+// the caller must refuse before changing gate state and show its recovery
+// command.
+func PrefetchMissingObjects(ctx context.Context, dir, revision string) error {
+	missing, err := missingObjects(ctx, dir, revision)
+	if err != nil {
+		return err
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	if _, err := RunWithInput(ctx, dir, strings.Join(missing, "\n")+"\n", "cat-file", "--batch-check"); err != nil {
+		return &MissingObjectsError{Revision: revision, ObjectIDs: missing, Err: err}
+	}
+	remaining, err := missingObjects(ctx, dir, revision)
+	if err != nil {
+		return &MissingObjectsError{Revision: revision, ObjectIDs: missing, Err: err}
+	}
+	if len(remaining) > 0 {
+		return &MissingObjectsError{
+			Revision:  revision,
+			ObjectIDs: remaining,
+			Err:       fmt.Errorf("objects are still missing after a batch prefetch"),
+		}
+	}
+	return nil
+}
+
+func missingObjects(ctx context.Context, dir, revision string) ([]string, error) {
+	out, err := Run(ctx, dir, "rev-list", "--objects", "--missing=print", "--no-object-names", revision)
+	if err != nil {
+		return nil, fmt.Errorf("list missing objects for %s: %w", revision, err)
+	}
+	var missing []string
+	seen := make(map[string]bool)
+	for _, line := range strings.Split(out, "\n") {
+		if !strings.HasPrefix(line, "?") {
+			continue
+		}
+		oid := strings.TrimPrefix(line, "?")
+		if i := strings.IndexAny(oid, " \t"); i >= 0 {
+			oid = oid[:i]
+		}
+		if oid == "" || seen[oid] {
+			continue
+		}
+		seen[oid] = true
+		missing = append(missing, oid)
+	}
+	return missing, nil
+}
+
 // HasUncommittedChanges reports whether the working tree or index differs from HEAD.
 // Returns true if any tracked file is modified, staged, or deleted, or if there are
 // untracked files. Equivalent to a non-empty `git status --porcelain`.
