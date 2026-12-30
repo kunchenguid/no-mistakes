@@ -2877,9 +2877,17 @@ func (e *Executor) terminalRunStatus(run *db.Run) (types.RunStatus, error) {
 const terminalHeadTimeout = 5 * time.Second
 
 func (e *Executor) reconcileTerminalRunHead(run *db.Run) (string, bool) {
+	if run == nil || strings.TrimSpace(e.workDir) == "" {
+		return "", false
+	}
+	recordedRun, err := e.db.GetRun(run.ID)
+	if err != nil || recordedRun == nil {
+		slog.Warn("failed to load run head before terminalization", "run", run.ID, "error", err)
+		return "", false
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), terminalHeadTimeout)
 	defer cancel()
-	return e.reconcileTerminalRunHeadContext(ctx, run)
+	return e.reconcileTerminalRunHeadContext(ctx, recordedRun)
 }
 
 func (e *Executor) reconcileTerminalRunHeadContext(ctx context.Context, run *db.Run) (string, bool) {
@@ -2892,13 +2900,8 @@ func (e *Executor) reconcileTerminalRunHeadContext(ctx context.Context, run *db.
 
 // verifyTerminalRunHead resolves the worktree head and proves that it is the
 // recorded run head or a descendant of it. It writes nothing.
-func (e *Executor) verifyTerminalRunHead(ctx context.Context, run *db.Run) (*db.Run, string, bool) {
-	if run == nil || strings.TrimSpace(e.workDir) == "" {
-		return nil, "", false
-	}
-	recordedRun, err := e.db.GetRun(run.ID)
-	if err != nil || recordedRun == nil {
-		slog.Warn("failed to load run head before terminalization", "run", run.ID, "error", err)
+func (e *Executor) verifyTerminalRunHead(ctx context.Context, recordedRun *db.Run) (*db.Run, string, bool) {
+	if recordedRun == nil || strings.TrimSpace(e.workDir) == "" {
 		return nil, "", false
 	}
 	recorded := strings.TrimSpace(recordedRun.HeadSHA)
@@ -2907,7 +2910,7 @@ func (e *Executor) verifyTerminalRunHead(ctx context.Context, run *db.Run) (*db.
 	}
 	observed, err := git.HeadSHA(ctx, e.workDir)
 	if err != nil {
-		slog.Warn("failed to resolve worktree head before terminalization", "run", run.ID, "error", err)
+		slog.Warn("failed to resolve worktree head before terminalization", "run", recordedRun.ID, "error", err)
 		return nil, "", false
 	}
 	observed = strings.TrimSpace(observed)
@@ -2916,7 +2919,7 @@ func (e *Executor) verifyTerminalRunHead(ctx context.Context, run *db.Run) (*db.
 	}
 	if observed != recorded {
 		if _, err := git.Run(ctx, e.workDir, "merge-base", "--is-ancestor", recorded, observed); err != nil {
-			slog.Warn("worktree head is not a verified descendant before terminalization", "run", run.ID, "error", err)
+			slog.Warn("worktree head is not a verified descendant before terminalization", "run", recordedRun.ID, "error", err)
 			return nil, "", false
 		}
 	}

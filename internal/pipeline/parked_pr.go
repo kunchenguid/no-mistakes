@@ -174,7 +174,14 @@ func (e *Executor) checkParkedRunCancel(ctx context.Context, run *db.Run) (*db.R
 	if err := UnsavedWorktreeWork(ctx, e.workDir); err != nil {
 		return nil, "", err
 	}
-	recorded, head, verified := e.verifyTerminalRunHead(ctx, run)
+	if run == nil {
+		return nil, "", errors.New("the run head could not be verified")
+	}
+	recordedRun, err := e.db.GetRun(run.ID)
+	if err != nil || recordedRun == nil {
+		return nil, "", errors.New("the run head could not be verified")
+	}
+	recorded, head, verified := e.verifyTerminalRunHead(ctx, recordedRun)
 	if !verified {
 		return nil, "", errors.New("the run head could not be verified")
 	}
@@ -321,11 +328,11 @@ func (e *Executor) cancelParkedRunOnTerminalPR(run *db.Run, repo *db.Repo, termi
 	duration := terminal.durationMS
 	if err := e.db.CancelParkedRunOnTerminalPR(run.ID, terminal.stepResultID, prState, reason, terminal.durationMS, terminal.parkedMS, terminal.verifiedHead); err != nil {
 		failure := fmt.Errorf("cancel run after its PR was %s: %w", prState, err)
-		if dbErr := e.db.CompleteRunAwaitingAgent(run.ID, terminal.parkedMS); dbErr != nil {
-			slog.Warn("failed to complete awaiting-agent state in db", "step", terminal.step, "run", run.ID, "error", dbErr)
-		}
 		if dbErr := e.db.FailStep(terminal.stepResultID, failure.Error(), terminal.durationMS); dbErr != nil {
 			slog.Warn("failed to mark step as failed in db", "step", terminal.step, "run", run.ID, "error", dbErr)
+		}
+		if dbErr := e.db.CompleteRunAwaitingAgent(run.ID, terminal.parkedMS); dbErr != nil {
+			slog.Warn("failed to complete awaiting-agent state in db", "step", terminal.step, "run", run.ID, "error", dbErr)
 		}
 		e.emitStepEventWithFindingsAndError(ipc.EventStepCompleted, run, repo, terminal.step, string(types.StepStatusFailed), "", failure.Error(), &duration)
 		return e.failRun(run, repo, failure)
