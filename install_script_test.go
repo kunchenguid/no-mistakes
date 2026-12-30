@@ -195,7 +195,7 @@ func TestInstallScriptVerifiesChecksumBeforeInstalling(t *testing.T) {
 
 	for _, shell := range installScriptTestShells() {
 		t.Run(shell, func(t *testing.T) {
-			t.Run("match_standard_binary_marker_and_uppercase_hex", func(t *testing.T) {
+			t.Run("match_release_checksum_entry", func(t *testing.T) {
 				cases := []struct {
 					name   string
 					format func(sum, filename string) string
@@ -204,12 +204,6 @@ func TestInstallScriptVerifiesChecksumBeforeInstalling(t *testing.T) {
 						name: "standard_lowercase",
 						format: func(sum, filename string) string {
 							return fmt.Sprintf("0000000000000000000000000000000000000000000000000000000000000000  other.tar.gz\n%s  %s\n", sum, filename)
-						},
-					},
-					{
-						name: "binary_marker_and_uppercase_hex",
-						format: func(sum, filename string) string {
-							return fmt.Sprintf("%s *%s\r\n", strings.ToUpper(sum), filename)
 						},
 					},
 					{
@@ -355,6 +349,18 @@ func TestInstallScriptRefusesUnverifiedArchiveWithoutMutatingInstall(t *testing.
 						checksumsPath := filepath.Join(t.TempDir(), "checksums.txt")
 						short := sha256File(t, archivePath)[:63]
 						content := fmt.Sprintf("%s  %s\n", short, filepath.Base(archivePath))
+						if err := os.WriteFile(checksumsPath, []byte(content), 0o644); err != nil {
+							t.Fatal(err)
+						}
+						return "", map[string]string{"FAKE_CHECKSUMS_FILE": checksumsPath}
+					},
+					wantStderr: "no valid SHA-256 checksum",
+				},
+				{
+					name: "binary_marker_entry",
+					setup: func(t *testing.T, archivePath, fakeBin string) (string, map[string]string) {
+						checksumsPath := filepath.Join(t.TempDir(), "checksums.txt")
+						content := fmt.Sprintf("%s *%s\n", sha256File(t, archivePath), filepath.Base(archivePath))
 						if err := os.WriteFile(checksumsPath, []byte(content), 0o644); err != nil {
 							t.Fatal(err)
 						}

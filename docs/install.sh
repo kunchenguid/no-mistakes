@@ -61,17 +61,12 @@ verify_checksum() {
   archive_path="$1"
   checksums_path="$2"
   target_name="$3"
-  cr="$(printf '\r')"
 
   expected_sha=""
   while IFS="$(printf ' \t')" read -r hash name extra || [ -n "$hash" ]; do
-    hash="${hash%"$cr"}"
-    name="${name%"$cr"}"
-    extra="${extra%"$cr"}"
     [ -n "$hash" ] && [ -n "$name" ] && [ -z "$extra" ] || continue
-    name="${name#\*}"
     if [ "$name" = "$target_name" ]; then
-      expected_sha="$(printf '%s' "$hash" | tr '[:upper:]' '[:lower:]')"
+      expected_sha="$hash"
     fi
   done < "$checksums_path"
 
@@ -94,7 +89,6 @@ verify_checksum() {
     IFS="$(printf ' \t')" read -r actual_sha _ <<EOF
 $sha_out
 EOF
-    actual_sha="$(printf '%s' "$actual_sha" | tr -d '\r' | tr '[:upper:]' '[:lower:]')"
   fi
 
   if ! is_sha256 "$actual_sha"; then
