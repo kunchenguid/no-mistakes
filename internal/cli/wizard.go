@@ -132,6 +132,7 @@ func (s *wizardAgentSuggester) Close() error {
 // repoState captures the git state the wizard routing and the wizard itself
 // both need to know about.
 type repoState struct {
+	repoID        string
 	workDir       string
 	currentBranch string
 	defaultBranch string
@@ -180,6 +181,7 @@ func detectRepoState(ctx context.Context, repo *db.Repo) (*repoState, error) {
 		defaultBranch = git.DefaultBranch(ctx, workDir, "origin")
 	}
 	return &repoState{
+		repoID:        repo.ID,
 		workDir:       workDir,
 		currentBranch: currentBranch,
 		defaultBranch: defaultBranch,
@@ -240,6 +242,9 @@ func runWizardWithMode(ctx context.Context, p *paths.Paths, state *repoState, sk
 			return git.CommitAll(ctx, workDir, msg)
 		},
 		Push: func(ctx context.Context, branch string) error {
+			if err := gate.CheckPushTarget(ctx, workDir, p.RepoDir(state.repoID)); err != nil {
+				return err
+			}
 			return git.PushWithOptionsSkippingHooks(ctx, workDir, gate.RemoteName, "refs/heads/"+branch, "", false, formatSkipPushOptions(skipSteps))
 		},
 		SuggestBranch: func(ctx context.Context) (string, error) {

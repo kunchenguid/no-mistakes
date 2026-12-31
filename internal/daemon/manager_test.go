@@ -15,6 +15,7 @@ import (
 	"github.com/kunchenguid/no-mistakes/internal/custody"
 	"github.com/kunchenguid/no-mistakes/internal/db"
 	"github.com/kunchenguid/no-mistakes/internal/db/dbtest"
+	"github.com/kunchenguid/no-mistakes/internal/gate"
 	"github.com/kunchenguid/no-mistakes/internal/git"
 	"github.com/kunchenguid/no-mistakes/internal/ipc"
 	"github.com/kunchenguid/no-mistakes/internal/paths"
@@ -1953,6 +1954,107 @@ func TestAdmitPushRejectsGateFromAnotherHome(t *testing.T) {
 	var ok ipc.AdmitPushResult
 	if err := client.Call(ipc.MethodAdmitPush, &ipc.AdmitPushParams{Gate: p.RepoDir(repoID)}, &ok); err != nil {
 		t.Fatalf("admit for this daemon's own gate must still be classified: %v", err)
+	}
+}
+
+// TestAdmitPushRefusesGateOfAMovedWorktree covers issue #1982: `git worktree
+// move` carries a worktree's gate remote to its new folder, so a push from there
+// still reaches the gate recorded for the old one. It must be refused before
+// any ref changes, also once a new worktree has taken the old path.
+func TestAdmitPushRefusesGateOfAMovedWorktree(t *testing.T) {
+	p, d := startTestDaemon(t)
+	root, store, recorded := bareStoreWorktree(t)
+	repo, _, err := gate.Init(context.Background(), d, p, recorded)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	client, err := ipc.Dial(p.Socket())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	admit := func() error {
+		var result ipc.AdmitPushResult
+		return client.Call(ipc.MethodAdmitPush, &ipc.AdmitPushParams{Gate: p.RepoDir(repo.ID)}, &result)
+	}
+	assertRefused := func(when string) {
+		t.Helper()
+		err := admit()
+		if err == nil {
+			t.Errorf("%s: daemon admitted a push to the moved worktree's gate; it must refuse", when)
+			return
+		}
+		for _, want := range []string{recorded, "no-mistakes init"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("%s: refusal must name %q, got: %v", when, want, err)
+			}
+		}
+	}
+
+	if err := admit(); err != nil {
+		t.Fatalf("push from the recorded worktree must be admitted: %v", err)
+	}
+	gitCmd(t, store, "worktree", "move", recorded, filepath.Join(root, "c"))
+	assertRefused("recorded path is gone")
+	gitCmd(t, store, "worktree", "add", "--detach", recorded)
+	assertRefused("recorded path is a new worktree")
+}
+
+// bareStoreWorktree creates a bare repository with one linked worktree, both
+// inside root.
+func bareStoreWorktree(t *testing.T) (root, store, worktree string) {
+	t.Helper()
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed := filepath.Join(root, "seed")
+	store, worktree = filepath.Join(root, "store"), filepath.Join(root, "a")
+	gitCmd(t, "", "init", "-b", "main", seed)
+	gitCmd(t, seed, "-c", "user.name=Test", "-c", "user.email=test@test.com", "commit", "--allow-empty", "-m", "initial")
+	gitCmd(t, "", "clone", "--bare", seed, store)
+	gitCmd(t, store, "worktree", "add", "--detach", worktree)
+	return root, store, worktree
+}
+
+// TestAdmitPushAcceptsAWorktreeSharedWithAnotherHome keeps the refusal above
+// away from issue #1555's setup: the worktree's remote names the gate of the
+// home that ran init first, and this daemon's home maps it onto its own.
+func TestAdmitPushAcceptsAWorktreeSharedWithAnotherHome(t *testing.T) {
+	p, d := startTestDaemon(t)
+	_, _, worktree := bareStoreWorktree(t)
+
+	other := paths.WithRoot(t.TempDir())
+	if err := other.EnsureDirs(); err != nil {
+		t.Fatal(err)
+	}
+	otherDB, err := db.Open(other.DB())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { otherDB.Close() })
+	first, _, err := gate.Init(context.Background(), otherDB, other, worktree)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Both homes derive the same repo ID from the worktree's path.
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(t.TempDir(), "gitconfig"))
+	gitCmd(t, "", "config", "--global", "url."+p.RepoDir(first.ID)+".insteadOf", other.RepoDir(first.ID))
+	repo, _, err := gate.Init(context.Background(), d, p, worktree)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	client, err := ipc.Dial(p.Socket())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	var result ipc.AdmitPushResult
+	if err := client.Call(ipc.MethodAdmitPush, &ipc.AdmitPushParams{Gate: p.RepoDir(repo.ID)}, &result); err != nil {
+		t.Fatalf("push to this home's own gate must be admitted: %v", err)
 	}
 }
 

@@ -34,6 +34,23 @@ func repoID(absPath string) string {
 	return fmt.Sprintf("%x", h[:6])
 }
 
+// unusedRepoID is repoID, or a variant of it when another record has that id:
+// a bare-store worktree that moved away keeps the id derived from its old path,
+// and a new worktree there must not share, or roll back, its gate.
+func unusedRepoID(d *db.DB, absPath string) (string, error) {
+	id := repoID(absPath)
+	for n := 2; ; n++ {
+		taken, err := d.GetRepo(id)
+		if err != nil {
+			return "", fmt.Errorf("check repo id: %w", err)
+		}
+		if taken == nil {
+			return id, nil
+		}
+		id = repoID(fmt.Sprintf("%s#%d", absPath, n))
+	}
+}
+
 // Init sets up a no-mistakes gate for the git repo at workDir.
 // It creates a bare repo, installs the post-receive hook, best-effort
 // isolates the bare repo's hooks path from shared local config writes when
@@ -69,6 +86,10 @@ func InitWithFork(ctx context.Context, d *db.DB, p *paths.Paths, workDir, forkUR
 		return nil, false, fmt.Errorf("find git root: %w", err)
 	}
 	absRoot := gitRoot
+	worktree, err := git.FindBareStoreWorktree(ctx, absRoot)
+	if err != nil {
+		return nil, false, fmt.Errorf("inspect worktree: %w", err)
+	}
 
 	// Look up any existing gate so we know whether this is a fresh init or a
 	// refresh, and so we never tear down a working gate on a repair failure.
@@ -76,7 +97,12 @@ func InitWithFork(ctx context.Context, d *db.DB, p *paths.Paths, workDir, forkUR
 	if err != nil {
 		return nil, false, fmt.Errorf("check existing: %w", err)
 	}
-	if existing == nil {
+	if worktree != nil {
+		existing, err = bareStoreWorktreeRepo(ctx, d, p, worktree, absRoot, existing)
+		if err != nil {
+			return nil, false, err
+		}
+	} else if existing == nil {
 		// No record at this path, but the repo may have been moved or renamed
 		// after init; if so, reattach its existing gate instead of failing on
 		// the leftover remote.
@@ -129,15 +155,27 @@ func InitWithFork(ctx context.Context, d *db.DB, p *paths.Paths, workDir, forkUR
 	id := repoID(absRoot)
 	if existing != nil {
 		id = existing.ID
+	} else if worktree != nil {
+		if id, err = unusedRepoID(d, absRoot); err != nil {
+			return nil, false, err
+		}
 	}
 	bareDir := p.RepoDir(id)
+
+	if worktree != nil {
+		if err := releaseSharedGateRemote(ctx, d, p, worktree); err != nil {
+			return nil, false, err
+		}
+	}
 
 	// Provision (or repair) the on-disk gate. This is idempotent.
 	if err := provisionGate(ctx, bareDir, absRoot, upstreamURL, p.ReposDir()); err != nil {
 		// Only tear down a gate we created in this call; never destroy an
 		// already-initialized gate when a repair pass fails.
 		if existing == nil {
-			if urls, err := git.GetConfiguredRemoteURLs(ctx, absRoot, RemoteName); err == nil && len(urls) == 1 && urls[0] == bareDir {
+			if worktree != nil {
+				unwireBareStoreWorktree(ctx, worktree, bareDir)
+			} else if urls, err := git.GetConfiguredRemoteURLs(ctx, absRoot, RemoteName); err == nil && len(urls) == 1 && urls[0] == bareDir {
 				_ = git.RemoveRemote(ctx, absRoot, RemoteName)
 			}
 			os.RemoveAll(bareDir)
@@ -166,7 +204,7 @@ func InitWithFork(ctx context.Context, d *db.DB, p *paths.Paths, workDir, forkUR
 	repo, err := d.InsertRepoWithIDAndFork(id, absRoot, redactedUpstreamURL, forkURL, branch)
 	if err != nil {
 		// Rollback: remove remote and bare repo.
-		removeOwnWorkingRemote(ctx, absRoot, p.ReposDir())
+		removeOwnWorkingRemote(ctx, worktree, absRoot, bareDir)
 		os.RemoveAll(bareDir)
 		return nil, false, fmt.Errorf("insert repo: %w", err)
 	}
@@ -236,10 +274,18 @@ func provisionGate(ctx context.Context, bareDir, absRoot, upstreamURL, reposDir 
 // what it would overwrite: the remote lives in .git/config, which every linked
 // worktree of the checkout shares, including one gated by another no-mistakes
 // home (another NM_HOME, typically another OS account). A literal URL outside
-// this home's repos dir is never rewritten (issue #1555).
+// this home's repos dir is never rewritten (issue #1555). A worktree of a bare
+// store has a gate of its own, so its remote goes in its own config instead.
 func ensureWorkingRemote(ctx context.Context, absRoot, bareDir, reposDir string) error {
+	worktree, err := git.FindBareStoreWorktree(ctx, absRoot)
+	if err != nil {
+		return err
+	}
 	literalURLs, err := git.GetConfiguredRemoteURLs(ctx, absRoot, RemoteName)
 	if err != nil {
+		if worktree != nil {
+			return wireBareStoreWorktree(ctx, worktree, bareDir)
+		}
 		return git.AddRemote(ctx, absRoot, RemoteName, bareDir)
 	}
 	if len(literalURLs) != 1 {
@@ -249,6 +295,9 @@ func ensureWorkingRemote(ctx context.Context, absRoot, bareDir, reposDir string)
 			RemoteName, len(literalURLs), strings.Join(literalURLs, ", "))
 	}
 	literalURL := literalURLs[0]
+	if worktree != nil && filepath.Dir(literalURL) == reposDir {
+		return wireBareStoreWorktree(ctx, worktree, bareDir)
+	}
 	if literalURL == bareDir {
 		return nil
 	}
@@ -262,6 +311,9 @@ func ensureWorkingRemote(ctx context.Context, absRoot, bareDir, reposDir string)
 	// already maps it onto this gate, pushes through the remote land here, so
 	// the wiring is complete as it is.
 	if remoteResolvesTo(ctx, absRoot, bareDir) {
+		if worktree != nil {
+			return recordGateOwner(worktree.GitDir, bareDir)
+		}
 		return nil
 	}
 	refusal := fmt.Sprintf("remote %q already exists with url %q", RemoteName, literalURL)
@@ -307,10 +359,15 @@ func remoteResolvesTo(ctx context.Context, absRoot, bareDir string) bool {
 // removeOwnWorkingRemote removes the working repo's no-mistakes remote only
 // when its literal URL points into this home's repos dir. Under a shared .git
 // the remote can be another home's gate that this home merely reaches through
-// url.insteadOf, and that wiring is not ours to remove.
-func removeOwnWorkingRemote(ctx context.Context, absRoot, reposDir string) {
+// url.insteadOf, and that wiring is not ours to remove. A worktree of a bare
+// store loses only its own wiring to bareDir.
+func removeOwnWorkingRemote(ctx context.Context, worktree *git.BareStoreWorktree, absRoot, bareDir string) {
+	if worktree != nil {
+		unwireBareStoreWorktree(ctx, worktree, bareDir)
+		return
+	}
 	urls, err := git.GetConfiguredRemoteURLs(ctx, absRoot, RemoteName)
-	if err == nil && len(urls) == 1 && filepath.Dir(urls[0]) == reposDir {
+	if err == nil && len(urls) == 1 && filepath.Dir(urls[0]) == filepath.Dir(bareDir) {
 		_ = git.RemoveRemote(ctx, absRoot, RemoteName)
 	}
 }
@@ -389,12 +446,22 @@ func Eject(ctx context.Context, d *db.DB, p *paths.Paths, workDir string) (*db.R
 		return nil, fmt.Errorf("not initialized for %s", absRoot)
 	}
 
+	bareDir := p.RepoDir(repo.ID)
+	worktree, err := git.FindBareStoreWorktree(ctx, absRoot)
+	if err != nil {
+		return nil, fmt.Errorf("inspect worktree: %w", err)
+	}
+	if worktree != nil {
+		if err := refuseMovedWorktreesGate(worktree, repo, bareDir); err != nil {
+			return nil, err
+		}
+	}
+
 	// Remove remote from working repo (non-fatal), unless it is another home's
 	// gate wiring in a shared .git.
-	removeOwnWorkingRemote(ctx, absRoot, p.ReposDir())
+	removeOwnWorkingRemote(ctx, worktree, absRoot, bareDir)
 
 	// Delete bare repo.
-	bareDir := p.RepoDir(repo.ID)
 	os.RemoveAll(bareDir)
 
 	// Delete worktrees for this repo. This happens before the repo record is

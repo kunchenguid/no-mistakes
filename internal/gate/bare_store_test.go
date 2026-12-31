@@ -1,0 +1,375 @@
+package gate
+
+import (
+	"context"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/kunchenguid/no-mistakes/internal/db"
+	gitpkg "github.com/kunchenguid/no-mistakes/internal/git"
+	"github.com/kunchenguid/no-mistakes/internal/paths"
+)
+
+// Issue #1982: the linked worktrees of a bare repository each get their own
+// gate, but they all read the bare repository's one shared config file. init
+// must wire only the worktree it runs in, and must never hand one worktree's
+// gate and run history to another.
+
+// bareStore is a bare clone whose checkouts are all linked worktrees, gated by
+// one no-mistakes home.
+type bareStore struct {
+	dir string
+	p   *paths.Paths
+	d   *db.DB
+}
+
+func newBareStore(t *testing.T) *bareStore {
+	t.Helper()
+	s := &bareStore{dir: filepath.Join(resolveSymlinks(t, t.TempDir()), "store"), p: paths.WithRoot(t.TempDir())}
+	s.git(t, "", "clone", "-q", "--bare", setupTestRepo(t), s.dir)
+	if err := s.p.EnsureDirs(); err != nil {
+		t.Fatalf("ensure dirs: %v", err)
+	}
+	s.d = openTestDB(t, s.p)
+	return s
+}
+
+func (s *bareStore) git(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	out, err := gitpkg.Run(context.Background(), dir, args...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// path is where the worktree called name lives, next to the store.
+func (s *bareStore) path(name string) string {
+	return filepath.Join(filepath.Dir(s.dir), filepath.FromSlash(name))
+}
+
+// add creates a worktree by running `git worktree add` in from, which matters
+// because Git copies from's own per-worktree config into the new worktree.
+func (s *bareStore) add(t *testing.T, from, name string) string {
+	t.Helper()
+	s.git(t, from, "worktree", "add", "-q", "--detach", s.path(name))
+	return s.path(name)
+}
+
+func (s *bareStore) remove(t *testing.T, repo *db.Repo) {
+	t.Helper()
+	s.git(t, s.dir, "worktree", "remove", "--force", repo.WorkingPath)
+}
+
+// initFresh runs init in dir, which must create a new gate for it.
+func (s *bareStore) initFresh(t *testing.T, dir string) *db.Repo {
+	t.Helper()
+	repo, created, err := Init(context.Background(), s.d, s.p, dir)
+	if err != nil {
+		t.Fatalf("init in %s: %v", dir, err)
+	}
+	if !created || repo.WorkingPath != dir {
+		t.Fatalf("init in %s: created %v, gate %s at %q, want a gate of its own", dir, created, repo.ID, repo.WorkingPath)
+	}
+	return repo
+}
+
+// initAgain runs init in dir, which must keep using gate id.
+func (s *bareStore) initAgain(t *testing.T, dir, id string) *db.Repo {
+	t.Helper()
+	repo, created, err := Init(context.Background(), s.d, s.p, dir)
+	if err != nil {
+		t.Fatalf("init in %s: %v", dir, err)
+	}
+	if created || repo.ID != id || repo.WorkingPath != dir {
+		t.Fatalf("init in %s: created %v, gate %s at %q, want existing gate %s", dir, created, repo.ID, repo.WorkingPath, id)
+	}
+	return repo
+}
+
+func (s *bareStore) addRun(t *testing.T, repo *db.Repo) {
+	t.Helper()
+	if _, err := s.d.InsertRun(repo.ID, "feature", "headsha", "basesha"); err != nil {
+		t.Fatalf("insert run: %v", err)
+	}
+}
+
+// assertWired checks that each worktree works and pushes to its own gate only.
+func (s *bareStore) assertWired(t *testing.T, repos ...*db.Repo) {
+	t.Helper()
+	ctx := context.Background()
+	for _, repo := range repos {
+		// Every URL listed here receives a `git push no-mistakes`.
+		urls, err := gitpkg.Run(ctx, repo.WorkingPath, "remote", "get-url", "--push", "--all", RemoteName)
+		if want := s.p.RepoDir(repo.ID); err != nil || urls != want {
+			t.Errorf("%s pushes to %q (err %v), want only its own gate %q", repo.WorkingPath, urls, err, want)
+		}
+		s.assertUsable(t, repo.WorkingPath)
+	}
+}
+
+// assertUsable catches a core.bare=true that leaks out of the store, which
+// makes every worktree fail with "must be run in a work tree".
+func (s *bareStore) assertUsable(t *testing.T, dir string) {
+	t.Helper()
+	if _, err := gitpkg.Run(context.Background(), dir, "status", "--short"); err != nil {
+		t.Errorf("worktree is unusable after init: %v", err)
+	}
+}
+
+// assertUntouched checks that repo's record and its one run are as they were.
+func (s *bareStore) assertUntouched(t *testing.T, repo *db.Repo) {
+	t.Helper()
+	if got, err := s.d.GetRepo(repo.ID); err != nil || got == nil || got.WorkingPath != repo.WorkingPath {
+		t.Errorf("record of gate %s = %+v (err %v), want it left at %q", repo.ID, got, err, repo.WorkingPath)
+	}
+	if runs, err := s.d.GetRunsByRepo(repo.ID); err != nil || len(runs) != 1 {
+		t.Errorf("gate %s has %d runs (err %v), want its 1", repo.ID, len(runs), err)
+	}
+}
+
+func TestInitInBareStoreWiresOnlyItsOwnWorktree(t *testing.T) {
+	s := newBareStore(t)
+	idle := s.add(t, s.dir, "idle") // never runs init
+	a := s.initFresh(t, s.add(t, s.dir, "a"))
+	b := s.initFresh(t, s.add(t, s.dir, "b"))
+	s.assertWired(t, a, b)
+
+	s.initAgain(t, a.WorkingPath, a.ID)
+	s.initAgain(t, b.WorkingPath, b.ID)
+	s.assertWired(t, a, b)
+
+	s.assertUsable(t, idle)
+	if got := s.git(t, s.dir, "rev-parse", "--is-bare-repository"); got != "true" {
+		t.Errorf("store is-bare = %q after init, want true", got)
+	}
+}
+
+func TestInitInBareStoreKeepsARemovedSiblingsHistory(t *testing.T) {
+	s := newBareStore(t)
+	b := s.initFresh(t, s.add(t, s.dir, "b"))
+	s.addRun(t, b)
+	s.remove(t, b)
+
+	c := s.initFresh(t, s.add(t, s.dir, "c"))
+	s.assertWired(t, c)
+	s.assertUntouched(t, b)
+}
+
+// `git worktree add` run inside a worktree copies that worktree's own config,
+// gate remote included. An inherited remote must not pass for a moved worktree.
+func TestInitInBareStoreIgnoresARemoteInheritedFromAnotherWorktree(t *testing.T) {
+	t.Run("source is live", func(t *testing.T) {
+		s := newBareStore(t)
+		a := s.initFresh(t, s.add(t, s.dir, "a"))
+		s.addRun(t, a)
+
+		c := s.initFresh(t, s.add(t, a.WorkingPath, "c"))
+		s.assertWired(t, a, c)
+		s.assertUntouched(t, a)
+	})
+
+	t.Run("source is removed", func(t *testing.T) {
+		s := newBareStore(t)
+		a := s.initFresh(t, s.add(t, s.dir, "a"))
+		s.addRun(t, a)
+		dir := s.add(t, a.WorkingPath, "c")
+		s.remove(t, a)
+
+		s.assertWired(t, s.initFresh(t, dir))
+		s.assertUntouched(t, a)
+	})
+
+	// Git names a worktree's git dir after its folder and reuses the name once
+	// it is free, so the git dir's path does not identify a worktree either.
+	t.Run("source is removed and its git dir name reused", func(t *testing.T) {
+		s := newBareStore(t)
+		a := s.initFresh(t, s.add(t, s.dir, "a"))
+		s.addRun(t, a)
+		oldGitDir := s.git(t, a.WorkingPath, "rev-parse", "--absolute-git-dir")
+		between := s.add(t, a.WorkingPath, "between")
+		s.remove(t, a)
+		dir := s.add(t, between, "elsewhere/a")
+		if got := s.git(t, dir, "rev-parse", "--absolute-git-dir"); got != oldGitDir {
+			t.Fatalf("fixture: git dir = %q, want the reused %q", got, oldGitDir)
+		}
+
+		s.assertWired(t, s.initFresh(t, dir))
+		s.assertUntouched(t, a)
+	})
+}
+
+// A worktree moved with `git worktree move` is still the same worktree: it
+// keeps its gate and history, even when a new worktree has taken its old path.
+func TestInitInBareStoreFollowsAMovedWorktree(t *testing.T) {
+	setup := func(t *testing.T) (s *bareStore, a, b *db.Repo, moved string) {
+		s = newBareStore(t)
+		a = s.initFresh(t, s.add(t, s.dir, "a"))
+		s.addRun(t, a)
+		b = s.initFresh(t, s.add(t, s.dir, "b"))
+		moved = s.path("c")
+		s.git(t, s.dir, "worktree", "move", a.WorkingPath, moved)
+		return s, a, b, moved
+	}
+
+	t.Run("old path is gone", func(t *testing.T) {
+		s, a, b, moved := setup(t)
+		c := s.initAgain(t, moved, a.ID)
+		s.assertWired(t, b, c)
+		s.assertUntouched(t, c)
+	})
+
+	t.Run("old path is recycled", func(t *testing.T) {
+		s, a, b, moved := setup(t)
+		recycled := s.add(t, s.dir, "a")
+		c := s.initAgain(t, moved, a.ID)
+		// The gate id is derived from the path, so this init would derive the
+		// id that c's gate still uses.
+		fresh := s.initFresh(t, recycled)
+		s.assertWired(t, b, c, fresh)
+		s.assertUntouched(t, c)
+		if !fileExists(s.p.RepoDir(c.ID)) {
+			t.Errorf("init at the recycled path deleted the moved worktree's gate")
+		}
+	})
+
+	// The record still names the old path, so init there would take over the
+	// moved worktree's gate and history.
+	t.Run("init at the recycled path first", func(t *testing.T) {
+		s, a, _, moved := setup(t)
+		recycled := s.add(t, s.dir, "a")
+		_, _, err := Init(context.Background(), s.d, s.p, recycled)
+		if err == nil {
+			t.Fatal("init took over the gate of the worktree that moved away; it must refuse")
+		}
+		for _, want := range []string{moved, "no-mistakes init"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("refusal must name %q, got: %v", want, err)
+			}
+		}
+		s.assertUntouched(t, a)
+	})
+}
+
+// Older versions left the last worktree's gate URL in the store's shared
+// config, where it would be a second push URL of every worktree.
+func TestInitInBareStoreMigratesASharedRemote(t *testing.T) {
+	setup := func(t *testing.T) (*bareStore, *db.Repo) {
+		s := newBareStore(t)
+		dir := s.add(t, s.dir, "b")
+		b, err := s.d.InsertRepoWithID("legacy-b", dir, s.git(t, dir, "remote", "get-url", "origin"), "main")
+		if err != nil {
+			t.Fatalf("insert repo: %v", err)
+		}
+		s.addRun(t, b)
+		s.git(t, s.dir, "remote", "add", RemoteName, s.p.RepoDir(b.ID))
+		return s, b
+	}
+
+	t.Run("owner is live", func(t *testing.T) {
+		s, b := setup(t)
+		a := s.initFresh(t, s.add(t, s.dir, "a"))
+		s.assertWired(t, a, b)
+		s.initAgain(t, b.WorkingPath, b.ID)
+		s.assertWired(t, a, b)
+		s.assertUntouched(t, b)
+	})
+
+	t.Run("owner is removed", func(t *testing.T) {
+		s, b := setup(t)
+		s.remove(t, b)
+		s.assertWired(t, s.initFresh(t, s.add(t, s.dir, "c")))
+		s.assertUntouched(t, b)
+	})
+
+	// Nothing tells a worktree that moved before its first init with this
+	// version from a new one, so init must not guess.
+	t.Run("owner moved before the upgrade", func(t *testing.T) {
+		s, b := setup(t)
+		moved := s.path("moved")
+		s.git(t, s.dir, "worktree", "move", b.WorkingPath, moved)
+		s.assertWired(t, s.initFresh(t, moved))
+		s.assertUntouched(t, b)
+	})
+}
+
+// Two no-mistakes homes can gate one worktree: the second reaches its own gate
+// through a url.insteadOf rewrite of the first home's remote (issue #1555).
+func TestInitInBareStoreSupportsTwoHomesInOneWorktree(t *testing.T) {
+	s := newBareStore(t)
+	ctx := context.Background()
+	dir := s.add(t, s.dir, "a")
+	a, b := newSharedHome(t, dir, ""), newSharedHome(t, dir, "")
+	homes := []*sharedHome{a, b}
+	b.mapGate(t, "url."+gateBareDir(t, b)+".insteadOf", gateBareDir(t, a))
+
+	repos := make([]*db.Repo, len(homes))
+	assertPushes := func(i int) {
+		t.Helper()
+		homes[i].act(t)
+		urls, err := gitpkg.Run(ctx, homes[i].dir, "remote", "get-url", "--push", "--all", RemoteName)
+		if want := homes[i].p.RepoDir(repos[i].ID); err != nil || urls != want {
+			t.Errorf("home %d pushes to %q (err %v), want only its own gate %q", i, urls, err, want)
+		}
+	}
+	// initMoved runs init in home i after a move to dir, which must keep its
+	// gate and run history.
+	initMoved := func(i int, dir string) {
+		t.Helper()
+		h := homes[i]
+		h.dir = dir
+		repo, created, err := h.init(t)
+		if err != nil || created || repo.ID != repos[i].ID || repo.WorkingPath != dir {
+			t.Fatalf("home %d init after the move: %+v, created %v, err %v, want gate %s kept", i, repo, created, err, repos[i].ID)
+		}
+		if runs, err := h.d.GetRunsByRepo(repo.ID); err != nil || len(runs) != 1 {
+			t.Errorf("home %d has %d runs after the move (err %v), want 1", i, len(runs), err)
+		}
+	}
+
+	for i, h := range homes {
+		repo, created, err := h.init(t)
+		if err != nil || !created {
+			t.Fatalf("home %d init: created %v, err %v", i, created, err)
+		}
+		if _, err := h.d.InsertRun(repo.ID, "feature", "headsha", "basesha"); err != nil {
+			t.Fatalf("insert run: %v", err)
+		}
+		repos[i] = repo
+	}
+	assertPushes(0)
+	assertPushes(1)
+
+	moved := s.path("moved")
+	s.git(t, s.dir, "worktree", "move", dir, moved)
+	initMoved(0, moved)
+	initMoved(1, moved)
+	assertPushes(0)
+	assertPushes(1)
+
+	b.act(t)
+	if _, err := Eject(ctx, b.d, b.p, moved); err != nil {
+		t.Fatalf("home B eject: %v", err)
+	}
+	assertPushes(0)
+	// Only home A's own ownership record lets it follow one more move.
+	again := s.path("again")
+	s.git(t, s.dir, "worktree", "move", moved, again)
+	initMoved(0, again)
+	assertPushes(0)
+}
+
+func TestEjectInBareStoreLeavesSiblingsWired(t *testing.T) {
+	s := newBareStore(t)
+	a := s.initFresh(t, s.add(t, s.dir, "a"))
+	b := s.initFresh(t, s.add(t, s.dir, "b"))
+
+	if _, err := Eject(context.Background(), s.d, s.p, a.WorkingPath); err != nil {
+		t.Fatalf("eject a: %v", err)
+	}
+	s.assertWired(t, b)
+	if urls, err := gitpkg.GetConfiguredRemoteURLs(context.Background(), a.WorkingPath, RemoteName); err == nil {
+		t.Errorf("ejected worktree still has gate remote %q", urls)
+	}
+}
