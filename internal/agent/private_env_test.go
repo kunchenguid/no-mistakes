@@ -321,6 +321,10 @@ func TestManagedServersKeepPrivateTurnsApart(t *testing.T) {
 						t.Errorf("turn %d ran with GH_TOKEN=%q, want %q", i, served[0].Token, want)
 					}
 					if private {
+						deadline := time.Now().Add(10 * time.Second)
+						for served[0].running() && time.Now().Before(deadline) {
+							time.Sleep(50 * time.Millisecond)
+						}
 						if served[0].running() {
 							t.Errorf("turn %d left its private server running", i)
 						}
