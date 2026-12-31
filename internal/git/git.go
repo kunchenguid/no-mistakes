@@ -775,8 +775,11 @@ type missingObjectLister func(context.Context, string, string) ([]string, error)
 type missingObjectFetcher func(context.Context, string, string, []string) error
 
 func fetchMissingObjects(ctx context.Context, dir, revision string, missing []string) error {
-	_, err := RunWithEnvAndInput(ctx, dir, []string{"GIT_NO_LAZY_FETCH=0"}, strings.Join(missing, "\n")+"\n", "cat-file", "--batch-check")
-	return err
+	args := []string{"cat-file", "--batch-check"}
+	if isBareGitDir(dir) {
+		args = append([]string{"--git-dir=" + dir}, args...)
+	}
+	return runInDirWithEnvAndIO(ctx, dir, []string{"GIT_NO_LAZY_FETCH=0"}, strings.Join(missing, "\n")+"\n", io.Discard, args...)
 }
 
 // prefetchMissingObjects is PrefetchMissingObjects after partial-clone
