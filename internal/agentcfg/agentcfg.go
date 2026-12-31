@@ -185,11 +185,12 @@ func codexConfigArgs(key string) func(string) []string {
 	return func(value string) []string { return []string{"-c", key + `="` + value + `"`} }
 }
 
-// codexConfigPinned reports whether a raw override already sets a codex config
-// key, in either the split `-c key=value` form or a single token containing the
-// config flag and assignment.
-func codexConfigPinned(key string, flags ...string) func([]string) (string, bool) {
-	flagMatch := flagPinned(flags...)
+// CodexConfigPinned reports whether rawArgs already set a codex config key,
+// returning the last assigned value with surrounding whitespace and quotes
+// trimmed. It matches split `-c key=value` / `--config key=value` pairs as well
+// as single-token `-c=`, `--config=`, `--config `, `-c `, and attached
+// `-c<key>=<value>` forms.
+func CodexConfigPinned(rawArgs []string, key string) (string, bool) {
 	assignmentValue := func(arg string) (string, bool) {
 		assignmentKey, value, ok := strings.Cut(strings.TrimSpace(arg), "=")
 		if !ok || strings.TrimSpace(assignmentKey) != key {
@@ -197,26 +198,37 @@ func codexConfigPinned(key string, flags ...string) func([]string) (string, bool
 		}
 		return strings.Trim(strings.TrimSpace(value), "\"'"), true
 	}
-	return func(rawArgs []string) (string, bool) {
-		if value, found := flagMatch(rawArgs); len(flags) > 0 && found {
-			return value, true
-		}
-		for i := len(rawArgs) - 1; i >= 0; i-- {
-			arg := rawArgs[i]
-			if (arg == "-c" || arg == "--config") && i+1 < len(rawArgs) {
+	for i := len(rawArgs) - 1; i >= 0; i-- {
+		arg := rawArgs[i]
+		if arg == "-c" || arg == "--config" {
+			if i+1 < len(rawArgs) {
 				if value, found := assignmentValue(rawArgs[i+1]); found {
 					return value, true
 				}
 			}
-			for _, prefix := range []string{"-c ", "--config ", "-c=", "--config="} {
-				if assignment, found := strings.CutPrefix(arg, prefix); found {
-					if value, found := assignmentValue(assignment); found {
-						return value, true
-					}
+			continue
+		}
+		for _, prefix := range []string{"-c=", "--config=", "--config ", "-c"} {
+			if assignment, found := strings.CutPrefix(arg, prefix); found {
+				if value, found := assignmentValue(assignment); found {
+					return value, true
 				}
+				break
 			}
 		}
-		return "", false
+	}
+	return "", false
+}
+
+// codexConfigPinned reports whether a raw override already sets a codex knob
+// through one of flags or a `-c`/`--config` override for key.
+func codexConfigPinned(key string, flags ...string) func([]string) (string, bool) {
+	flagMatch := flagPinned(flags...)
+	return func(rawArgs []string) (string, bool) {
+		if value, found := flagMatch(rawArgs); len(flags) > 0 && found {
+			return value, true
+		}
+		return CodexConfigPinned(rawArgs, key)
 	}
 }
 

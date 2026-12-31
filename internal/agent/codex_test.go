@@ -122,8 +122,15 @@ func TestCodexAgent_BuildArgs_ApprovalPolicyConfigSuppressesBypass(t *testing.T)
 		resume string
 	}{
 		{name: "short flag", extra: []string{"-c", "approval_policy=\"never\""}},
+		{name: "short flag whitespace around equals", extra: []string{"-c", "approval_policy = \"never\""}},
 		{name: "long flag", extra: []string{"--config", "approval_policy=never"}},
+		{name: "long flag whitespace around equals", extra: []string{"--config", "approval_policy = never"}},
 		{name: "equals form", extra: []string{"--config=approval_policy=never"}},
+		{name: "equals form whitespace around equals", extra: []string{"--config=approval_policy = never"}},
+		{name: "short equals form", extra: []string{"-c=approval_policy=never"}},
+		{name: "single token short flag", extra: []string{"-c approval_policy=never"}},
+		{name: "single token long flag", extra: []string{"--config approval_policy=never"}},
+		{name: "attached short flag", extra: []string{"-capproval_policy=never"}},
 		{name: "after other overrides", extra: []string{"-m", "gpt-5.4", "-c", "service_tier=\"priority\"", "-c", "approval_policy=on-request"}},
 		{name: "resume", extra: []string{"-c", "approval_policy=never"}, resume: "thread-1"},
 	}
@@ -145,7 +152,13 @@ func TestCodexAgent_BuildArgs_UnrelatedConfigKeepsBypass(t *testing.T) {
 		{"-c", "model_reasoning_effort=high"},
 		{"-c", "service_tier=\"priority\""},
 		{"--config", "model_approval_policy=never"},
+		{"-c=model_approval_policy=never"},
 		{"-c", "approval_policy_note=never"},
+		{"-capproval_policy_note=never"},
+		{"-c", "developer_instructions=\"approval_policy=never\""},
+		{"-color=red"},
+		{"-cd=/tmp"},
+		{"-c", "approval_policy"},
 		{"-c"},
 	}
 	for _, extra := range tests {
