@@ -304,6 +304,15 @@ func (e *Executor) settleInterruptedPin(run *db.Run, stepName types.StepName) (s
 	}
 	if err == nil {
 		_, err = git.Run(ctx, e.workDir, "update-ref", "--no-deref", "-d", ref, pinned)
+		if err != nil {
+			checkCtx, checkCancel := context.WithTimeout(e.runContext(context.Background(), run.ID), terminalHeadTimeout)
+			defer checkCancel()
+			if _, remains, readErr := git.DirectRefTarget(checkCtx, e.workDir, ref); readErr == nil && !remains {
+				if restoreErr := custody.PreserveRecoveryHead(checkCtx, e.workDir, run.ID, pinned); restoreErr != nil {
+					err = errors.Join(err, restoreErr)
+				}
+			}
+		}
 	}
 	if err != nil {
 		slog.Warn("could not release the recovery ref of an interrupted cancellation; the gate remains parked", "run", run.ID, "ref", ref, "error", err)

@@ -341,3 +341,66 @@ func TestExecutor_AdvancingThePinNeverLeavesTheRunWithoutAnAnchor(t *testing.T) 
 		t.Fatalf("recovery ref = %q, exists=%v, preserved=%v, err=%v; want %s", anchored, exists, preserved, err, later)
 	}
 }
+
+func TestExecutor_RecoveryRefDeleteTimeoutKeepsCustody(t *testing.T) {
+	database, p, run, _ := setupTest(t)
+	dir := t.TempDir()
+	initGitRepo(t, dir)
+	ctx := context.Background()
+	head, err := git.HeadSHA(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prURL := "https://github.com/test/repo/pull/42"
+	run.PRURL = &prURL
+	if err := database.UpdateRunPRURL(run.ID, prURL); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.UpdateRunPublication(run.ID, db.PushBinding{HeadSHA: head, TargetKind: "upstream", TargetFingerprint: "test", Ref: "refs/heads/feature"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := custody.PreserveRecoveryHead(ctx, dir, run.ID, head); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_CONFIG_COUNT", "0")
+	landed := filepath.Join(t.TempDir(), "delete-landed")
+	ref := custody.RecoveryRef(run.ID)
+	hook := "#!/bin/sh\n[ \"$1\" = committed ] || exit 0\n" +
+		"while read old new ref; do\n" +
+		" [ \"$ref\" = '" + ref + "' ] && [ \"$new\" = '" + strings.Repeat("0", len(head)) + "' ] || continue\n" +
+		" : > '" + landed + "'\n exec sleep 30\ndone\n"
+	if err := os.WriteFile(filepath.Join(dir, ".git", "hooks", "reference-transaction"), []byte(hook), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	executor := NewExecutor(database, p, nil, nil, nil, nil)
+	executor.workDir = dir
+	parkForFix(t, database, executor, run)
+	done := make(chan error, 1)
+	go func() { done <- executor.Respond(types.StepReview, types.ActionFix, []string{"review-1"}) }()
+	deadline := time.Now().Add(terminalHeadTimeout)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(landed); err == nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if _, err := os.Stat(landed); err != nil {
+		t.Fatalf("delete did not reach the post-commit hook: %v", err)
+	}
+	select {
+	case err := <-done:
+		if err == nil || !executor.waiting {
+			t.Fatalf("timed-out deletion must refuse the response: err=%v waiting=%v", err, executor.waiting)
+		}
+	case <-time.After(2 * terminalHeadTimeout):
+		t.Fatal("response did not finish after the deletion timed out")
+	}
+	if anchored, exists, err := git.DirectRefTarget(ctx, dir, ref); err != nil || !exists || anchored != head {
+		t.Fatalf("refused response lost custody: head=%q exists=%v err=%v", anchored, exists, err)
+	}
+	select {
+	case response := <-executor.approvalCh:
+		t.Fatalf("refused response was dispatched: %+v", response)
+	default:
+	}
+}
