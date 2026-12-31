@@ -208,7 +208,11 @@ func TestReviewStep_AnswersResumeTheSameSessionAndFinalize(t *testing.T) {
 	if err := reviewqa.AppendAnswer(convDir, reviewqa.Answer{ID: "q1", Answer: "keep", AnsweredBy: "captain", AskOrdinal: 1}); err != nil {
 		t.Fatalf("append answer: %v", err)
 	}
-	if err := exec.Respond(types.StepReview, types.ActionAnswer, nil); err != nil {
+	// waitForApprovalOrReconcile runs ReviewStep.ResumeApprovalGate immediately
+	// on entry, so it can claim the gate with ActionAnswer after AppendAnswer
+	// writes to disk and before Respond runs. Match HandleAnswerReviewQuestion
+	// and let the assertions below verify the finalize turn ran with the answer.
+	if err := exec.Respond(types.StepReview, types.ActionAnswer, nil); err != nil && err.Error() != "no step awaiting approval" {
 		t.Fatalf("respond with answers: %v", err)
 	}
 
@@ -637,7 +641,11 @@ func TestReviewStep_AnsweringARereviewQuestionDoesNotReRunTheFixer(t *testing.T)
 	if err := reviewqa.AppendAnswer(convDir, reviewqa.Answer{ID: "q1", Answer: "yes", AskOrdinal: 1}); err != nil {
 		t.Fatalf("append answer: %v", err)
 	}
-	if err := exec.Respond(types.StepReview, types.ActionAnswer, nil); err != nil {
+	// waitForApprovalOrReconcile runs ReviewStep.ResumeApprovalGate immediately
+	// on entry, so it can claim the gate with ActionAnswer after AppendAnswer
+	// writes to disk and before Respond runs. Match HandleAnswerReviewQuestion
+	// and let the assertions below verify the finalize turn ran with the answer.
+	if err := exec.Respond(types.StepReview, types.ActionAnswer, nil); err != nil && err.Error() != "no step awaiting approval" {
 		t.Fatalf("respond with answers: %v", err)
 	}
 
