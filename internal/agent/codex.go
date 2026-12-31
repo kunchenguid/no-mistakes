@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/kunchenguid/no-mistakes/internal/agentcfg"
 	"github.com/kunchenguid/no-mistakes/internal/shellenv"
 )
 
@@ -199,8 +200,9 @@ func (a *codexAgent) Close() error { return nil }
 
 // buildArgs constructs the codex CLI arguments. User-supplied extraArgs are
 // inserted between "exec" and the stdin prompt marker so user flags (e.g. -m, --sandbox)
-// take effect. If the user declared their own execution-mode flag, the
-// default --dangerously-bypass-approvals-and-sandbox is not added.
+// take effect. If the user declared their own execution-mode flag or
+// approval_policy config override, the default
+// --dangerously-bypass-approvals-and-sandbox is not added.
 // A non-empty resumeID routes through `codex exec resume <id> -`,
 // which exposes a narrower flag surface than `codex exec` (no --color, no
 // -s/--sandbox as of codex 0.144): unsupported user extraArgs make the
@@ -314,7 +316,10 @@ func codexArgsContain(extraArgs []string, flag string) bool {
 }
 
 // codexUserSetExecutionMode reports whether extraArgs already declare an
-// execution/sandbox flag that conflicts with the default bypass.
+// execution/sandbox flag that conflicts with the default bypass. Setting
+// approval_policy through a config override counts as well, because
+// `codex exec` rejects --ask-for-approval and a launch with neither a sandbox
+// nor a bypass flag is what lets the user's default_permissions profile apply.
 func codexUserSetExecutionMode(extraArgs []string) bool {
 	for _, arg := range extraArgs {
 		switch {
@@ -327,7 +332,8 @@ func codexUserSetExecutionMode(extraArgs []string) bool {
 			return true
 		}
 	}
-	return false
+	_, pinned := agentcfg.CodexConfigPinned(extraArgs, "approval_policy")
+	return pinned
 }
 
 // codexEvent is the top-level JSONL event from codex CLI.
