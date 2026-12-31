@@ -94,13 +94,19 @@ func (w *BareStoreWorktree) OwnRemoteURLs(ctx context.Context, name string) ([]s
 	return w.configValues(ctx, w.ownConfig(), "--get-all", "remote."+name+".url")
 }
 
-// SetOwnRemote points a remote at url for this worktree only.
+// SetOwnRemote points a remote at url for this worktree only. It drops push
+// URLs from both files this worktree reads, because they would win over url.
 func (w *BareStoreWorktree) SetOwnRemote(ctx context.Context, name, url string) error {
 	if err := w.enableWorktreeConfig(ctx); err != nil {
 		return err
 	}
 	if _, err := w.config(ctx, w.ownConfig(), "--replace-all", "remote."+name+".url", url); err != nil {
 		return err
+	}
+	for _, file := range []string{w.ownConfig(), w.sharedConfig()} {
+		if _, err := w.config(ctx, file, "--unset-all", "remote."+name+".pushurl"); err != nil && !isConfigKeyMissing(err) {
+			return err
+		}
 	}
 	_, err := w.config(ctx, w.ownConfig(), "--replace-all", "remote."+name+".fetch", "+refs/heads/*:refs/remotes/"+name+"/*")
 	return err

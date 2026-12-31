@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -26,6 +27,11 @@ import (
 // on `git worktree remove`. There is one file per gate, because two no-mistakes
 // homes, often two OS accounts, can gate the same worktree.
 const gateOwnerPrefix = "no-mistakes-owner-"
+
+// ownerStoreFile names a file in a gate that holds the path of the bare store
+// its owner belongs to. It only says where to look for the owner file: once the
+// owner moved away, its old path may hold a checkout from anywhere.
+const ownerStoreFile = "no-mistakes-owner-store"
 
 // ownedGates returns the gates owned by the worktree with this Git directory,
 // keyed by the file that records each.
@@ -72,6 +78,11 @@ func homeGate(gitDir, reposDir string) string {
 // what other homes recorded alone.
 func recordGateOwner(gitDir, bareDir string) error {
 	gate := worktrees.Canonical(bareDir)
+	store := worktrees.Canonical(filepath.Dir(filepath.Dir(gitDir)))
+	// A gate missing on disk gets this file when init recreates it.
+	if err := os.WriteFile(filepath.Join(gate, ownerStoreFile), []byte(store+"\n"), 0o644); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("record store of gate owner: %w", err)
+	}
 	file := filepath.Join(gitDir, gateOwnerPrefix+repoID(gate))
 	if err := os.WriteFile(file, []byte(gate+"\n"), 0o644); err != nil {
 		return fmt.Errorf("record gate owner: %w", err)
@@ -91,33 +102,56 @@ func samePath(a, b string) bool {
 	return a == b || worktrees.Canonical(a) == worktrees.Canonical(b)
 }
 
-// liveGateOwner returns the folder of the store's worktree that owns bareDir
-// and still exists, or "". It skips the worktree with Git directory except.
-func liveGateOwner(storeDir, bareDir, except string) string {
-	entries, err := os.ReadDir(filepath.Join(storeDir, "worktrees"))
-	if err != nil {
-		return ""
+// urlNamesGate reports whether a Git URL is bareDir, as a path or as a file URL
+// without a host, whose path Git percent-decodes.
+func urlNamesGate(gitURL, bareDir string) bool {
+	if path, ok := strings.CutPrefix(gitURL, "file:///"); ok {
+		path, err := url.PathUnescape(path)
+		if err != nil {
+			return false
+		}
+		if path = filepath.FromSlash(path); filepath.VolumeName(path) == "" {
+			path = string(filepath.Separator) + path
+		}
+		return samePath(path, bareDir)
 	}
-	for _, entry := range entries {
-		gitDir := filepath.Join(storeDir, "worktrees", entry.Name())
-		if entry.Name() == filepath.Base(except) || !ownsGate(gitDir, bareDir) {
+	return samePath(gitURL, bareDir)
+}
+
+// liveGateOwner returns the folder and Git directory of the worktree that owns
+// bareDir and still exists, or "". It looks in the store the gate recorded and
+// in storeDir, which covers a store that was renamed; storeDir may be "".
+func liveGateOwner(storeDir, bareDir string) (folder, gitDir string) {
+	recorded, _ := os.ReadFile(filepath.Join(bareDir, ownerStoreFile))
+	for _, store := range []string{strings.TrimSuffix(string(recorded), "\n"), storeDir} {
+		if store == "" {
 			continue
 		}
-		// gitdir names the worktree's .git file, relative to gitDir when
-		// worktree.useRelativePaths is set.
-		data, err := os.ReadFile(filepath.Join(gitDir, "gitdir"))
+		entries, err := os.ReadDir(filepath.Join(store, "worktrees"))
 		if err != nil {
 			continue
 		}
-		dotGit := filepath.FromSlash(strings.TrimSpace(string(data)))
-		if !filepath.IsAbs(dotGit) {
-			dotGit = filepath.Join(gitDir, dotGit)
-		}
-		if _, err := os.Stat(dotGit); err == nil {
-			return filepath.Dir(dotGit)
+		for _, entry := range entries {
+			gitDir := filepath.Join(store, "worktrees", entry.Name())
+			if !ownsGate(gitDir, bareDir) {
+				continue
+			}
+			// gitdir names the worktree's .git file, relative to gitDir when
+			// worktree.useRelativePaths is set.
+			data, err := os.ReadFile(filepath.Join(gitDir, "gitdir"))
+			if err != nil {
+				continue
+			}
+			dotGit := filepath.FromSlash(strings.TrimSpace(string(data)))
+			if !filepath.IsAbs(dotGit) {
+				dotGit = filepath.Join(gitDir, dotGit)
+			}
+			if _, err := os.Stat(dotGit); err == nil {
+				return filepath.Dir(dotGit), gitDir
+			}
 		}
 	}
-	return ""
+	return "", ""
 }
 
 // wireBareStoreWorktree makes bareDir the worktree's own gate. The owner file
@@ -132,10 +166,10 @@ func wireBareStoreWorktree(ctx context.Context, worktree *git.BareStoreWorktree,
 // unwireBareStoreWorktree undoes the wiring to bareDir, including the shared
 // remote an older version wrote, and leaves wiring to any other gate alone.
 func unwireBareStoreWorktree(ctx context.Context, worktree *git.BareStoreWorktree, bareDir string) {
-	if urls, err := worktree.OwnRemoteURLs(ctx, RemoteName); err == nil && len(urls) == 1 && samePath(urls[0], bareDir) {
+	if urls, err := worktree.OwnRemoteURLs(ctx, RemoteName); err == nil && len(urls) == 1 && urlNamesGate(urls[0], bareDir) {
 		_ = worktree.RemoveOwnRemote(ctx, RemoteName)
 	}
-	if urls, err := worktree.SharedRemoteURLs(ctx, RemoteName); err == nil && len(urls) == 1 && samePath(urls[0], bareDir) {
+	if urls, err := worktree.SharedRemoteURLs(ctx, RemoteName); err == nil && len(urls) == 1 && urlNamesGate(urls[0], bareDir) {
 		_ = worktree.RemoveSharedRemote(ctx, RemoteName)
 	}
 	for file, gate := range ownedGates(worktree.GitDir) {
@@ -146,10 +180,18 @@ func unwireBareStoreWorktree(ctx context.Context, worktree *git.BareStoreWorktre
 }
 
 // refuseMovedWorktreesGate refuses to act on the gate recorded for repo's path
-// when it belongs to a worktree that moved away and this one took its place.
+// when it belongs to a worktree that moved away and this checkout took its
+// place. worktree is nil when this checkout is not a worktree of a bare store.
 func refuseMovedWorktreesGate(d *db.DB, worktree *git.BareStoreWorktree, repo *db.Repo, bareDir string) error {
-	owner := liveGateOwner(worktree.StoreDir, bareDir, worktree.GitDir)
-	if owner == "" || ownsGate(worktree.GitDir, bareDir) {
+	storeDir := ""
+	if worktree != nil {
+		if ownsGate(worktree.GitDir, bareDir) {
+			return nil
+		}
+		storeDir = worktree.StoreDir
+	}
+	owner, _ := liveGateOwner(storeDir, bareDir)
+	if owner == "" {
 		return nil
 	}
 	atOwner, err := d.GetRepoByPath(owner)
@@ -178,9 +220,6 @@ func bareStoreWorktreeRepo(ctx context.Context, d *db.DB, p *paths.Paths, worktr
 		}
 	}
 	if registered != nil {
-		if err := refuseMovedWorktreesGate(d, worktree, registered, p.RepoDir(registered.ID)); err != nil {
-			return nil, err
-		}
 		if owned != nil && owned.ID != registered.ID {
 			return nil, fmt.Errorf("this worktree moved here from %s, but %s is still registered for another gate (%s)\n\n"+
 				"To drop that old gate and its run history, run `no-mistakes eject` here, then re-run init",
@@ -191,15 +230,17 @@ func bareStoreWorktreeRepo(ctx context.Context, d *db.DB, p *paths.Paths, worktr
 	if owned == nil {
 		return nil, nil
 	}
+	recordedStore := ""
 	if recorded, err := git.FindBareStoreWorktree(ctx, owned.WorkingPath); err == nil && recorded != nil {
 		if recorded.GitDir == worktree.GitDir {
 			return nil, fmt.Errorf("%s is a copy of the worktree %s and shares its Git directory %s, so they cannot have separate gates\n\n"+
 				"Create the second worktree with `git worktree add` instead", absRoot, owned.WorkingPath, worktree.GitDir)
 		}
-		if !samePath(recorded.StoreDir, worktree.StoreDir) && liveGateOwner(recorded.StoreDir, p.RepoDir(owned.ID), "") != "" {
-			// A copied store: the other worktree keeps the gate.
-			return nil, nil
-		}
+		recordedStore = recorded.StoreDir
+	}
+	if _, owner := liveGateOwner(recordedStore, p.RepoDir(owned.ID)); owner != "" && !samePath(owner, worktree.GitDir) {
+		// A copied store: the other worktree keeps the gate.
+		return nil, nil
 	}
 	migrated, err := d.UpdateRepoWorkingPath(owned.ID, absRoot)
 	if err != nil {
@@ -226,7 +267,7 @@ func releaseSharedGateRemote(ctx context.Context, d *db.DB, p *paths.Paths, work
 	if err != nil {
 		return fmt.Errorf("look up shared gate remote: %w", err)
 	}
-	if repo != nil && liveGateOwner(worktree.StoreDir, gateDir, "") == "" {
+	if folder, _ := liveGateOwner(worktree.StoreDir, gateDir); repo != nil && folder == "" {
 		owner, err := git.FindBareStoreWorktree(ctx, repo.WorkingPath)
 		if err == nil && owner != nil && owner.StoreDir == worktree.StoreDir && homeGate(owner.GitDir, p.ReposDir()) == "" {
 			if err := wireBareStoreWorktree(ctx, owner, gateDir); err != nil {
@@ -253,7 +294,7 @@ func CheckPushTarget(ctx context.Context, workDir, bareDir string) error {
 			"Run `no-mistakes init` here to set it up, then retry", RemoteName, err)
 	}
 	for _, url := range strings.Split(out, "\n") {
-		if !samePath(url, bareDir) {
+		if !urlNamesGate(url, bareDir) {
 			return fmt.Errorf("remote %q pushes to %s, but the gate of this checkout is %s\n\n"+
 				"Run `no-mistakes init` here to repair the remote, then retry",
 				RemoteName, safeurl.RedactText(url), bareDir)
@@ -276,14 +317,21 @@ func CheckRecordedCheckout(ctx context.Context, repo *db.Repo, bareDir string) e
 		return refuse("that folder no longer exists")
 	}
 	worktree, err := git.FindBareStoreWorktree(ctx, repo.WorkingPath)
-	if err != nil || worktree == nil {
+	if err != nil {
 		// A checkout the daemon may not read is no evidence of a move.
+		return nil
+	}
+	if worktree == nil {
+		if owner, _ := liveGateOwner("", bareDir); owner != "" {
+			return refuse("the checkout there does not own it")
+		}
 		return nil
 	}
 	if ownsGate(worktree.GitDir, bareDir) {
 		return nil
 	}
-	if homeGate(worktree.GitDir, filepath.Dir(bareDir)) != "" || liveGateOwner(worktree.StoreDir, bareDir, "") != "" {
+	owner, _ := liveGateOwner(worktree.StoreDir, bareDir)
+	if owner != "" || homeGate(worktree.GitDir, filepath.Dir(bareDir)) != "" {
 		return refuse("the worktree there does not own it")
 	}
 	// Nothing records an owner. An older version wired this gate through the
@@ -294,7 +342,7 @@ func CheckRecordedCheckout(ctx context.Context, repo *db.Repo, bareDir string) e
 		return fmt.Errorf("read gate remote of %s: %w", repo.WorkingPath, err)
 	}
 	for _, url := range urls {
-		if samePath(url, bareDir) {
+		if urlNamesGate(url, bareDir) {
 			return refuse("the worktree there only inherited its remote")
 		}
 	}

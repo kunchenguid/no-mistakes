@@ -36,7 +36,7 @@ func repoID(absPath string) string {
 
 // unusedRepoID is repoID, or a variant of it when another record has that id:
 // a bare-store worktree that moved away keeps the id derived from its old path,
-// and a new worktree there must not share, or roll back, its gate.
+// and a new checkout there must not share, or roll back, its gate.
 func unusedRepoID(d *db.DB, absPath string) (string, error) {
 	id := repoID(absPath)
 	for n := 2; ; n++ {
@@ -97,6 +97,11 @@ func InitWithFork(ctx context.Context, d *db.DB, p *paths.Paths, workDir, forkUR
 	if err != nil {
 		return nil, false, fmt.Errorf("check existing: %w", err)
 	}
+	if existing != nil {
+		if err := refuseMovedWorktreesGate(d, worktree, existing, p.RepoDir(existing.ID)); err != nil {
+			return nil, false, err
+		}
+	}
 	if worktree != nil {
 		existing, err = bareStoreWorktreeRepo(ctx, d, p, worktree, absRoot, existing)
 		if err != nil {
@@ -152,13 +157,11 @@ func InitWithFork(ctx context.Context, d *db.DB, p *paths.Paths, workDir, forkUR
 	// from the worktree at run time instead of trusting the DB copy.
 	redactedUpstreamURL := safeurl.Redact(upstreamURL)
 
-	id := repoID(absRoot)
+	var id string
 	if existing != nil {
 		id = existing.ID
-	} else if worktree != nil {
-		if id, err = unusedRepoID(d, absRoot); err != nil {
-			return nil, false, err
-		}
+	} else if id, err = unusedRepoID(d, absRoot); err != nil {
+		return nil, false, err
 	}
 	bareDir := p.RepoDir(id)
 
@@ -451,10 +454,8 @@ func Eject(ctx context.Context, d *db.DB, p *paths.Paths, workDir string) (*db.R
 	if err != nil {
 		return nil, fmt.Errorf("inspect worktree: %w", err)
 	}
-	if worktree != nil {
-		if err := refuseMovedWorktreesGate(d, worktree, repo, bareDir); err != nil {
-			return nil, err
-		}
+	if err := refuseMovedWorktreesGate(d, worktree, repo, bareDir); err != nil {
+		return nil, err
 	}
 
 	// Remove remote from working repo (non-fatal), unless it is another home's

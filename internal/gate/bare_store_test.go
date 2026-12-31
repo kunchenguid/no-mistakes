@@ -347,6 +347,11 @@ func TestInitInBareStoreMovedOntoARegisteredPath(t *testing.T) {
 // A store and its worktrees that link to each other by relative paths can be
 // copied as a whole, ownership records included.
 func TestInitInACopiedBareStoreLeavesTheOriginalItsGate(t *testing.T) {
+	t.Run("original in place", func(t *testing.T) { testInitInACopiedBareStore(t, false) })
+	t.Run("original moved", func(t *testing.T) { testInitInACopiedBareStore(t, true) })
+}
+
+func testInitInACopiedBareStore(t *testing.T, move bool) {
 	s := newBareStore(t)
 	dir := s.add(t, s.dir, "a")
 	// What `git worktree add --relative-paths` writes, which needs Git 2.48.
@@ -365,10 +370,14 @@ func TestInitInACopiedBareStoreLeavesTheOriginalItsGate(t *testing.T) {
 	if err := os.CopyFS(root, os.DirFS(filepath.Dir(s.dir))); err != nil {
 		t.Fatalf("copy store: %v", err)
 	}
+	original := a.WorkingPath
+	if move {
+		original = s.path("moved")
+		s.git(t, s.dir, "worktree", "move", a.WorkingPath, original)
+	}
 	copied := s.initFresh(t, filepath.Join(root, "a"))
-	s.assertWired(t, a, copied)
 	s.assertUntouched(t, a)
-	s.initAgain(t, a.WorkingPath, a.ID)
+	s.assertWired(t, s.initAgain(t, original, a.ID), copied)
 	s.initAgain(t, copied.WorkingPath, copied.ID)
 }
 
@@ -491,5 +500,93 @@ func TestEjectInBareStoreLeavesSiblingsWired(t *testing.T) {
 	s.assertWired(t, b)
 	if urls, err := gitpkg.GetConfiguredRemoteURLs(context.Background(), a.WorkingPath, RemoteName); err == nil {
 		t.Errorf("ejected worktree still has gate remote %q", urls)
+	}
+}
+
+// A moved worktree's gate stays its own when a checkout from outside its store
+// takes the old path, whatever kind of checkout that is.
+func TestCheckoutFromElsewhereAtAMovedWorktreesPathLeavesItsGate(t *testing.T) {
+	for name, occupy := range map[string]func(t *testing.T, s *bareStore, dir string){
+		"worktree of another bare store": func(t *testing.T, s *bareStore, dir string) {
+			other := s.path("other")
+			s.git(t, "", "clone", "-q", "--bare", setupTestRepo(t), other)
+			s.git(t, other, "worktree", "add", "-q", "--detach", dir)
+		},
+		"plain clone": func(t *testing.T, s *bareStore, dir string) {
+			s.git(t, "", "clone", "-q", setupTestRepo(t), dir)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newBareStore(t)
+			a := s.initFresh(t, s.add(t, s.dir, "a"))
+			s.addRun(t, a)
+			moved := s.path("c")
+			s.git(t, s.dir, "worktree", "move", a.WorkingPath, moved)
+			occupy(t, s, a.WorkingPath)
+
+			if err := CheckRecordedCheckout(context.Background(), a, s.p.RepoDir(a.ID)); err == nil {
+				t.Error("a push to the moved worktree's gate was admitted for the checkout at its old path")
+			}
+			s.refused(t, "init", a.WorkingPath, "Run `no-mistakes init` in "+moved)
+			s.refused(t, "eject", a.WorkingPath, "Run `no-mistakes init` in "+moved)
+			s.assertUntouched(t, a)
+
+			c := s.initAgain(t, moved, a.ID)
+			fresh := s.initFresh(t, a.WorkingPath)
+			s.assertWired(t, c, fresh)
+			s.assertUntouched(t, c)
+		})
+	}
+}
+
+// An explicit push URL wins over the remote's URL, and Git hands it on to other
+// worktrees: `git worktree add` copies it, and the shared config applies to all.
+func TestInitInBareStoreReplacesAnInheritedPushURL(t *testing.T) {
+	t.Run("copied from another worktree", func(t *testing.T) {
+		s := newBareStore(t)
+		a := s.initFresh(t, s.add(t, s.dir, "a"))
+		s.git(t, a.WorkingPath, "config", "--worktree", "remote."+RemoteName+".pushurl", s.p.RepoDir(a.ID))
+		b := s.initFresh(t, s.add(t, a.WorkingPath, "b"))
+		s.assertWired(t, a, b)
+	})
+
+	t.Run("in the shared config", func(t *testing.T) {
+		s := newBareStore(t)
+		a := s.initFresh(t, s.add(t, s.dir, "a"))
+		s.git(t, a.WorkingPath, "config", "remote."+RemoteName+".pushurl", s.p.RepoDir(a.ID))
+		b := s.initFresh(t, s.add(t, s.dir, "b"))
+		s.assertWired(t, a, b)
+	})
+}
+
+func TestCheckPushTargetAcceptsAFileURLOfTheGateOnly(t *testing.T) {
+	s := newBareStore(t)
+	ctx := context.Background()
+	a := s.initFresh(t, s.add(t, s.dir, "a"))
+	b := s.initFresh(t, s.add(t, s.dir, "b"))
+	gateDir := s.p.RepoDir(a.ID)
+	fileURL := func(path string) string {
+		return "file:///" + strings.TrimPrefix(filepath.ToSlash(path), "/")
+	}
+	encoded := strings.Replace(fileURL(gateDir), "/repos/", "/%72epos/", 1)
+
+	for _, tc := range []struct {
+		url    string
+		accept bool
+	}{
+		{fileURL(gateDir), true},
+		{encoded, true}, // Git percent-decodes file URLs
+		{fileURL(s.p.RepoDir(b.ID)), false},
+		{strings.Replace(fileURL(gateDir), "file:///", "file://host/", 1), false},
+		{strings.Replace(fileURL(gateDir), "file:///", "ssh://host/", 1), false},
+	} {
+		s.git(t, a.WorkingPath, "config", "--worktree", "remote."+RemoteName+".pushurl", tc.url)
+		if tc.accept {
+			// Git itself is the oracle for where the URL leads.
+			s.git(t, a.WorkingPath, "push", "--dry-run", RemoteName, "HEAD:refs/heads/probe")
+		}
+		if err := CheckPushTarget(ctx, a.WorkingPath, gateDir); (err == nil) != tc.accept {
+			t.Errorf("push URL %s: err %v, want accepted %v", tc.url, err, tc.accept)
+		}
 	}
 }
