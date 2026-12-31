@@ -6,6 +6,9 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"strconv"
 	"syscall"
 	"testing"
 	"time"
@@ -253,5 +256,76 @@ func TestReapOrphanedServers_ReapsWizardOwnedRecordWhenWizardGone(t *testing.T) 
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Errorf("pid file should be removed after reap, got err=%v", err)
+	}
+}
+
+func TestReapOrphanedServers_KillsChildAfterLeaderExits(t *testing.T) {
+	ready := filepath.Join(t.TempDir(), "child-pid")
+	cmd := exec.Command(os.Args[0], "-test.run=^TestOrphanServerGroupHelper$")
+	cmd.Env = append(os.Environ(), "NM_TEST_ORPHAN_GROUP=leader", "NM_TEST_ORPHAN_READY="+ready)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() { _ = cmd.Wait(); close(done) }()
+	t.Cleanup(func() {
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		<-done
+	})
+	child := 0
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if data, err := os.ReadFile(ready); err == nil {
+			child, _ = strconv.Atoi(string(data))
+			if child > 0 {
+				break
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if child == 0 {
+		t.Fatal("server child did not become ready")
+	}
+	if group, err := syscall.Getpgid(child); err != nil || group != cmd.Process.Pid {
+		t.Fatalf("child group=%d err=%v; want server group %d", group, err, cmd.Process.Pid)
+	}
+	started, err := processStartTime(cmd.Process.Pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := paths.WithRoot(t.TempDir())
+	if err := p.EnsureDirs(); err != nil {
+		t.Fatal(err)
+	}
+	path := writePIDRecord(t, p.ServerPIDsDir(), "opencode-child.json", agent.ServerPIDInfo{
+		PID: cmd.Process.Pid, Agent: "opencode", StartedAt: started,
+	})
+	reapOrphanedServers(p)
+	if !waitForPIDExit(child, 5*time.Second) {
+		t.Fatalf("child %d survived startup reaping after its leader exited", child)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("successful group reaping left its PID record: %v", err)
+	}
+}
+
+func TestOrphanServerGroupHelper(t *testing.T) {
+	switch os.Getenv("NM_TEST_ORPHAN_GROUP") {
+	case "leader":
+		cmd := exec.Command(os.Args[0], "-test.run=^TestOrphanServerGroupHelper$")
+		cmd.Env = append(os.Environ(), "NM_TEST_ORPHAN_GROUP=child")
+		cmd.Dir = filepath.Dir(os.Getenv("NM_TEST_ORPHAN_READY"))
+		if err := cmd.Run(); err != nil {
+			os.Exit(1)
+		}
+		os.Exit(0)
+	case "child":
+		signal.Ignore(syscall.SIGTERM)
+		if err := os.WriteFile(os.Getenv("NM_TEST_ORPHAN_READY"), []byte(strconv.Itoa(os.Getpid())), 0o600); err != nil {
+			os.Exit(1)
+		}
+		time.Sleep(time.Minute)
+		os.Exit(0)
 	}
 }

@@ -393,3 +393,65 @@ func TestExecutor_InterruptedPinSettlementOnlyAtEligibleGates(t *testing.T) {
 		}
 	}
 }
+
+func TestExecutor_RefusedFixKeepsInterruptedPin(t *testing.T) {
+	for _, reason := range []string{"unknown finding", "missing history", "unreadable findings", "exhausted budget"} {
+		t.Run(reason, func(t *testing.T) {
+			database, p, run, _ := setupTest(t)
+			dir := t.TempDir()
+			initGitRepo(t, dir)
+			ctx := context.Background()
+			head, err := git.HeadSHA(ctx, dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			prURL := "https://github.com/test/repo/pull/42"
+			run.PRURL = &prURL
+			if err := database.UpdateRunPRURL(run.ID, prURL); err != nil {
+				t.Fatal(err)
+			}
+			if err := database.UpdateRunPublication(run.ID, db.PushBinding{HeadSHA: head, TargetKind: "upstream", TargetFingerprint: "test", Ref: "refs/heads/feature"}); err != nil {
+				t.Fatal(err)
+			}
+			if err := custody.PreserveRecoveryHead(ctx, dir, run.ID, head); err != nil {
+				t.Fatal(err)
+			}
+			executor := NewExecutor(database, p, nil, nil, nil, nil)
+			executor.workDir = dir
+			parkForFix(t, database, executor, run)
+			stepID, roundID := executor.waitingStepResultID, executor.waitingRoundID
+			ids := []string{"review-1"}
+			switch reason {
+			case "unknown finding":
+				ids = []string{"unknown"}
+			case "missing history":
+				executor.waitingStepResultID = ""
+			case "unreadable findings":
+				executor.waitingFindings = "{"
+			case "exhausted budget":
+				if err := database.PinReviewMaxFixRounds(stepID, 1); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := database.InsertStepRound(stepID, 2, "user_fix", nil, nil, 0); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := executor.Respond(types.StepReview, types.ActionFix, ids); err == nil || !executor.waiting {
+				t.Fatalf("invalid fix changed the gate: err=%v waiting=%v", err, executor.waiting)
+			}
+			anchored, exists, err := git.DirectRefTarget(ctx, dir, custody.RecoveryRef(run.ID))
+			if err != nil || !exists || anchored != head {
+				t.Fatalf("refused fix changed custody: head=%q exists=%v err=%v", anchored, exists, err)
+			}
+			rounds, err := database.GetRoundsByStep(stepID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, round := range rounds {
+				if round.ID == roundID && round.SelectedFindingIDs != nil {
+					t.Fatal("refused fix persisted a finding selection")
+				}
+			}
+		})
+	}
+}

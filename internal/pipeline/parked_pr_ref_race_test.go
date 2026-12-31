@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/kunchenguid/no-mistakes/internal/custody"
+	"github.com/kunchenguid/no-mistakes/internal/db"
 	"github.com/kunchenguid/no-mistakes/internal/git"
 	"github.com/kunchenguid/no-mistakes/internal/scm"
 	"github.com/kunchenguid/no-mistakes/internal/testgit"
@@ -245,6 +246,12 @@ func TestExecutor_PublishedPinReportedAsFailedDoesNotStrandALaterRepair(t *testi
 	}
 	prURL := "https://github.com/test/repo/pull/42"
 	run.PRURL, run.LastPushedSHA = &prURL, &run.BaseSHA
+	if err := database.UpdateRunPRURL(run.ID, prURL); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.UpdateRunPublication(run.ID, db.PushBinding{HeadSHA: *run.LastPushedSHA, TargetKind: "upstream", TargetFingerprint: "test", Ref: "refs/heads/feature"}); err != nil {
+		t.Fatal(err)
+	}
 	realGit, err := testgit.RealGit()
 	if err != nil {
 		t.Fatal(err)

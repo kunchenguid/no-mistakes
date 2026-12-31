@@ -171,9 +171,6 @@ func stepCmdContext(sctx *pipeline.StepContext, ctx context.Context, name string
 	if env := pipelineCommandEnvironment(sctx); env != nil {
 		cmd.Env = env
 	}
-	if sctx.Run != nil {
-		cmd.Env = append(cmd.Environ(), runenv.RunIDVar+"="+sctx.Run.ID)
-	}
 	if missingFromPath {
 		cmd.Err = &exec.Error{Name: name, Err: exec.ErrNotFound}
 	}
@@ -248,6 +245,9 @@ func stepGitRunTree(sctx *pipeline.StepContext, args ...string) (string, error) 
 func stepGitRunTreeWithEnv(sctx *pipeline.StepContext, configure func(*exec.Cmd), extraEnv []string, args ...string) (string, error) {
 	cmd := stepCmd(sctx, "git", args...)
 	cmd.Env = append(git.NonInteractiveEnvFrom(git.ApplyCommitIdentity(sctx.Ctx, cmd.Env), sctx.WorkDir), extraEnv...)
+	if sctx.Run != nil {
+		cmd.Env = append(cmd.Env, runenv.RunIDVar+"="+sctx.Run.ID)
+	}
 	// OutputShellCommand never fills ExitError.Stderr, so capture it here.
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr

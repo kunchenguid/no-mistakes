@@ -23,8 +23,10 @@ func terminateOrphanProcessGroup(pid int) error {
 	}
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
-		if alive, _ := processRunning(pid); !alive {
+		if err := syscall.Kill(-pgid, 0); errors.Is(err, syscall.ESRCH) {
 			return nil
+		} else if err != nil {
+			return fmt.Errorf("check pgid %d: %w", pgid, err)
 		}
 		time.Sleep(100 * time.Millisecond)
 	}

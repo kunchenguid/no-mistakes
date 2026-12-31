@@ -312,7 +312,7 @@ The ID of the run that started a subprocess.
 
 |         |                                                         |
 | ------- | ------------------------------------------------------- |
-| Type    | run ID, set for the agents and commands of a run        |
+| Type    | run ID, set for process-group-tracked agents and commands        |
 | Default | injected; not a daemon-wide setting                     |
 
 The daemon uses this variable when starting a command to record its process group for the run; it never reads other processes' environments. See [the cleanup checks and their limits](/no-mistakes/concepts/daemon/#what-it-does). It selects nothing and authorizes nothing, so do not set it.

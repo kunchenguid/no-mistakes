@@ -421,18 +421,8 @@ func (e *Executor) RespondWithOverrides(step types.StepName, action types.Approv
 		}
 		response.approvalOverride = unresolved
 	}
-	// Every response but an abort lets the run continue, and a later step can
-	// rewrite the head.
-	if action != types.ActionAbort {
-		if err := e.settleInterruptedPin(e.waitingRun, step); err != nil {
-			e.mu.Unlock()
-			return RespondDispositions{}, &RespondRefusal{
-				Message: fmt.Sprintf("cannot %s %s: %v", action, step, err),
-				Help:    "The gate is still parked and nothing was recorded: send the same response again when Git works, or abort the run.",
-			}
-		}
-	}
 	dispositions := RespondDispositions{}
+	previous := ""
 	if action == types.ActionFix {
 		// Validate against the parked gate while the mutex still holds it: the
 		// gate cannot be resolved by anything else in this window, so the
@@ -474,7 +464,6 @@ func (e *Executor) RespondWithOverrides(step types.StepName, action types.Approv
 		// the round would record the real finding as declined.
 		response.findingIDs = split.Fixed
 		response.ignoreFindingIDs = split.Ignored
-		previous := ""
 		for _, round := range rounds {
 			if round.ID != e.waitingRoundID || !humanDecidedRound(round) || round.SelectedFindingIDs == nil {
 				continue
@@ -499,15 +488,28 @@ func (e *Executor) RespondWithOverrides(step types.StepName, action types.Approv
 		// under fixed and not also under kept.
 		var restoredGateIDs []string
 		response, restoredGateIDs = restorePendingDecision(response, previous, e.waitingFindings)
-		if err := e.persistResponseDecision(step, response, previous); err != nil {
-			e.mu.Unlock()
-			return RespondDispositions{}, err
-		}
 		_, _, _, normalized := normalizeFixSelection(e.waitingFindings, response, step == types.StepReview)
 		// Fixed keeps gate order: a restored finding takes its place in the
 		// gate's own order rather than ahead of the ones the response named.
 		dispositions.Fixed = combineSelectedFindingIDs(idsInPayloadOrder(response.findingIDs, findingIDsInPayloadOrder(e.waitingFindings)), normalized)
 		dispositions.Kept = excludeFindingIDs(split.Kept, restoredGateIDs)
+	}
+	// Every response but an abort lets the run continue, and a later step can
+	// rewrite the head.
+	if action != types.ActionAbort {
+		if err := e.settleInterruptedPin(e.waitingRun, step); err != nil {
+			e.mu.Unlock()
+			return RespondDispositions{}, &RespondRefusal{
+				Message: fmt.Sprintf("cannot %s %s: %v", action, step, err),
+				Help:    "The gate is still parked and nothing was recorded: send the same response again when Git works, or abort the run.",
+			}
+		}
+	}
+	if action == types.ActionFix {
+		if err := e.persistResponseDecision(step, response, previous); err != nil {
+			e.mu.Unlock()
+			return RespondDispositions{}, err
+		}
 	}
 	if action != types.ActionFix && e.db != nil && e.waitingStepResultID != "" {
 		if err := e.db.SetStepResponseOrigin(e.waitingStepResultID, option.Origin); err != nil {
