@@ -752,8 +752,10 @@ func (e *MissingObjectsError) Unwrap() error {
 
 // PrefetchMissingObjects fetches every object reachable from revision that a
 // partial clone does not have locally. It sends the complete missing-object
-// list through one git cat-file --batch-check invocation, which asks the
-// promisor remote for the batch, then verifies that no object remains missing.
+// list through one git cat-file --batch-check invocation with
+// GIT_NO_LAZY_FETCH=0, so an ambient disable cannot suppress the lazy fetch,
+// and discards its stdout while asking the promisor remote for the batch. It
+// then verifies that no object remains missing.
 //
 // A returned MissingObjectsError means the submission cannot reach the gate:
 // the caller must refuse before changing gate state and show its recovery
@@ -825,8 +827,10 @@ func prefetchMissingObjects(ctx context.Context, dir, revision string, list miss
 
 // hasPartialCloneConfig reports whether dir is a partial clone or configures a
 // promisor remote according to Git's effective config, including included and
-// active worktree config files. Full clones have neither, so they can skip the
-// reachable object walk entirely.
+// active worktree config files. Every collected promisor boolean is validated
+// before returning, so an invalid value fails closed even when
+// extensions.partialClone is set. Full clones have neither, so they can skip
+// the reachable object walk entirely.
 func hasPartialCloneConfig(ctx context.Context, dir string) (bool, error) {
 	out, err := RunRaw(ctx, dir, "config", "--null", "--list")
 	if err != nil {
