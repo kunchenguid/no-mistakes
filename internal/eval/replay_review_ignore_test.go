@@ -9,6 +9,12 @@ import (
 )
 
 func TestReplayConfigPreservesTrustedReviewIgnores(t *testing.T) {
+	localRoot := t.TempDir()
+	t.Setenv("NM_HOME", localRoot)
+	localConfig := filepath.Join(localRoot, "config.yaml")
+	if err := os.WriteFile(localConfig, []byte("agent_env_scrub: {enabled: true, variables: [GH_TOKEN]}"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	ctx := context.Background()
 	workDir := t.TempDir()
 	mustGit(t, ctx, workDir, "init")
@@ -43,6 +49,28 @@ func TestReplayConfigPreservesTrustedReviewIgnores(t *testing.T) {
 	}
 	if !slices.Equal(cfg.IgnorePatterns, []string{"*"}) || !slices.Equal(cfg.TrustedIgnorePatterns, []string{"vendor/**"}) {
 		t.Fatalf("replay lost ignore provenance: pushed=%v trusted=%v", cfg.IgnorePatterns, cfg.TrustedIgnorePatterns)
+	}
+	if !slices.Equal(cfg.AgentEnvScrub, []string{"GH_TOKEN"}) {
+		t.Fatalf("replay lost current scrub policy: %v", cfg.AgentEnvScrub)
+	}
+	if err := os.WriteFile(localConfig, []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "global.yaml"), []byte("agent_env_scrub: {enabled: true}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err = replayConfig(ctx, c, workDir)
+	if err != nil || len(cfg.AgentEnvScrub) != 0 {
+		t.Fatalf("replay used captured scrub policy: %v", err)
+	}
+	if err := os.WriteFile(localConfig, []byte("agent_env_scrub: null"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := replayConfig(ctx, c, workDir); err == nil {
+		t.Fatal("replay accepted invalid local policy")
+	}
+	if err := os.WriteFile(localConfig, []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
 	}
 	c.TrustedConfigSHA = "missing-trusted-ref"
 	if _, err := replayConfig(ctx, c, workDir); err == nil {

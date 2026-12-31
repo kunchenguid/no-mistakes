@@ -13,6 +13,7 @@ func TestMain(m *testing.M) {
 		panic(err)
 	}
 	os.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(globalConfigDir, "gitconfig"))
+	os.Setenv("NM_HOME", filepath.Join(globalConfigDir, "nmhome"))
 	code := m.Run()
 	os.RemoveAll(globalConfigDir)
 	os.Exit(code)

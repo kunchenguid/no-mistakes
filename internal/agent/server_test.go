@@ -3,6 +3,7 @@ package agent
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -26,7 +27,7 @@ func TestStartServerWithPort_DetectsEarlyExit(t *testing.T) {
 	}
 
 	start := time.Now()
-	srv, err := startServerWithPort(context.Background(), "test", bin, nil, t.TempDir(), "/healthcheck", 1, runenv.Overlay{})
+	srv, err := startServerWithPort(context.Background(), "test", bin, nil, t.TempDir(), "/healthcheck", 1, newSubprocessContext(runenv.Overlay{}, nil))
 	elapsed := time.Since(start)
 
 	if err == nil {
@@ -60,13 +61,13 @@ func TestStartServerWithPortAppliesForgeEnvironment(t *testing.T) {
 	t.Setenv("GITLAB_TOKEN", "ambient-must-not-leak")
 	t.Setenv(CompactAdviserDisableEnvVar, "0")
 
-	_, err := startServerWithPort(context.Background(), "test", bin, nil, dir, "/healthcheck", 1, runenv.Overlay{
+	_, err := startServerWithPort(context.Background(), "test", bin, nil, dir, "/healthcheck", 1, newSubprocessContext(runenv.Overlay{
 		Set: map[string]string{
 			"CAPTURE_FILE":    capture,
 			"GLAB_CONFIG_DIR": "/profiles/work",
 		},
 		Unset: []string{"GITLAB_TOKEN"},
-	})
+	}, nil))
 	if err == nil {
 		t.Fatal("expected fake server to exit")
 	}
@@ -76,6 +77,38 @@ func TestStartServerWithPortAppliesForgeEnvironment(t *testing.T) {
 	}
 	if got := strings.TrimSpace(string(data)); got != "config:/profiles/work token: disable:1" {
 		t.Fatalf("managed server environment = %q", got)
+	}
+}
+
+// TestStartServerWithPortAppliesEnvScrub spawns a managed server and observes
+// that agent_env_scrub removed the named variables from its environment, even
+// when the ambient environment, the run overlay, and the adapter's own extra
+// environment all carry them.
+func TestStartServerWithPortAppliesEnvScrub(t *testing.T) {
+	dir := t.TempDir()
+	capture := filepath.Join(dir, "env.txt")
+	bin, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SSH_AUTH_SOCK", "/run/user/ambient/agent.sock")
+
+	_, err = startServerWithPort(context.Background(), "test", bin, []string{"-test.run=^TestManagedServerEnvProbe$"}, dir, "/healthcheck", 1, newSubprocessContext(runenv.Overlay{
+		Set: map[string]string{
+			"CAPTURE_FILE":             capture,
+			"NM_TEST_SERVER_ENV_PROBE": "1",
+			"SSH_AGENT_PID":            "4242",
+		},
+	}, []string{"SSH_AUTH_SOCK", "SSH_AGENT_PID"}), []string{"SSH_AUTH_SOCK=/tmp/adapter.sock"})
+	if err == nil {
+		t.Fatal("expected fake server to exit")
+	}
+	data, readErr := os.ReadFile(capture)
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if got := strings.TrimSpace(string(data)); got != "sock:false pid:false gate:1" {
+		t.Fatalf("managed server environment = %q, want both ssh agent variables removed and the gate marker kept", got)
 	}
 }
 
@@ -180,7 +213,7 @@ func TestManagedServerOutputIsSeparatedFromLifecycleFailureSummary(t *testing.T)
 		t.TempDir(),
 		"/healthcheck",
 		1,
-		runenv.Overlay{},
+		newSubprocessContext(runenv.Overlay{}, nil),
 	)
 	if err == nil {
 		t.Fatal("expected managed server startup failure")
@@ -225,7 +258,7 @@ func TestStartServerWithPort_RemovesPIDFileOnEarlyExit(t *testing.T) {
 	SetServerPIDsDir(pidsDir)
 	t.Cleanup(func() { SetServerPIDsDir("") })
 
-	srv, err := startServerWithPort(context.Background(), "test", bin, nil, t.TempDir(), "/healthcheck", 1, runenv.Overlay{})
+	srv, err := startServerWithPort(context.Background(), "test", bin, nil, t.TempDir(), "/healthcheck", 1, newSubprocessContext(runenv.Overlay{}, nil))
 	if err == nil {
 		srv.shutdown()
 		t.Fatal("expected error when server exits before becoming healthy")
@@ -285,4 +318,17 @@ func TestManagedServerShutdown_RemovesPIDFile(t *testing.T) {
 	if _, err := os.Stat(pidFile); !os.IsNotExist(err) {
 		t.Errorf("pid file should be removed after shutdown, got err=%v", err)
 	}
+}
+
+func TestManagedServerEnvProbe(t *testing.T) {
+	if os.Getenv("NM_TEST_SERVER_ENV_PROBE") != "1" {
+		return
+	}
+	_, sock := os.LookupEnv("SSH_AUTH_SOCK")
+	_, pid := os.LookupEnv("SSH_AGENT_PID")
+	data := fmt.Sprintf("sock:%t pid:%t gate:%s", sock, pid, os.Getenv(GateRoleEnvVar))
+	if err := os.WriteFile(os.Getenv("CAPTURE_FILE"), []byte(data), 0600); err != nil {
+		os.Exit(2)
+	}
+	os.Exit(1)
 }

@@ -83,7 +83,7 @@ func (a *grokAgent) runOnce(ctx context.Context, opts RunOpts) (*Result, error) 
 	args := a.buildArgs(promptPath, opts.JSONSchema, resumeID)
 	cmd := exec.CommandContext(ctx, a.bin, args...)
 	cmd.Dir = opts.CWD
-	cmd.Env = append(a.gitSafeEnv(opts.CWD, opts.Env),
+	cmd.Env = a.gitSafeEnv(opts.CWD, opts.Env, []string{
 		"GROK_MEMORY=0",
 		"GROK_DISABLE_AUTOUPDATER=1",
 		"GROK_CLAUDE_SKILLS_ENABLED=false",
@@ -98,7 +98,7 @@ func (a *grokAgent) runOnce(ctx context.Context, opts RunOpts) (*Result, error) 
 		"GROK_CURSOR_MCPS_ENABLED=false",
 		"GROK_CURSOR_HOOKS_ENABLED=false",
 		"GROK_CURSOR_SESSIONS_ENABLED=false",
-	)
+	})
 	shellenv.ConfigureShellCommand(cmd)
 
 	var stderrBuf []byte

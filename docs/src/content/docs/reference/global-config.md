@@ -5,6 +5,8 @@ description: All fields for ~/.no-mistakes/config.yaml.
 
 Global configuration lives at `~/.no-mistakes/config.yaml`. Set `NM_HOME` to relocate the config directory.
 
+The file must contain a single YAML document. Additional documents, including empty ones after `---`, are rejected.
+
 ```yaml
 # ~/.no-mistakes/config.yaml
 
@@ -35,6 +37,10 @@ agent_args_override:
   codex:
     - -c
     - service_tier="priority"
+
+agent_env_scrub:
+  enabled: false
+  # variables: [SSH_AUTH_SOCK, SSH_AGENT_PID]
 
 ci_timeout: "168h"
 
@@ -606,6 +612,34 @@ agent_args_override:
 Do not put a model flag under `opencode` here: these flags go to `opencode serve`, which exits with usage on an unknown option. Use `agent_config.opencode.model` instead.
 
 For Codex, `service_tier` and reasoning effort tune different things: `service_tier` selects the speed or priority lane, while reasoning depth is what [`agent_config`](#agent_config)'s `effort` sets (as `-c model_reasoning_effort`). For immutable selection rules, see [per-run Pi profiles](#per-run-pi-profiles) and [reviewer profiles](#per-run-reviewer-profiles). For repeatable profiles, use separately initialized `NM_HOME` directories; each has its own `config.yaml` and no-mistakes state.
+
+### agent_env_scrub
+
+Optional and off by default. Removes named environment variables from every agent subprocess, for every agent and in every step: native agent CLIs, ACP targets through acpx, managed agent servers (OpenCode, Rovo Dev), and version probes. Every shell and child process the agent starts inherits the reduced environment.
+
+```yaml
+agent_env_scrub:
+  enabled: true
+  # variables: [SSH_AUTH_SOCK, SSH_AGENT_PID]
+```
+
+|           |                                                |
+| --------- | ---------------------------------------------- |
+| Type      | `enabled: bool`, `variables: []string`         |
+| Default   | Off. When enabled with no `variables`: `SSH_AUTH_SOCK`, `SSH_AGENT_PID` |
+
+- With `enabled: true` and no `variables` list, it removes `SSH_AUTH_SOCK` and `SSH_AGENT_PID`. This removes ambient environment-based access to your ssh agent; SSH config can still select a socket through `IdentityAgent`.
+- A `variables` list replaces the default list. To keep the ssh agent variables removed, name them too.
+- Removal happens after the run's [forge profile](#forge_profiles) environment, the non-interactive Git settings, and each adapter's own additions, so none of them can put a removed variable back. On Windows, names match without regard to case, and `SystemRoot` is refused because process startup restores it.
+- It fails closed. The global config is refused, and no run starts, when `variables` is set without `enabled: true`, when `enabled: true` comes with an empty list, when the block or its fields have invalid types (including null), when a name is not a variable name (letters, digits, and `_`, not starting with a digit), or when a name is reserved for no-mistakes subprocess settings. Reserved names are `NM_HOME` (so an agent's own no-mistakes calls reach the daemon that started it, not the default instance), `NO_MISTAKES_GATE`, `COMPACT_ADVISER_DISABLE`, `GIT_EDITOR`, `GIT_SEQUENCE_EDITOR`, `GIT_TERMINAL_PROMPT`, `GIT_OPTIONAL_LOCKS`, `BASH_DEFAULT_TIMEOUT_MS`, `BASH_MAX_TIMEOUT_MS`, `PWD`, `GROK_MEMORY`, `GROK_DISABLE_AUTOUPDATER`, `OPENCODE_PASSWORD`, `OPENCODE_SERVER_PASSWORD`, and all twelve Grok compatibility switches: `GROK_CLAUDE_` and `GROK_CURSOR_` followed by `SKILLS_ENABLED`, `RULES_ENABLED`, `AGENTS_ENABLED`, `MCPS_ENABLED`, `HOOKS_ENABLED`, or `SESSIONS_ENABLED`.
+- Agent construction also refuses names set by the run environment. This includes `GH_TOKEN`, `GH_ENTERPRISE_TOKEN`, `GH_CONFIG_DIR`, and `GLAB_CONFIG_DIR` when a forge profile sets them, so removing a selected identity cannot fall back to another account. Eval replay uses the current machine's global scrub policy in place of the captured policy and fails if the local global config cannot be loaded.
+- `agent_env_scrub` is read from the global config only. Repository config, including the pushed branch's `.no-mistakes.yaml`, can never set it or turn it off; a repository config that names it is refused.
+
+What it does not do:
+
+- It does not change the daemon's own Git, provider CLI, and plugin calls. Push, PR, and CI keep their credentials. It also does not change configured commands such as `commands.test`.
+- It is not a sandbox. It removes environment variables only. An agent can still read every file your user can read, including private key files in `~/.ssh` (a key without a passphrase stays usable) and credential stores such as gh's config directory or the system keychain. For a hard boundary, use OS-level isolation.
+- Work inside an agent that needs a removed variable loses it. For example, an agent's own `git fetch` over ssh loses ambient environment-based ssh agent access.
 
 ### forge_profiles
 

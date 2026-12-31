@@ -13,7 +13,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/kunchenguid/no-mistakes/internal/runenv"
 	"github.com/kunchenguid/no-mistakes/internal/shellenv"
 )
 
@@ -83,11 +82,11 @@ func getAvailablePort() (int, error) {
 // The process is not tied to ctx - it outlives individual Run calls and is stopped via shutdown().
 // ctx is only used for the health check timeout.
 // agentName tags the PID tracking file so crash-recovery can identify orphans.
-func startServerWithPort(ctx context.Context, agentName, bin string, args []string, cwd string, healthPath string, port int, environment runenv.Overlay, extraEnv ...[]string) (*managedServer, error) {
+func startServerWithPort(ctx context.Context, agentName, bin string, args []string, cwd string, healthPath string, port int, environment subprocessContext, extraEnv ...[]string) (*managedServer, error) {
 	return startServerWithOptions(ctx, agentName, bin, args, cwd, healthPath, port, environment, managedServerOptions{}, extraEnv...)
 }
 
-func startServerWithOptions(ctx context.Context, agentName, bin string, args []string, cwd string, healthPath string, port int, environment runenv.Overlay, options managedServerOptions, extraEnv ...[]string) (*managedServer, error) {
+func startServerWithOptions(ctx context.Context, agentName, bin string, args []string, cwd string, healthPath string, port int, environment subprocessContext, options managedServerOptions, extraEnv ...[]string) (*managedServer, error) {
 	cmd := exec.Command(bin, args...)
 	cmd.Dir = cwd
 	cmd.Stdin = nil
@@ -99,7 +98,7 @@ func startServerWithOptions(ctx context.Context, agentName, bin string, args []s
 			return nil, fmt.Errorf("create server stdin lease: %w", err)
 		}
 	}
-	cmd.Env = gitSafeEnvWithOverlay(cwd, environment, extraEnv...)
+	cmd.Env = environment.gitSafeEnv(cwd, extraEnv...)
 	out := currentManagedServerOutput()
 	cmd.Stdout = out // server stdout goes to the configured sink for debugging
 	cmd.Stderr = out

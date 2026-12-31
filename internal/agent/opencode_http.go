@@ -46,7 +46,7 @@ func (a *opencodeAgent) ensureServer(ctx context.Context, cwd string, env []stri
 		// the environment, and shuts down when our parent-owned pipe closes.
 		env = append(append([]string(nil), env...), "OPENCODE_PASSWORD="+password, "OPENCODE_SERVER_PASSWORD="+password)
 	}
-	srv, err := startServerWithOptions(ctx, "opencode", a.bin, args, cwd, health, port, a.overlay(), options, env)
+	srv, err := startServerWithOptions(ctx, "opencode", a.bin, args, cwd, health, port, a.subprocessContext, options, env)
 	if err != nil {
 		return "", fmt.Errorf("opencode server: %w", err)
 	}

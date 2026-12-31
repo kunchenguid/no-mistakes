@@ -97,7 +97,7 @@ func (a *rovodevAgent) ensureServer(ctx context.Context, cwd string, env []strin
 		return "", fmt.Errorf("rovodev port: %w", err)
 	}
 	args := buildRovodevServeArgs(a.bin, a.extraArgs, port)
-	srv, err := startServerWithPort(ctx, "rovodev", a.bin, args, cwd, "/healthcheck", port, a.overlay(), env)
+	srv, err := startServerWithPort(ctx, "rovodev", a.bin, args, cwd, "/healthcheck", port, a.subprocessContext, env)
 	if err != nil {
 		return "", fmt.Errorf("rovodev server: %w", err)
 	}

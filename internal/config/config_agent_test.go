@@ -384,7 +384,7 @@ func TestResolveAgent_AutoSkipsMissingOverrideAndFallsBack(t *testing.T) {
 func TestResolveAgent_AutoSkipsRovoDevWithoutSubcommand(t *testing.T) {
 	cfg := &Config{Agent: types.AgentAuto}
 	originalProbe := probeRovoDevSupport
-	probeRovoDevSupport = func(_ context.Context, bin string) (bool, error) {
+	probeRovoDevSupport = func(_ context.Context, bin string, _ []string) (bool, error) {
 		if bin != "/usr/bin/acli" {
 			t.Fatalf("unexpected rovodev probe for %q", bin)
 		}
@@ -861,7 +861,7 @@ func TestResolveAgent_AutoPassesContextToRovoDevProbe(t *testing.T) {
 	originalProbe := probeRovoDevSupport
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	probeRovoDevSupport = func(ctx context.Context, bin string) (bool, error) {
+	probeRovoDevSupport = func(ctx context.Context, bin string, _ []string) (bool, error) {
 		if bin != "/usr/bin/acli" {
 			t.Fatalf("unexpected rovodev probe for %q", bin)
 		}
@@ -896,7 +896,7 @@ func TestResolveAgent_AutoPassesContextToRovoDevProbe(t *testing.T) {
 
 func TestResolveAgent_RovoCLISkipsRovoDevSubcommandProbe(t *testing.T) {
 	originalProbe := probeRovoDevSupport
-	probeRovoDevSupport = func(_ context.Context, bin string) (bool, error) {
+	probeRovoDevSupport = func(_ context.Context, bin string, _ []string) (bool, error) {
 		t.Fatalf("rovo has no rovodev subcommand to probe, got probe for %q", bin)
 		return false, nil
 	}

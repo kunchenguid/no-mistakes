@@ -5,6 +5,8 @@ description: All fields for .no-mistakes.yaml.
 
 Per-repo configuration lives in `.no-mistakes.yaml` at the root of your repository.
 
+The file must contain a single YAML document. Additional documents, including empty ones after `---`, are rejected. An empty file uses defaults.
+
 ## `push.external_publisher`
 
 Reserves branch publication for an external gate when any declared path exists in the exact commit proposed for publication. Unset preserves normal publication. This declaration is repository-only and read from the trusted default-branch configuration. A submitted branch cannot replace or remove it, even with `allow_repo_commands: true`.

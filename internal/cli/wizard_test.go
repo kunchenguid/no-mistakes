@@ -160,6 +160,7 @@ func TestWizardAgentSuggester_ForwardsACPRegistryOverrides(t *testing.T) {
 		&config.Config{
 			Agent:                "acp:local-gemini",
 			ACPRegistryOverrides: map[string]string{"local-gemini": "node /tmp/mock-acp.mjs"},
+			AgentEnvScrub:        []string{"SSH_AUTH_SOCK"},
 		},
 		"/tmp/repo",
 		func(context.Context, *config.Config) error { return nil },
@@ -172,6 +173,9 @@ func TestWizardAgentSuggester_ForwardsACPRegistryOverrides(t *testing.T) {
 
 	if err := suggester.ensure(context.Background()); err != nil {
 		t.Fatalf("ensure failed: %v", err)
+	}
+	if !reflect.DeepEqual(gotOpts.EnvScrub, []string{"SSH_AUTH_SOCK"}) {
+		t.Fatalf("scrub policy not forwarded: %v", gotOpts.EnvScrub)
 	}
 	if got := gotOpts.ACPRegistryOverrides["local-gemini"]; got != "node /tmp/mock-acp.mjs" {
 		t.Fatalf("ACPRegistryOverrides[local-gemini] = %q", got)
