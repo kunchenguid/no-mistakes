@@ -1223,6 +1223,31 @@ func (h *Host) actionsRerunTarget(link string) (runID, jobID string, ok bool) {
 // same-named genuine failure never inherits another check's infrastructure flag.
 func (h *Host) PreRunFailures(ctx context.Context, checks []scm.Check) ([]bool, error) {
 	result := make([]bool, len(checks))
+	h.eachCheckJob(ctx, checks, func(i int, job githubRunJob) {
+		result[i] = jobFailedAtSetup(job)
+	})
+	return result, nil
+}
+
+// FailedSteps names the first failed step of each check's Actions job. A step
+// whose failure the workflow tolerates (continue-on-error) concludes success,
+// so it is never named.
+func (h *Host) FailedSteps(ctx context.Context, checks []scm.Check) []string {
+	result := make([]string, len(checks))
+	h.eachCheckJob(ctx, checks, func(i int, job githubRunJob) {
+		for _, step := range job.Steps {
+			if strings.EqualFold(strings.TrimSpace(step.Conclusion), "failure") {
+				result[i] = strings.TrimSpace(step.Name)
+				return
+			}
+		}
+	})
+	return result
+}
+
+// eachCheckJob calls visit with the Actions job behind each check. A check
+// whose job cannot be resolved or read is skipped.
+func (h *Host) eachCheckJob(ctx context.Context, checks []scm.Check, visit func(i int, job githubRunJob)) {
 	// Cache each run's jobs so several checks from one run cost one API call.
 	runJobs := map[string][]githubRunJob{}
 	for i, check := range checks {
@@ -1235,12 +1260,10 @@ func (h *Host) PreRunFailures(ctx context.Context, checks []scm.Check) ([]bool, 
 			jobs = h.fetchRunJobs(ctx, runID)
 			runJobs[runID] = jobs
 		}
-		job, found := matchRunJob(jobs, jobID, check.Name)
-		if found && jobFailedAtSetup(job) {
-			result[i] = true
+		if job, found := matchRunJob(jobs, jobID, check.Name); found {
+			visit(i, job)
 		}
 	}
-	return result, nil
 }
 
 // runJobs reads a run's jobs (with their steps) from Actions, reporting both

@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -1623,6 +1624,31 @@ func TestPreRunFailures_FailsClosedOnUnreadableRun(t *testing.T) {
 	}
 	if len(infra) != 1 || infra[0] {
 		t.Fatalf("PreRunFailures = %v, want nothing flagged when the run is unreadable", infra)
+	}
+}
+
+func TestFailedSteps_NamesEachJobsFirstFailedStep(t *testing.T) {
+	t.Parallel()
+
+	// The factory answers one read of run 1, so both of its jobs must share it.
+	host := New(githubTestCmdFactory(map[string]githubTestResponse{
+		"gh run view 1 --repo test/repo --json jobs": {
+			stdout: `{"jobs":[` +
+				`{"databaseId":2,"name":"unit","conclusion":"failure","steps":[{"name":"Set up job","number":1,"conclusion":"success"},{"name":"Run tests","number":2,"conclusion":"failure"},{"name":"Upload logs","number":3,"conclusion":"failure"}]},` +
+				`{"databaseId":3,"name":"schema","conclusion":"failure","steps":[{"name":"Check schema","number":2,"conclusion":"failure"}]}` +
+				`]}` + "\n",
+		},
+		"gh run view 9 --repo test/repo --json jobs": {stderr: "HTTP 404\n", code: 1},
+	}), nil, "", "test/repo")
+
+	got := host.FailedSteps(context.Background(), []scm.Check{
+		{Name: "unit", Link: "https://github.com/test/repo/actions/runs/1/job/2"},
+		{Name: "gone", Link: "https://github.com/test/repo/actions/runs/9/job/4"},
+		{Name: "schema", Link: "https://github.com/test/repo/actions/runs/1/job/3"},
+		{Name: "external", Link: "https://ci.example/7"},
+	})
+	if want := []string{"Run tests", "", "Check schema", ""}; !slices.Equal(got, want) {
+		t.Errorf("FailedSteps = %q, want %q", got, want)
 	}
 }
 

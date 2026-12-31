@@ -587,6 +587,15 @@ type PreRunFailureDetector interface {
 	PreRunFailures(ctx context.Context, checks []Check) ([]bool, error)
 }
 
+// FailedStepHost names the step each failed check stopped at, from the
+// provider's own step-level conclusions. It is optional, and the CI step
+// consults it only under ci.failure_details.
+type FailedStepHost interface {
+	// FailedSteps returns a slice parallel to checks: entry i is the name of the
+	// first step that failed checks[i], or "" when the provider does not say.
+	FailedSteps(ctx context.Context, checks []Check) []string
+}
+
 // CheckRerunner re-runs the provider-side work behind a failed check without
 // changing the commit under test. It is deliberately a separate interface
 // rather than a Host method: a backend whose provider exposes no rerun

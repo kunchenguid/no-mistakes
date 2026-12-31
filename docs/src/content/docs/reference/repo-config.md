@@ -113,6 +113,7 @@ ci:
   revalidate_repairs: false
   review_bot_comments: on_failure # or: always
   review_bot_comments_early: false
+  failure_details: false
   rebase_behind: false
   carry_review_on_replay: false
   required_reviews: [] # opt in with: [coderabbit], [copilot], or both
@@ -1162,6 +1163,31 @@ Without it, a slow check holds back comments a bot posted long before. With it, 
 
 This value is read only from the trusted default-branch copy of this file, like the rest of the `ci` block.
 A value set here wins over the operator's own [`ci.review_bot_comments_early`](/no-mistakes/reference/global-config/#cireview_bot_comments_early), in both directions.
+
+### ci.failure_details
+
+Whether a failing CI check's finding also says where and why its job failed.
+
+| | |
+|---|---|
+| Type | `bool` |
+| Default | `false` |
+| Trust | Read only from the trusted default branch |
+
+```yaml
+ci:
+  failure_details: true
+```
+
+Without it, the finding carries the check's name, the provider's state, and the link. With it, the finding also names the failing step and quotes the line of the job log that best states the error, for example `CI check failing: test - provider reported failure - <link> - step "Run tests" - --- FAIL: TestParse (0.00s)`.
+
+- The step name comes from GitHub Actions' own step conclusions. Other providers report no step name, so their findings carry the error line only.
+- The error line comes from the same failed-log retrieval a CI repair uses, so it needs a provider that supports it. Terminal formatting is removed and the line is cut to 200 characters.
+- It costs one job read per workflow run and one failed-log retrieval each time failing checks reach a gate. A review bot's check is never read.
+- It changes the finding's text only. A step or log that cannot be read is left out, and the gate opens as it does without this setting.
+
+This value is read only from the trusted default-branch copy of this file, like the rest of the `ci` block.
+A value set here wins over the operator's own [`ci.failure_details`](/no-mistakes/reference/global-config/#cifailure_details), in both directions.
 
 ### ci.rebase_behind
 

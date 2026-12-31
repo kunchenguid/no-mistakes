@@ -1,0 +1,169 @@
+package steps
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+	"unicode/utf8"
+
+	"github.com/kunchenguid/no-mistakes/internal/config"
+	"github.com/kunchenguid/no-mistakes/internal/db"
+	"github.com/kunchenguid/no-mistakes/internal/pipeline"
+	"github.com/kunchenguid/no-mistakes/internal/scm"
+)
+
+// fakeFailureHost answers the two optional reads ci.failure_details makes and
+// counts them. The embedded nil scm.Host panics on any other provider call.
+type fakeFailureHost struct {
+	scm.Host
+	steps     map[string]string
+	logs      map[string]scm.FailedCheckLog
+	logsErr   error
+	asked     []string
+	stepReads int
+	logReads  int
+}
+
+func (h *fakeFailureHost) Capabilities() scm.Capabilities {
+	return scm.Capabilities{FailedCheckLogs: true}
+}
+
+func (h *fakeFailureHost) FailedSteps(_ context.Context, checks []scm.Check) []string {
+	h.stepReads++
+	out := make([]string, len(checks))
+	for i, check := range checks {
+		out[i] = h.steps[check.ProviderID]
+	}
+	return out
+}
+
+func (h *fakeFailureHost) FetchFailedCheckTargetLogs(_ context.Context, _ *scm.PR, _, _ string, targets []scm.CheckTarget) ([]scm.FailedCheckLog, error) {
+	h.logReads++
+	if h.logsErr != nil {
+		return nil, h.logsErr
+	}
+	out := make([]scm.FailedCheckLog, len(targets))
+	for i, target := range targets {
+		h.asked = append(h.asked, target.Name)
+		out[i] = h.logs[target.ProviderID]
+	}
+	return out, nil
+}
+
+func failureDetailsContext(on bool) *pipeline.StepContext {
+	return &pipeline.StepContext{
+		Ctx:    context.Background(),
+		Run:    &db.Run{Branch: "feature", HeadSHA: "abc123"},
+		Config: &config.Config{CI: config.CI{FailureDetails: on}},
+		Log:    func(string) {},
+	}
+}
+
+func describeFailures(t *testing.T, host scm.Host, on bool, checks []scm.Check) []string {
+	t.Helper()
+	details, err := ciFailureDetails(failureDetailsContext(on), host, &scm.PR{Number: "42"}, checks)
+	if err != nil {
+		t.Fatalf("ciFailureDetails error = %v", err)
+	}
+	names := make([]string, 0, len(checks))
+	for _, check := range checks {
+		names = append(names, check.Name)
+	}
+	var descriptions []string
+	for _, item := range ciObservationFindings(ciIssues{checks: checks, failing: names, failureDetails: details}).Items {
+		descriptions = append(descriptions, item.Description)
+	}
+	return descriptions
+}
+
+func failedCheck(name, id string) scm.Check {
+	return scm.Check{Name: name, ProviderID: id, Bucket: scm.CheckBucketFail, State: "FAILURE", Link: "https://ci.example/" + id}
+}
+
+func TestCIFailureDetails_OffAddsNoReadAndKeepsTheDescription(t *testing.T) {
+	t.Parallel()
+	host := &fakeFailureHost{steps: map[string]string{"1": "Run tests"}}
+	got := describeFailures(t, host, false, []scm.Check{failedCheck("test", "1")})
+	if want := []string{"CI check failing: test - provider reported failure - https://ci.example/1"}; !slices.Equal(got, want) {
+		t.Errorf("descriptions = %q, want %q", got, want)
+	}
+	if host.stepReads != 0 || host.logReads != 0 {
+		t.Errorf("reads = %d steps, %d logs, want none", host.stepReads, host.logReads)
+	}
+}
+
+// Two same-named checks must each carry their own job's failure.
+func TestCIFailureDetails_NamesEachChecksOwnStepAndError(t *testing.T) {
+	t.Parallel()
+	host := &fakeFailureHost{
+		steps: map[string]string{"1": "Run tests", "2": "Check schema"},
+		logs: map[string]scm.FailedCheckLog{
+			"1": {Output: "test\tUNKNOWN STEP\t2026-12-31T18:09:46.1Z --- FAIL: TestParse (0.00s)\n"},
+			"2": {Output: "##[error]schema.json is out of date\n"},
+		},
+	}
+	got := describeFailures(t, host, true, []scm.Check{failedCheck("test", "1"), failedCheck("test", "2")})
+	want := []string{
+		`CI check failing: test - provider reported failure - https://ci.example/1 - step "Run tests" - --- FAIL: TestParse (0.00s)`,
+		`CI check failing: test - provider reported failure - https://ci.example/2 - step "Check schema" - schema.json is out of date`,
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("descriptions = %q\nwant %q", got, want)
+	}
+	if host.stepReads != 1 || host.logReads != 1 {
+		t.Errorf("reads = %d steps, %d logs, want one of each", host.stepReads, host.logReads)
+	}
+}
+
+func TestCIFailureDetails_UnreadableLogStillReportsTheCheck(t *testing.T) {
+	t.Parallel()
+	host := &fakeFailureHost{logsErr: errors.New("HTTP 502")}
+	got := describeFailures(t, host, true, []scm.Check{failedCheck("test", "1")})
+	if want := []string{"CI check failing: test - provider reported failure - https://ci.example/1"}; !slices.Equal(got, want) {
+		t.Errorf("descriptions = %q, want %q", got, want)
+	}
+}
+
+func TestCIFailureDetails_NeverReadsAReviewBotCheck(t *testing.T) {
+	t.Parallel()
+	bot := scm.Check{Name: "Greptile Review", ProviderID: "9", App: "greptile-apps", Bucket: scm.CheckBucketFail, State: "FAILURE"}
+	host := &fakeFailureHost{}
+	if _, err := ciFailureDetails(failureDetailsContext(true), host, nil, []scm.Check{bot}); err != nil {
+		t.Fatal(err)
+	}
+	if host.stepReads != 0 || host.logReads != 0 {
+		t.Errorf("reads = %d steps, %d logs for a review bot alone, want none", host.stepReads, host.logReads)
+	}
+	if _, err := ciFailureDetails(failureDetailsContext(true), host, nil, []scm.Check{bot, failedCheck("test", "1")}); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(host.asked, []string{"test"}) {
+		t.Errorf("logs requested for %q, want only the code check", host.asked)
+	}
+}
+
+func TestFirstCIErrorLine(t *testing.T) {
+	t.Parallel()
+	const gh = "test (core)\tUNKNOWN STEP\t2026-12-31T18:09:46.4451018Z "
+	for _, tc := range []struct{ name, log, want string }{
+		{"empty log", "", ""},
+		{"no error stated", gh + "PASS\n" + gh + "Post job cleanup.\n", ""},
+		{"cause wins over the exit line", gh + "    --- FAIL: TestA/sub (0.00s)\n" + gh + "FAIL\n" + gh + "##[error]Process completed with exit code 1.\n", "--- FAIL: TestA/sub (0.00s)"},
+		{"a passing test's error output does not hide the failure", gh + "error: refused\n" + gh + "--- PASS: TestA (0.00s)\n" + gh + "--- FAIL: TestB (0.00s)\n", "--- FAIL: TestB (0.00s)"},
+		{"exit line is the last resort", gh + "make: stopped\n" + gh + "##[error]Process completed with exit code 2.\n", "Process completed with exit code 2."},
+		{"colored compiler error with a position", gh + "\x1b[31msrc/a.ts:3:7 error TS2322: Type mismatch\x1b[0m\n", "src/a.ts:3:7 error TS2322: Type mismatch"},
+		{"rust error code", "error[E0308]: mismatched types\n", "error[E0308]: mismatched types"},
+		{"prose about errors is skipped", "0 errors found\nerror handling is enabled\nfailed: 0\nError: boom\n", "Error: boom"},
+		{"control characters become spaces", "Error: a\x00b\x07\n", "Error: a b"},
+	} {
+		if got := firstCIErrorLine(tc.log); got != tc.want {
+			t.Errorf("%s: firstCIErrorLine = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+	long := firstCIErrorLine("Error: " + strings.Repeat("é", 5000))
+	if n := utf8.RuneCountInString(long); n != ciFailureDetailMaxRunes || !utf8.ValidString(long) {
+		t.Errorf("long line kept %d runes (valid UTF-8: %t), want %d", n, utf8.ValidString(long), ciFailureDetailMaxRunes)
+	}
+}

@@ -788,6 +788,9 @@ func TestDefaultConfigYAML_MatchesGoDefaults(t *testing.T) {
 	if raw.CI.ReviewBotCommentsEarly == nil || *raw.CI.ReviewBotCommentsEarly != ciDefaults().ReviewBotCommentsEarly {
 		t.Errorf("YAML ci.review_bot_comments_early = %v, Go default = %t", raw.CI.ReviewBotCommentsEarly, ciDefaults().ReviewBotCommentsEarly)
 	}
+	if raw.CI.FailureDetails == nil || *raw.CI.FailureDetails != ciDefaults().FailureDetails {
+		t.Errorf("YAML ci.failure_details = %v, Go default = %t", raw.CI.FailureDetails, ciDefaults().FailureDetails)
+	}
 	if raw.CI.ReleaseAfterChecksPass == nil || *raw.CI.ReleaseAfterChecksPass != ciDefaults().ReleaseAfterChecksPass {
 		t.Errorf("YAML ci.release_after_checks_pass = %v, Go default = %t", raw.CI.ReleaseAfterChecksPass, ciDefaults().ReleaseAfterChecksPass)
 	}

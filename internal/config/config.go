@@ -865,6 +865,8 @@ type CIRaw struct {
 	// ReviewBotCommentsEarly is a pointer for the same reason as
 	// RevalidateRepairs: a repository must be able to opt back out.
 	ReviewBotCommentsEarly *bool `yaml:"review_bot_comments_early"`
+	// FailureDetails is a pointer for the same reason as RevalidateRepairs.
+	FailureDetails *bool `yaml:"failure_details"`
 	// RebaseBehind is a pointer for the same reason as RevalidateRepairs.
 	RebaseBehind *bool `yaml:"rebase_behind"`
 	// CarryReviewOnReplay is a pointer for the same reason as RevalidateRepairs.
@@ -961,6 +963,11 @@ type CI struct {
 	// own round once it completes. Opt-in because it changes when a round
 	// starts and costs one more provider read per poll while checks run.
 	ReviewBotCommentsEarly bool
+	// FailureDetails adds the failing step's name and the first error line of
+	// the job log to each failing-check finding. False (default) reports the
+	// check's name, state, and link only. Opt-in because it reads the failed
+	// job and its log from the provider before the gate opens.
+	FailureDetails bool
 	// RebaseBehind opts the CI monitor into rebasing a green GitHub PR that
 	// reports mergeStateStatus BEHIND (its base requires branches to be up to
 	// date) through the merge-conflict repair, which revalidates from Review.
@@ -2016,6 +2023,12 @@ ci:
   # ci.review_bot_comments_early on its own default branch overrides this
   # value.
   review_bot_comments_early: false
+  # Whether a failing CI check's finding also names the failing step (GitHub
+  # Actions) and quotes the first error line of the job log. Defaults to false.
+  # Set true to pay for one job read per workflow run and one failed-log
+  # retrieval each time failing checks reach a gate. A repository that sets
+  # ci.failure_details on its own default branch overrides this value.
+  failure_details: false
   # Whether the CI monitor rebases a green GitHub PR that GitHub reports BEHIND
   # because its base requires branches to be up to date. Defaults to false: the
   # PR reports checks-passed and waits for a human to bring it up to date. Set
@@ -4364,6 +4377,9 @@ func applyCIOverrides(dst *CI, src *CIRaw) {
 	}
 	if src.ReviewBotCommentsEarly != nil {
 		dst.ReviewBotCommentsEarly = *src.ReviewBotCommentsEarly
+	}
+	if src.FailureDetails != nil {
+		dst.FailureDetails = *src.FailureDetails
 	}
 	if src.RebaseBehind != nil {
 		dst.RebaseBehind = *src.RebaseBehind
