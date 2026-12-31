@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/kunchenguid/no-mistakes/internal/db"
 	"github.com/kunchenguid/no-mistakes/internal/git"
 )
 
@@ -40,6 +41,36 @@ func PreserveRecoveryAnchor(ctx context.Context, dir, ref, head string) error {
 		return fmt.Errorf("recovery anchor %s conflicts: existing commit %s, verified commit %s", ref, existing, head)
 	}
 	return nil
+}
+
+// AdvanceRecoveryHead is PreserveRecoveryHead for a run that can already have an
+// anchor from an interrupted parked-PR cancellation (db.Run.PushedToPR, issue
+// #1914). For any other run an existing anchor is foreign evidence. It moves the anchor in one compare-and-swap
+// and only to a commit that contains the anchored one, so a failure at any point
+// leaves the old anchor in place.
+func AdvanceRecoveryHead(ctx context.Context, dir, runID, head string) error {
+	preserveErr := PreserveRecoveryHead(ctx, dir, runID, head)
+	if preserveErr == nil {
+		return nil
+	}
+	ref := RecoveryRef(runID)
+	anchored, exists, err := git.DirectRefTarget(ctx, dir, ref)
+	if err != nil || !exists {
+		return preserveErr
+	}
+	if _, err := git.Run(ctx, dir, "merge-base", "--is-ancestor", anchored, head); err != nil {
+		return preserveErr
+	}
+	_, err = git.Run(ctx, dir, "update-ref", "--no-deref", ref, head, anchored)
+	return err
+}
+
+// PreserveTerminalHead anchors the head of an ending run.
+func PreserveTerminalHead(ctx context.Context, dir string, run *db.Run, head string) error {
+	if run.PushedToPR() {
+		return AdvanceRecoveryHead(ctx, dir, run.ID, head)
+	}
+	return PreserveRecoveryHead(ctx, dir, run.ID, head)
 }
 
 // RecoveryLocalRef keeps the operator's pre-recovery head reachable when a

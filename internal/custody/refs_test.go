@@ -123,3 +123,38 @@ func gitOutput(t *testing.T, dir string, args ...string) string {
 	}
 	return strings.TrimSpace(string(out))
 }
+
+func TestAdvanceRecoveryHead(t *testing.T) {
+	ctx := context.Background()
+	repo, first := recoveryTestRepo(t)
+	ref := RecoveryRef("run-1")
+	anchor := func() string { return gitOutput(t, repo, "rev-parse", ref) }
+
+	if err := AdvanceRecoveryHead(ctx, repo, "run-1", first); err != nil || anchor() != first {
+		t.Fatalf("create anchor: %v, at %s", err, anchor())
+	}
+	gitRun(t, repo, "commit", "--allow-empty", "-m", "second")
+	second := gitOutput(t, repo, "rev-parse", "HEAD")
+	lock := filepath.Join(repo, ".git", filepath.FromSlash(ref)+".lock")
+	if err := os.WriteFile(lock, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := AdvanceRecoveryHead(ctx, repo, "run-1", second); err == nil || anchor() != first {
+		t.Fatalf("a rejected write must keep the old anchor: %v, at %s", err, anchor())
+	}
+	if err := os.Remove(lock); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := AdvanceRecoveryHead(ctx, repo, "run-1", second); err != nil || anchor() != second {
+			t.Fatalf("advance to a descendant: %v, at %s", err, anchor())
+		}
+	}
+	if err := AdvanceRecoveryHead(ctx, repo, "run-1", first); err == nil || anchor() != second {
+		t.Fatalf("an anchor must never move to a commit that does not contain it: %v, at %s", err, anchor())
+	}
+	gitRun(t, repo, "symbolic-ref", RecoveryRef("run-2"), ref)
+	if err := AdvanceRecoveryHead(ctx, repo, "run-2", second); err == nil || !strings.Contains(err.Error(), "symbolic") {
+		t.Fatalf("a symbolic anchor must be refused: %v", err)
+	}
+}

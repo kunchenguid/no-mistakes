@@ -9,6 +9,11 @@ import (
 	"strings"
 )
 
+// RunIDVar marks every subprocess the daemon starts for a run with that run's
+// ID. Children inherit it, also after they leave their process group and lose
+// their parent, so internal/procreap can still attribute them to the run.
+const RunIDVar = "NO_MISTAKES_RUN_ID"
+
 // Overlay describes environment variables to set and remove for one run.
 // Set values take precedence when a key also appears in Unset.
 type Overlay struct {
@@ -26,6 +31,16 @@ func (o Overlay) Clone() Overlay {
 		}
 	}
 	return cloned
+}
+
+// ForRun returns a copy that also marks subprocesses with runID (see RunIDVar).
+func (o Overlay) ForRun(runID string) Overlay {
+	marked := o.Clone()
+	if marked.Set == nil {
+		marked.Set = map[string]string{}
+	}
+	marked.Set[RunIDVar] = runID
+	return marked
 }
 
 // Apply returns base with the overlay applied. A nil base uses the current

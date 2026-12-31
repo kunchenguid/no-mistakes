@@ -108,7 +108,7 @@ func (e *Executor) parkedGatePRObserver(step Step, sctx *StepContext, findingsJS
 		return nil
 	}
 	recorded, err := e.db.GetRun(sctx.Run.ID)
-	if err != nil || recorded == nil || recorded.LastPushedSHA == nil || strings.TrimSpace(*recorded.LastPushedSHA) == "" {
+	if err != nil || recorded == nil || !recorded.PushedToPR() {
 		return nil
 	}
 	for _, candidate := range e.steps {
@@ -165,7 +165,7 @@ func UnsavedWorktreeWork(ctx context.Context, dir string) error {
 // submodule of dir. Git reports a submodule's modified and untracked files in
 // the superproject's status, but never its ignored files. A submodule's own
 // repository goes away with the worktree, so a commit that no remote-tracking
-// branch contains is lost too, even when the superproject recorded it.
+// branch or tag contains is lost too, even when the superproject recorded it.
 func unsavedSubmoduleWork(ctx context.Context, dir string) error {
 	index, err := git.RunRaw(ctx, dir, "ls-files", "--stage", "-z")
 	if err != nil {
@@ -190,12 +190,12 @@ func unsavedSubmoduleWork(ctx context.Context, dir string) error {
 		if err := UnsavedWorktreeWork(ctx, module); err != nil {
 			return fmt.Errorf("in a submodule: %w", err)
 		}
-		unpublished, err := git.Run(ctx, module, "rev-list", "--max-count=1", "HEAD", "--branches", "--not", "--remotes")
+		unpublished, err := git.Run(ctx, module, "rev-list", "--max-count=1", "HEAD", "--branches", "--not", "--remotes", "--tags")
 		if err != nil {
 			return errors.New("could not read a submodule's commits")
 		}
 		if unpublished != "" {
-			return errors.New("a submodule has a commit that no remote-tracking branch contains")
+			return errors.New("a submodule has a commit that no remote-tracking branch or tag contains")
 		}
 	}
 	return nil
@@ -253,20 +253,24 @@ func (e *Executor) pinParkedRunHead(ctx context.Context, recorded *db.Run, head 
 	return nil
 }
 
-// releaseInterruptedPin removes the recovery ref that pinParkedRunHead wrote for
+// settleInterruptedPin removes the recovery ref that pinParkedRunHead wrote for
 // a cancellation that never completed: the daemon stopped before it was
 // recorded, or Git reported a failure after it published the ref. An active run
 // has no other recovery ref. Left in place, it would refuse the head of a later
-// repair. It removes the ref only while the worktree head contains its commit,
-// so the commit stays reachable; any other ref is evidence and stays.
-func (e *Executor) releaseInterruptedPin(ctx context.Context, run *db.Run) bool {
-	if run == nil || strings.TrimSpace(e.workDir) == "" {
-		return false
+// repair that rewrites the pinned commit, so a response that lets the run
+// continue is accepted only after this returns nil. It removes the ref only
+// while the worktree head contains its commit, so the commit stays reachable;
+// any other ref is evidence and stays.
+func (e *Executor) settleInterruptedPin(run *db.Run) error {
+	if run == nil || run.PRURL == nil || strings.TrimSpace(e.workDir) == "" {
+		return nil
 	}
+	ctx, cancel := context.WithTimeout(e.runContext(context.Background(), run.ID), terminalHeadTimeout)
+	defer cancel()
 	ref := custody.RecoveryRef(run.ID)
 	pinned, exists, err := git.DirectRefTarget(ctx, e.workDir, ref)
 	if err == nil && !exists {
-		return false
+		return nil
 	}
 	if err == nil {
 		_, err = git.Run(ctx, e.workDir, "merge-base", "--is-ancestor", pinned, "HEAD")
@@ -275,10 +279,10 @@ func (e *Executor) releaseInterruptedPin(ctx context.Context, run *db.Run) bool 
 		_, err = git.Run(ctx, e.workDir, "update-ref", "--no-deref", "-d", ref, pinned)
 	}
 	if err != nil {
-		slog.Warn("could not release the recovery ref of an interrupted cancellation; it can block preservation of a later repair", "run", run.ID, "ref", ref, "error", err)
-		return false
+		slog.Warn("could not release the recovery ref of an interrupted cancellation; the gate remains parked", "run", run.ID, "ref", ref, "error", err)
+		return fmt.Errorf("the recovery ref %s of an interrupted cancellation could not be verified and released", ref)
 	}
-	return true
+	return nil
 }
 
 // checkParkedGatePR reads the run's PR for a parked non-CI gate and claims the

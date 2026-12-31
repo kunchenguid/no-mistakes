@@ -218,10 +218,12 @@ func parseLsofCWD(out string) map[int]string {
 	return cwds
 }
 
-func lsofCWDs(pids []int) map[int]string {
+// lsofCWDs returns an error when the lookup as a whole failed, together with
+// what it did find. It leaves out a pid that is gone.
+func lsofCWDs(pids []int) (map[int]string, error) {
 	lsof, err := exec.LookPath("lsof")
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("read working directories: %w", err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), cwdLookupTimeout)
 	defer cancel()
@@ -233,6 +235,13 @@ func lsofCWDs(pids []int) map[int]string {
 	cmd.Env = cEnv()
 	// lsof exits nonzero when some of the pids are gone, which is expected
 	// while sweeping a dying tree; whatever it printed is still valid.
-	out, _ := cmd.Output()
-	return parseLsofCWD(string(out))
+	out, err := cmd.Output()
+	cwds := parseLsofCWD(string(out))
+	if ctx.Err() != nil {
+		return cwds, fmt.Errorf("read working directories: %w", ctx.Err())
+	}
+	if len(cwds) == 0 {
+		return nil, fmt.Errorf("lsof reported no working directory: %w", errors.Join(err, errors.New("empty result")))
+	}
+	return cwds, nil
 }

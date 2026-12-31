@@ -49,7 +49,7 @@ func (e *Executor) validateCoverageBinding(bindings []*ipc.CoverageBinding) (*db
 	if _, err := RetainedReviewCoverage(round, run, step.ID, trusted); err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(e.runContext(context.Background()), 5*time.Second)
+	ctx, cancel := context.WithTimeout(e.runContext(context.Background(), run.ID), 5*time.Second)
 	defer cancel()
 	head, err := git.HeadSHA(ctx, e.workDir)
 	if err != nil || head != b.HeadSHA {

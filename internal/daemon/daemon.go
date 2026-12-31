@@ -408,6 +408,9 @@ func writeDaemonPIDFile(path string, record daemonPIDFile) error {
 	return nil
 }
 
+// daemonCrashReason is the recorded error of a run that a daemon stop ended.
+const daemonCrashReason = "daemon crashed during execution"
+
 // recoverOnStartup cleans up after a previous daemon crash by marking stale
 // runs/steps as failed, killing orphaned managed-server subprocesses
 // (opencode, rovodev), and removing orphaned worktree directories. It also
@@ -456,7 +459,7 @@ func recoverOnStartup(d *db.DB, p *paths.Paths, mgr *RunManager, layout *worktre
 	preserveStaleRunHeads(d, p, preserved)
 
 	staleStarted := time.Now()
-	count, err := d.RecoverStaleRunsExcept("daemon crashed during execution", preserved)
+	count, err := d.RecoverStaleRunsExcept(daemonCrashReason, preserved)
 	if err != nil {
 		slog.Error("failed to recover stale runs", "error", err)
 		logStartupPhase("stale_runs", staleStarted, "failed", true)
@@ -561,7 +564,7 @@ func preserveRunHead(d *db.DB, workDir string, run *db.Run) (string, bool) {
 		published = *run.SubmittedHeadSHA
 	}
 	if head != published {
-		if err := custody.PreserveRecoveryHead(ctx, workDir, run.ID, head); err != nil {
+		if err := custody.PreserveTerminalHead(ctx, workDir, run, head); err != nil {
 			slog.Warn("failed to anchor managed worktree head before terminalization", "run", run.ID, "head", head, "error", err)
 			return "", false
 		}
@@ -959,7 +962,7 @@ func removableOrphanWorktree(d *db.DB, wt orphanWorktree, afterSweep bool) bool 
 		slog.Info("skipping worktree cleanup", "path", wt.dir, "reason", reason)
 		return false
 	}
-	if reason := parkedPRCancelCleanupReason(context.Background(), d, run, wt.dir, afterSweep); reason != "" {
+	if reason := parkedPRCancelCleanupReason(context.Background(), d, run, wt.gateDir, wt.dir, afterSweep); reason != "" {
 		slog.Info("skipping worktree cleanup", "path", wt.dir, "reason", reason)
 		return false
 	}
@@ -1062,7 +1065,13 @@ const parkedPRCleanupTimeout = 5 * time.Second
 
 var parkedPRWritersStopped = procreap.WorktreeIdle
 
-func parkedPRCancelCleanupReason(ctx context.Context, d *db.DB, run *db.Run, wtDir string, afterSweep bool) string {
+// parkedPRCancelCleanupReason names why the worktree of a run that ended after
+// its PR merged or closed at a parked gate must stay, or returns "". A daemon
+// stop can end such a run with only its recovery ref written (issue #1914), so
+// the ref itself identifies the interrupted cancellation. A crashed run that
+// pushed to its PR and holds a recovery ref for another reason gets the same
+// protection.
+func parkedPRCancelCleanupReason(ctx context.Context, d *db.DB, run *db.Run, gateDir, wtDir string, afterSweep bool) string {
 	if run == nil {
 		return ""
 	}
@@ -1083,14 +1092,37 @@ func parkedPRCancelCleanupReason(ctx context.Context, d *db.DB, run *db.Run, wtD
 			}
 		}
 	}
-	if !cancelled && !failed {
+	recorded := cancelled || failed
+	ended := run.Status == types.RunFailed || run.Status == types.RunCancelled
+	if !recorded && !(ended && run.PushedToPR()) {
 		return ""
 	}
 	if _, err := os.Stat(wtDir); errors.Is(err, os.ErrNotExist) {
 		return ""
 	}
+	pinned := ""
+	if !recorded {
+		refCtx, cancel := context.WithTimeout(ctx, parkedPRCleanupTimeout)
+		defer cancel()
+		target, exists, err := git.DirectRefTarget(refCtx, gateDir, custody.RecoveryRef(run.ID))
+		if err != nil {
+			return fmt.Sprintf("run %s has a recovery ref that could not be verified; preserving", run.ID)
+		}
+		if !exists {
+			return ""
+		}
+		if !headAnchored(refCtx, wtDir, target, *run.LastPushedSHA) {
+			return fmt.Sprintf("run %s has a worktree head that its recovery ref does not contain; preserving", run.ID)
+		}
+		// Only a crash leaves a cancellation unrecorded. Every other end was
+		// recorded after the gate was answered or aborted.
+		if run.Error == nil || *run.Error != daemonCrashReason {
+			return ""
+		}
+		pinned = target
+	}
 	if afterSweep {
-		if err := parkedPRWritersStopped(wtDir); err != nil {
+		if err := parkedPRWritersStopped(wtDir, run.ID); err != nil {
 			return fmt.Sprintf("run %s ended after its PR ended, but %v; preserving", run.ID, err)
 		}
 	}
@@ -1099,10 +1131,26 @@ func parkedPRCancelCleanupReason(ctx context.Context, d *db.DB, run *db.Run, wtD
 	if err := pipeline.UnsavedWorktreeWork(ctx, wtDir); err != nil {
 		return fmt.Sprintf("run %s ended after its PR ended, but %v; preserving", run.ID, err)
 	}
+	if pinned != "" {
+		if !headAnchored(ctx, wtDir, pinned, *run.LastPushedSHA) {
+			return fmt.Sprintf("run %s has a worktree head that its recovery ref does not contain; preserving", run.ID)
+		}
+		return ""
+	}
 	if head, err := git.HeadSHA(ctx, wtDir); err != nil || strings.TrimSpace(head) != run.HeadSHA {
 		return fmt.Sprintf("run %s ended after its PR ended, but its worktree head is not the preserved head %s; preserving", run.ID, run.HeadSHA)
 	}
 	return ""
+}
+
+// headAnchored reports whether the head of wtDir survives its removal: the
+// recovery ref contains it, or it was pushed.
+func headAnchored(ctx context.Context, wtDir, pinned, pushed string) bool {
+	head, err := git.HeadSHA(ctx, wtDir)
+	if err != nil {
+		return false
+	}
+	return head == pushed || isGitAncestor(ctx, wtDir, head, pinned)
 }
 
 type gateMigrationStats struct {

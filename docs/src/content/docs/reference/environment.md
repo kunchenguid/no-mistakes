@@ -306,6 +306,17 @@ Kill-switch injected into every pipeline agent subprocess so compact-adviser sta
 
 no-mistakes stamps `COMPACT_ADVISER_DISABLE=1` onto every spawned gate agent, including ACP aliases and managed agent servers that can load host plugins. Forge and profile overlays cannot drop the flag. The daemon process itself is unchanged; this is agent-child policy only, not a user-facing knob for the service environment.
 
+## `NO_MISTAKES_RUN_ID`
+
+The ID of the run that started a subprocess.
+
+|         |                                                         |
+| ------- | ------------------------------------------------------- |
+| Type    | run ID, set for the agents and commands of a run        |
+| Default | injected; not a daemon-wide setting                     |
+
+The daemon uses this variable to find a run's processes that left their process group. See [the cleanup checks and their limits](/no-mistakes/concepts/daemon/#what-it-does). It selects nothing and authorizes nothing, so do not set it.
+
 ## `NO_MISTAKES_UMAMI_HOST`
 
 Override the telemetry collection host.

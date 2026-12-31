@@ -14,6 +14,7 @@ import (
 
 	"github.com/kunchenguid/no-mistakes/internal/git"
 	"github.com/kunchenguid/no-mistakes/internal/pipeline"
+	"github.com/kunchenguid/no-mistakes/internal/runenv"
 	"github.com/kunchenguid/no-mistakes/internal/safeurl"
 	"github.com/kunchenguid/no-mistakes/internal/scm"
 	"github.com/kunchenguid/no-mistakes/internal/shellenv"
@@ -170,6 +171,9 @@ func stepCmdContext(sctx *pipeline.StepContext, ctx context.Context, name string
 	if env := pipelineCommandEnvironment(sctx); env != nil {
 		cmd.Env = env
 	}
+	if sctx.Run != nil {
+		cmd.Env = append(cmd.Environ(), runenv.RunIDVar+"="+sctx.Run.ID)
+	}
 	if missingFromPath {
 		cmd.Err = &exec.Error{Name: name, Err: exec.ErrNotFound}
 	}
@@ -188,7 +192,11 @@ func pipelineCommandEnvironment(sctx *pipeline.StepContext) []string {
 }
 
 func configuredCommandEnvironment(sctx *pipeline.StepContext) []string {
-	return git.SubprocessEnvironment(pipelineCommandEnvironment(sctx))
+	env := git.SubprocessEnvironment(pipelineCommandEnvironment(sctx))
+	if sctx.Run != nil {
+		env = append(env, runenv.RunIDVar+"="+sctx.Run.ID)
+	}
+	return env
 }
 
 // stepGitRun runs git with the StepContext's environment plus the standard

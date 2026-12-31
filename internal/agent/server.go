@@ -113,6 +113,7 @@ func startServerWithOptions(ctx context.Context, agentName, bin string, args []s
 		return nil, fmt.Errorf("start server %s: %w", bin, err)
 	}
 	shellenv.RaiseStepOOMScore(cmd.Process.Pid)
+	shellenv.RecordRunGroup(cmd)
 	slog.Info("managed agent server started", "agent", agentName, "pid", cmd.Process.Pid)
 
 	pidFile := writeServerPIDFile(currentServerPIDsDir(), ServerPIDInfo{

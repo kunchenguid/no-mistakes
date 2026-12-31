@@ -6,6 +6,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -243,7 +244,7 @@ func TestExecutor_PublishedPinReportedAsFailedDoesNotStrandALaterRepair(t *testi
 		t.Fatal(err)
 	}
 	prURL := "https://github.com/test/repo/pull/42"
-	run.PRURL = &prURL
+	run.PRURL, run.LastPushedSHA = &prURL, &run.BaseSHA
 	realGit, err := testgit.RealGit()
 	if err != nil {
 		t.Fatal(err)
@@ -265,13 +266,19 @@ func TestExecutor_PublishedPinReportedAsFailedDoesNotStrandALaterRepair(t *testi
 	if err == nil || claimed || !executor.waiting {
 		t.Fatalf("an unverified write must leave the gate parked: claimed=%v, error=%v", claimed, err)
 	}
+	parkForFix(t, database, executor, run)
+	if err := executor.Respond(types.StepReview, types.ActionFix, []string{"review-1"}); err == nil || !strings.Contains(err.Error(), "recovery ref") || !executor.waiting {
+		t.Fatalf("Respond() = %v, waiting = %v; a fix must not start while the recovery ref cannot be read", err, executor.waiting)
+	}
 	if err := os.Remove(failing); err != nil {
 		t.Fatal(err)
 	}
 	if anchored, exists, err := git.DirectRefTarget(ctx, dir, custody.RecoveryRef(run.ID)); err != nil || !exists || anchored != head {
 		t.Fatalf("the fixture must have published the ref: %q, exists=%v, err=%v", anchored, exists, err)
 	}
-	executor.approvalCh <- approvalResponse{action: types.ActionFix}
+	if err := executor.Respond(types.StepReview, types.ActionFix, []string{"review-1"}); err != nil {
+		t.Fatalf("the gate must accept the fix after Git works again: %v", err)
+	}
 	if _, _, err := executor.waitForApprovalOrReconcile(ctx, findingsParkStep{name: types.StepReview}, &StepContext{Run: run}, "", false); err != nil {
 		t.Fatal(err)
 	}
@@ -282,5 +289,48 @@ func TestExecutor_PublishedPinReportedAsFailedDoesNotStrandALaterRepair(t *testi
 	}
 	if !executor.preserveUnpublishedTerminalHead(ctx, run, later) {
 		t.Fatalf("the published ref at %s strands the later repair %s", head, later)
+	}
+}
+
+// TestExecutor_AdvancingThePinNeverLeavesTheRunWithoutAnAnchor: the run head
+// moved past the pinned commit, and Git rejects every ref write after the first
+// two. The pin must move in one step, so a failure can never leave neither
+// commit anchored.
+func TestExecutor_AdvancingThePinNeverLeavesTheRunWithoutAnAnchor(t *testing.T) {
+	database, p, run, _ := setupTest(t)
+	dir := t.TempDir()
+	initGitRepo(t, dir)
+	ctx := context.Background()
+	pinned, err := git.HeadSHA(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := custody.PreserveRecoveryHead(ctx, dir, run.ID, pinned); err != nil {
+		t.Fatal(err)
+	}
+	execGit(t, dir, "commit", "--allow-empty", "-m", "later repair")
+	later, err := git.HeadSHA(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	realGit, err := testgit.RealGit()
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	writes := filepath.Join(bin, "writes")
+	script := "#!/bin/sh\ncase \" $* \" in *' update-ref '*)\n printf x >> '" + writes + "'\n [ \"$(cat '" + writes + "')\" = xxx ] && exit 128\n ;; esac\nexec '" + realGit + "' \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	executor := NewExecutor(database, p, nil, nil, nil, nil)
+	executor.workDir = dir
+	prURL := "https://github.com/test/repo/pull/42"
+	run.PRURL, run.LastPushedSHA = &prURL, &run.BaseSHA
+	preserved := executor.preserveUnpublishedTerminalHead(ctx, run, later)
+	anchored, exists, err := git.DirectRefTarget(ctx, dir, custody.RecoveryRef(run.ID))
+	if err != nil || !exists || !preserved || anchored != later {
+		t.Fatalf("recovery ref = %q, exists=%v, preserved=%v, err=%v; want %s", anchored, exists, preserved, err, later)
 	}
 }

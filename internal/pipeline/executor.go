@@ -26,6 +26,7 @@ import (
 	"github.com/kunchenguid/no-mistakes/internal/paths"
 	"github.com/kunchenguid/no-mistakes/internal/quotarouting"
 	"github.com/kunchenguid/no-mistakes/internal/reviewqa"
+	"github.com/kunchenguid/no-mistakes/internal/runenv"
 	"github.com/kunchenguid/no-mistakes/internal/safeurl"
 	"github.com/kunchenguid/no-mistakes/internal/telemetry"
 	"github.com/kunchenguid/no-mistakes/internal/types"
@@ -134,6 +135,8 @@ type Executor struct {
 	// records the decision against it before the caller is told what was
 	// recorded, so an echo never claims a decision that is not durable.
 	waitingRoundID string
+	// waitingRun is the run parked at the gate.
+	waitingRun *db.Run
 
 	gateReconcileInterval time.Duration
 	gateReconcileTimeout  time.Duration
@@ -418,6 +421,17 @@ func (e *Executor) RespondWithOverrides(step types.StepName, action types.Approv
 		}
 		response.approvalOverride = unresolved
 	}
+	// Every response but an abort lets the run continue, and a later step can
+	// rewrite the head.
+	if action != types.ActionAbort {
+		if err := e.settleInterruptedPin(e.waitingRun); err != nil {
+			e.mu.Unlock()
+			return RespondDispositions{}, &RespondRefusal{
+				Message: fmt.Sprintf("cannot %s %s: %v", action, step, err),
+				Help:    "The gate is still parked and nothing was recorded: send the same response again when Git works, or abort the run.",
+			}
+		}
+	}
 	dispositions := RespondDispositions{}
 	if action == types.ActionFix {
 		// Validate against the parked gate while the mutex still holds it: the
@@ -550,7 +564,7 @@ func (e *Executor) roundsForFixValidation() ([]*db.StepRound, *RespondRefusal) {
 // the cause message is preserved as the run's error in the DB.
 func (e *Executor) Execute(ctx context.Context, run *db.Run, repo *db.Repo, workDir string) error {
 	e.workDir = workDir
-	ctx = e.runContext(ctx)
+	ctx = e.runContext(ctx, run.ID)
 	// Mark run as running. Route write failures through failRun so the
 	// in-memory lifecycle and subscriber stream still become terminal instead
 	// of leaving a silent pending run.
@@ -891,7 +905,7 @@ func ValidateRecoveredRun(database *db.DB, run *db.Run, steps []Step) error {
 // an error so startup recovery can fail the run rather than guessing.
 func (e *Executor) Resume(ctx context.Context, run *db.Run, repo *db.Repo, workDir string) error {
 	e.workDir = workDir
-	ctx = e.runContext(ctx)
+	ctx = e.runContext(ctx, run.ID)
 	if repo == nil {
 		return fmt.Errorf("recovered run has no repository")
 	}
@@ -995,6 +1009,7 @@ func (e *Executor) Resume(ctx context.Context, run *db.Run, repo *db.Repo, workD
 	e.waitingFindings = gate.findings
 	e.waitingStepResultID = gate.stepResult.ID
 	e.waitingRoundID = gate.lastRoundID
+	e.waitingRun = run
 	e.mu.Unlock()
 	e.emitStepEventWithFindingsAndError(
 		ipc.EventStepCompleted,
@@ -1183,10 +1198,12 @@ func (e *Executor) SetCommitIdentity(identity git.CommitIdentity) {
 	e.commitIdentity = &identity
 }
 
-func (e *Executor) runContext(ctx context.Context) context.Context {
+func (e *Executor) runContext(ctx context.Context, runID string) context.Context {
+	environment := runenv.Overlay{}
 	if e.forge != nil {
-		ctx = git.WithEnvironment(ctx, e.forge.Environment)
+		environment = e.forge.Environment
 	}
+	ctx = git.WithEnvironment(ctx, environment.ForRun(runID))
 	if e.commitIdentity != nil {
 		ctx = git.WithCommitIdentity(ctx, *e.commitIdentity)
 	}
@@ -1999,6 +2016,7 @@ rounds:
 			e.waitingFindings = effectiveFindings
 			e.waitingStepResultID = sr.ID
 			e.waitingRoundID = currentRoundID
+			e.waitingRun = run
 			e.mu.Unlock()
 
 			// Parking starts before the gate becomes observable. This includes the
@@ -2582,15 +2600,8 @@ func pluralize(n int, singular, plural string) string {
 // cancelled. Reconciliation runs synchronously under a bounded child context,
 // so no watcher goroutine can outlive approval, cancellation, or shutdown.
 // The caller must set e.waiting and e.waitingStep before calling this method.
-func (e *Executor) waitForApprovalOrReconcile(ctx context.Context, step Step, sctx *StepContext, findings string, immediate bool) (response approvalResponse, reconciled bool, err error) {
+func (e *Executor) waitForApprovalOrReconcile(ctx context.Context, step Step, sctx *StepContext, findings string, immediate bool) (approvalResponse, bool, error) {
 	defer func() {
-		// The run goes on, so a recovery ref that an interrupted parked-PR
-		// cancellation left must not refuse a later repair's head.
-		if err == nil && response.action != types.ActionAbort && sctx != nil && sctx.Run != nil && sctx.Run.PRURL != nil {
-			pinCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), terminalHeadTimeout)
-			e.releaseInterruptedPin(pinCtx, sctx.Run)
-			cancel()
-		}
 		e.mu.Lock()
 		e.waiting = false
 		e.waitingStep = ""
@@ -2636,6 +2647,10 @@ func (e *Executor) waitForApprovalOrReconcile(ctx context.Context, step Step, sc
 			// race guard reconciliation uses: an operator response that landed
 			// first wins.
 			if action, resume, err := e.resumeApprovalGate(ctx, step, sctx, findings); resume {
+				if e.settleInterruptedPin(sctx.Run) != nil {
+					timer.Reset(e.gateReconcileInterval)
+					continue
+				}
 				claimed, deferred := e.claimGateReconciliationGuarded()
 				if claimed {
 					return approvalResponse{action: action}, false, nil
@@ -2949,11 +2964,7 @@ func (e *Executor) preserveUnpublishedTerminalHead(ctx context.Context, run *db.
 	if head == published {
 		return true
 	}
-	err := custody.PreserveRecoveryHead(ctx, e.workDir, run.ID, head)
-	if err != nil && e.releaseInterruptedPin(ctx, run) {
-		err = custody.PreserveRecoveryHead(ctx, e.workDir, run.ID, head)
-	}
-	if err != nil {
+	if err := custody.PreserveTerminalHead(ctx, e.workDir, run, head); err != nil {
 		slog.Warn("failed to anchor unpublished terminal head", "run", run.ID, "head", head, "error", err)
 		return false
 	}

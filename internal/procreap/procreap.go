@@ -49,6 +49,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kunchenguid/no-mistakes/internal/shellenv"
 	"github.com/kunchenguid/no-mistakes/internal/worktrees"
 )
 
@@ -180,7 +181,11 @@ func Sweep(opts Options) ([]Victim, error) {
 		return nil, nil
 	}
 
-	cwds := processCWDsFunc(candidates)
+	cwds, err := processCWDsFunc(candidates)
+	if err != nil {
+		// Still end what was found; WorktreeIdle refuses on the same failure.
+		slog.Warn("working-directory scan failed; the process sweep may be incomplete", "error", err)
+	}
 	matchers := worktreeMatchers(opts)
 	var scopes []string
 	for _, scope := range opts.Scopes {
@@ -489,25 +494,60 @@ func signalVictim(v Victim, sig procSignal) {
 	}
 }
 
-var worktreeProcessStates = listProcessStates
+// seams, overridden in tests.
+var (
+	worktreeProcessStates = listProcessStates
+	runMarkedPIDsFunc     = runMarkedPIDs
+	runGroupsFunc         = shellenv.RunGroups
+)
 
-func WorktreeIdle(dir string) error {
+// WorktreeIdle returns an error unless every process that can be attributed to
+// the run has stopped: one whose working directory is in the worktree dir, one
+// that inherited the run's marker (runenv.RunIDVar), and a member or descendant
+// of a process group this daemon started for the run. The last two hold for a
+// process that works elsewhere, and a group member counts even when nothing else
+// about it can be read. A failed scan is an error too.
+//
+// An unreadable process without such a link does not count: it is not known to
+// belong to the run, and every system has some. That includes a process of the
+// run that dropped the marker, left its group, and lost its parent.
+func WorktreeIdle(dir, runID string) error {
+	unverified := errors.New("could not verify that worktree writers stopped")
 	procs, err := worktreeProcessStates()
 	if err != nil {
-		return errors.New("could not verify that worktree writers stopped")
+		return unverified
 	}
+	byPID := make(map[int]Process, len(procs))
 	var pids []int
 	for _, p := range procs {
+		byPID[p.PID] = Process{PID: p.PID, PPID: p.PPID, PGID: p.PGID}
 		if p.PID > 1 && !strings.HasPrefix(p.Stat, "Z") {
 			pids = append(pids, p.PID)
 		}
 	}
-	cwds := processCWDsFunc(pids)
+	cwds, err := processCWDsFunc(pids)
+	if err != nil {
+		return unverified
+	}
+	marked, err := runMarkedPIDsFunc(pids, runID)
+	if err != nil {
+		return unverified
+	}
+	owned := make(map[int]bool)
+	for _, pgid := range runGroupsFunc(runID) {
+		owned[pgid] = true
+		for pid := range liveDescendants(pgid, procs) {
+			owned[pid] = true
+		}
+	}
 	prefixes := pathPrefixes(dir)
+	protected := protectedPIDs(byPID)
 	for _, pid := range pids {
-		cwd, known := cwds[pid]
-		if known && strings.TrimSpace(cwd) != "" && underAny(prefixes, cwd) {
+		if cwd := cwds[pid]; strings.TrimSpace(cwd) != "" && underAny(prefixes, cwd) {
 			return errors.New("a process still has its working directory in the worktree")
+		}
+		if (marked[pid] || owned[pid]) && !protected[pid] {
+			return errors.New("a process that the run started is still alive")
 		}
 	}
 	return nil

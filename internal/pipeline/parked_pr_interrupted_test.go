@@ -10,10 +10,31 @@ import (
 	"time"
 
 	"github.com/kunchenguid/no-mistakes/internal/custody"
+	"github.com/kunchenguid/no-mistakes/internal/db"
 	"github.com/kunchenguid/no-mistakes/internal/git"
 	"github.com/kunchenguid/no-mistakes/internal/scm"
 	"github.com/kunchenguid/no-mistakes/internal/types"
 )
+
+// parkForFix parks executor at a Review gate that accepts a fix for review-1.
+func parkForFix(t *testing.T, database *db.DB, executor *Executor, run *db.Run) {
+	t.Helper()
+	step, err := database.InsertStepResult(run.ID, types.StepReview)
+	if err != nil {
+		t.Fatal(err)
+	}
+	findings := ordinaryParkFindings
+	round, err := database.InsertStepRound(step.ID, 1, "initial", &findings, nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	executor.waiting = true
+	executor.waitingStep = types.StepReview
+	executor.waitingFindings = findings
+	executor.waitingStepResultID = step.ID
+	executor.waitingRoundID = round.ID
+	executor.waitingRun = run
+}
 
 // TestExecutor_InterruptedParkedCancelDoesNotStrandALaterRepair: the recovery
 // ref is on disk, but no cancellation was recorded (the daemon stopped in
@@ -33,7 +54,7 @@ func TestExecutor_InterruptedParkedCancelDoesNotStrandALaterRepair(t *testing.T)
 			dir := t.TempDir()
 			initGitRepo(t, dir)
 			prURL := "https://github.com/test/repo/pull/42"
-			run.PRURL = &prURL
+			run.PRURL, run.LastPushedSHA = &prURL, &run.BaseSHA
 			ctx := context.Background()
 			pinned, err := git.HeadSHA(ctx, dir)
 			if err != nil {
@@ -45,9 +66,10 @@ func TestExecutor_InterruptedParkedCancelDoesNotStrandALaterRepair(t *testing.T)
 
 			executor := NewExecutor(database, p, nil, nil, nil, nil)
 			executor.workDir = dir
-			executor.waiting = true
-			executor.waitingStep = types.StepReview
-			executor.approvalCh <- approvalResponse{action: types.ActionFix}
+			parkForFix(t, database, executor, run)
+			if err := executor.Respond(types.StepReview, types.ActionFix, []string{"review-1"}); err != nil {
+				t.Fatal(err)
+			}
 			response, _, err := executor.waitForApprovalOrReconcile(ctx, findingsParkStep{name: types.StepReview}, &StepContext{Run: run}, "", false)
 			if err != nil || response.action != types.ActionFix {
 				t.Fatalf("wait = %+v, %v; want the fix response", response, err)
@@ -91,8 +113,11 @@ func TestExecutor_InterruptedPinKeepsEvidenceTheWorktreeDoesNotHold(t *testing.T
 	}
 	executor := NewExecutor(database, p, nil, nil, nil, nil)
 	executor.workDir = dir
-	if executor.releaseInterruptedPin(ctx, run) {
-		t.Fatal("released a commit the worktree head does not contain")
+	prURL := "https://github.com/test/repo/pull/42"
+	run.PRURL, run.LastPushedSHA = &prURL, &run.BaseSHA
+	parkForFix(t, database, executor, run)
+	if err := executor.Respond(types.StepReview, types.ActionFix, []string{"review-1"}); err == nil || !strings.Contains(err.Error(), "recovery ref") || !executor.waiting {
+		t.Fatalf("Respond() = %v, waiting = %v; a fix must not start over a commit the worktree head does not contain", err, executor.waiting)
 	}
 	if executor.preserveUnpublishedTerminalHead(ctx, run, head) {
 		t.Fatal("replaced a commit the worktree head does not contain")
@@ -243,6 +268,16 @@ func TestUnsavedWorktreeWork_Submodules(t *testing.T) {
 			writeTestFile(t, nested, "work.ignored", "partial work\n")
 		}},
 		{name: "unpublished commit recorded by the superproject", unsaved: true, prepare: func(t *testing.T, dir, module string) {
+			execGit(t, module, "commit", "--allow-empty", "-m", "local only")
+			execGit(t, dir, "commit", "-am", "move module")
+		}},
+		{name: "commit that only a tag contains", prepare: func(t *testing.T, dir, module string) {
+			execGit(t, module, "commit", "--allow-empty", "-m", "released")
+			execGit(t, module, "tag", "v1")
+			execGit(t, dir, "commit", "-am", "move module")
+		}},
+		{name: "commit after a tag", unsaved: true, prepare: func(t *testing.T, dir, module string) {
+			execGit(t, module, "tag", "v1")
 			execGit(t, module, "commit", "--allow-empty", "-m", "local only")
 			execGit(t, dir, "commit", "-am", "move module")
 		}},

@@ -185,6 +185,14 @@ func scanRun(row interface {
 	return nil
 }
 
+// PushedToPR reports whether this run published to the PR it holds. Only such a
+// run is cancelled when its PR ends at a parked gate, so only its recovery ref
+// can come from an interrupted cancellation.
+func (r *Run) PushedToPR() bool {
+	return r.PRURL != nil && strings.TrimSpace(*r.PRURL) != "" &&
+		r.LastPushedSHA != nil && strings.TrimSpace(*r.LastPushedSHA) != ""
+}
+
 // WorktreePath returns the recorded worktree directory of this run, or "" for
 // a run recorded before placement was durable. Callers resolve the empty case
 // through worktrees.RecordedDir rather than treating it as a path.

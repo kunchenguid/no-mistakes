@@ -166,7 +166,7 @@ func TestParkedPRCancelKeepsWorkWrittenAfterTheCleanCheck(t *testing.T) {
 				swept = true
 			}
 			wroteAfter := false
-			parkedPRWritersStopped = func(dir string) error {
+			parkedPRWritersStopped = func(dir, _ string) error {
 				if tc.writersUnknown {
 					return errors.New("writer shutdown unproven")
 				}
@@ -298,7 +298,7 @@ func TestParkedPRCleanupRechecksEachEntryPointAfterItsSweep(t *testing.T) {
 					}
 					swept = true
 				}
-				parkedPRWritersStopped = func(dir string) error {
+				parkedPRWritersStopped = func(dir, _ string) error {
 					if !swept || dir != wtDir {
 						t.Fatalf("writer check preceded its checkout's sweep: swept=%v, dir=%s", swept, dir)
 					}
@@ -354,7 +354,7 @@ func TestParkedPRRetentionPolicyDoesNotProbeWriters(t *testing.T) {
 	oldSweep, oldStopped := sweepRunWorktrees, parkedPRWritersStopped
 	t.Cleanup(func() { sweepRunWorktrees, parkedPRWritersStopped = oldSweep, oldStopped })
 	writerChecks, sweepTargets := 0, 0
-	parkedPRWritersStopped = func(string) error { writerChecks++; return errors.New("writer remains") }
+	parkedPRWritersStopped = func(string, string) error { writerChecks++; return errors.New("writer remains") }
 	sweepRunWorktrees = func(_ string, wts []procreap.Worktree, _ string) { sweepTargets += len(wts) }
 	policy, now := worktreeReapPolicy{}, time.Now()
 	if retained := retainedDefaultTreeRunIDs(d, p, policy, now); !retained[run.ID] {
@@ -405,7 +405,7 @@ func TestParkedPRCleanupKeepsWorkWhenStepsUnreadable(t *testing.T) {
 	}
 	reason := "daemon crashed during execution"
 	run := &db.Run{ID: "failed-run", Status: types.RunFailed, Error: &reason}
-	if refusal := parkedPRCancelCleanupReason(context.Background(), d, run, t.TempDir(), true); refusal == "" {
+	if refusal := parkedPRCancelCleanupReason(context.Background(), d, run, t.TempDir(), t.TempDir(), true); refusal == "" {
 		t.Fatal("an unreadable step history must retain the failed run's checkout")
 	}
 }

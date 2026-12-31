@@ -41,11 +41,11 @@ func TestParkedPRCleanupBoundsGitProbe(t *testing.T) {
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	original := parkedPRWritersStopped
 	t.Cleanup(func() { parkedPRWritersStopped = original })
-	parkedPRWritersStopped = func(string) error { return nil }
+	parkedPRWritersStopped = func(string, string) error { return nil }
 	reason := types.RunCancelReasonPRClosedWhileParked
 	run := &db.Run{ID: "test", Status: types.RunCancelled, Error: &reason}
 	done := make(chan string, 1)
-	go func() { done <- parkedPRCancelCleanupReason(context.Background(), d, run, bin, true) }()
+	go func() { done <- parkedPRCancelCleanupReason(context.Background(), d, run, bin, bin, true) }()
 	select {
 	case refusal := <-done:
 		if !strings.Contains(refusal, "could not read the worktree status") {

@@ -249,7 +249,7 @@ func (m *RunManager) prepareRecoveredRun(ctx context.Context, run *db.Run) (*rec
 	if _, err := m.db.RunCommitIdentity(run.ID); err != nil {
 		return nil, err
 	}
-	ag, _, err := newPipelineAgent(ctx, cfg, pipelineEvidenceRoot(m.paths, cfg, run), exec.LookPath, forgeEnvironment(forgeCtx), quotaRecord)
+	ag, _, err := newPipelineAgent(ctx, cfg, pipelineEvidenceRoot(m.paths, cfg, run), exec.LookPath, runEnvironment(forgeCtx, run.ID), quotaRecord)
 	if err != nil {
 		return nil, err
 	}
@@ -499,11 +499,12 @@ func newConfiguredAgent(ctx context.Context, cfg *config.Config, evidenceRoot st
 	return ag, record, nil
 }
 
-func forgeEnvironment(ctx *forgecontext.Context) runenv.Overlay {
+// runEnvironment is the overlay every agent of the run gets.
+func runEnvironment(ctx *forgecontext.Context, runID string) runenv.Overlay {
 	if ctx == nil {
-		return runenv.Overlay{}
+		return runenv.Overlay{}.ForRun(runID)
 	}
-	return ctx.Environment
+	return ctx.Environment.ForRun(runID)
 }
 
 func resolveGitPath(workDir, value string) string {
@@ -837,7 +838,7 @@ func (m *RunManager) removeRunWorktree(repoID, runID, gateDir, wtDir, reason str
 		slog.Warn("preserving run worktree", "run_id", runID, "path", wtDir, "reason", refusal)
 		return
 	}
-	if refusal := parkedPRCancelCleanupReason(context.Background(), m.db, run, wtDir, true); refusal != "" {
+	if refusal := parkedPRCancelCleanupReason(context.Background(), m.db, run, gateDir, wtDir, true); refusal != "" {
 		slog.Warn("preserving run worktree", "run_id", runID, "path", wtDir, "reason", refusal)
 		return
 	}
@@ -2309,7 +2310,7 @@ func (m *RunManager) startRunWithIntentSourceLocked(ctx context.Context, repo *d
 	// wires review-role routing plus the trusted-opt-out gate-neutralization
 	// fail-closed check. The quota-aware record is fresh-read here (a nil
 	// input) and persisted beside the gates pin below.
-	ag, quotaRecord, err := newPipelineAgent(ctx, cfg, pipelineEvidenceRoot(m.paths, cfg, run), exec.LookPath, forgeEnvironment(forgeCtx), nil)
+	ag, quotaRecord, err := newPipelineAgent(ctx, cfg, pipelineEvidenceRoot(m.paths, cfg, run), exec.LookPath, runEnvironment(forgeCtx, run.ID), nil)
 	if err != nil {
 		m.db.UpdateRunError(run.ID, err.Error())
 		trackStartFailure("create_agent")

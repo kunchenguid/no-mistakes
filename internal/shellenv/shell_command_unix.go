@@ -104,6 +104,7 @@ func StartShellCommand(cmd *exec.Cmd) error {
 	// cgroup OOM prefers this step over the daemon. Linux only; a no-op elsewhere.
 	if cmd.Process != nil {
 		RaiseStepOOMScore(cmd.Process.Pid)
+		RecordRunGroup(cmd)
 	}
 	return nil
 }
@@ -139,6 +140,7 @@ func TerminateShellCommandGroup(cmd *exec.Cmd) {
 	// Negative PID targets the whole group (Setpgid made the leader's PID the
 	// group ID). errors.Is(ESRCH) is the expected, benign "no survivors" case.
 	pgid := cmd.Process.Pid
+	defer forgetRunGroupIfGone(pgid)
 	if err := syscall.Kill(-pgid, syscall.SIGTERM); err != nil {
 		return
 	}
@@ -267,12 +269,16 @@ func shellCommandGroupPS(ctx context.Context, pgid int) ([]byte, error) {
 	return out, err
 }
 
+func groupGone(pgid int) bool {
+	return errors.Is(syscall.Kill(-pgid, 0), syscall.ESRCH)
+}
+
 // groupGoneWithin reports whether the process group emptied out before the
 // window elapsed.
 func groupGoneWithin(pgid int, window time.Duration) bool {
 	deadline := time.Now().Add(window)
 	for {
-		if errors.Is(syscall.Kill(-pgid, 0), syscall.ESRCH) {
+		if groupGone(pgid) {
 			return true
 		}
 		if !time.Now().Before(deadline) {
