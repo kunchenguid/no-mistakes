@@ -121,7 +121,8 @@ func TestReapOrphanedServers_SkipsWizardOwnedRecord(t *testing.T) {
 		}
 		return startedAt.Add(time.Second), nil
 	}
-	terminateOrphanProcessGroupFunc = func(pid int) error {
+	terminateOrphanProcessGroupFunc = func(info agent.ServerPIDInfo) error {
+		pid := info.PID
 		t.Fatalf("wizard-owned pid %d should not be terminated", pid)
 		return nil
 	}
@@ -177,7 +178,8 @@ func TestReapOrphanedServers_ReapsWizardOwnedRecordWhenOwnerPIDReused(t *testing
 		}
 	}
 	terminated := 0
-	terminateOrphanProcessGroupFunc = func(pid int) error {
+	terminateOrphanProcessGroupFunc = func(info agent.ServerPIDInfo) error {
+		pid := info.PID
 		if pid != 12345 {
 			t.Fatalf("unexpected pid %d", pid)
 		}

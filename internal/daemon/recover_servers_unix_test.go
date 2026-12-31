@@ -9,6 +9,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -174,7 +175,7 @@ func TestReapOrphanedServers_KeepsPIDFileWhenTerminateFails(t *testing.T) {
 	})
 
 	old := terminateOrphanProcessGroupFunc
-	terminateOrphanProcessGroupFunc = func(pid int) error {
+	terminateOrphanProcessGroupFunc = func(info agent.ServerPIDInfo) error {
 		return errors.New("boom")
 	}
 	t.Cleanup(func() { terminateOrphanProcessGroupFunc = old })
@@ -260,53 +261,101 @@ func TestReapOrphanedServers_ReapsWizardOwnedRecordWhenWizardGone(t *testing.T) 
 }
 
 func TestReapOrphanedServers_KillsChildAfterLeaderExits(t *testing.T) {
-	ready := filepath.Join(t.TempDir(), "child-pid")
-	cmd := exec.Command(os.Args[0], "-test.run=^TestOrphanServerGroupHelper$")
-	cmd.Env = append(os.Environ(), "NM_TEST_ORPHAN_GROUP=leader", "NM_TEST_ORPHAN_READY="+ready)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	done := make(chan struct{})
-	go func() { _ = cmd.Wait(); close(done) }()
-	t.Cleanup(func() {
-		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		<-done
-	})
-	child := 0
-	deadline := time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) {
-		if data, err := os.ReadFile(ready); err == nil {
-			child, _ = strconv.Atoi(string(data))
-			if child > 0 {
-				break
+	for _, mode := range []string{"live leader", "zombie leader", "identity changed before escalation"} {
+		t.Run(mode, func(t *testing.T) {
+			zombie := mode == "zombie leader"
+			ready := filepath.Join(t.TempDir(), "child-pid")
+			cmd := exec.Command(os.Args[0], "-test.run=^TestOrphanServerGroupHelper$")
+			cmd.Env = append(os.Environ(), "NM_TEST_ORPHAN_GROUP=leader", "NM_TEST_ORPHAN_READY="+ready)
+			cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
 			}
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	if child == 0 {
-		t.Fatal("server child did not become ready")
-	}
-	if group, err := syscall.Getpgid(child); err != nil || group != cmd.Process.Pid {
-		t.Fatalf("child group=%d err=%v; want server group %d", group, err, cmd.Process.Pid)
-	}
-	started, err := processStartTime(cmd.Process.Pid)
-	if err != nil {
-		t.Fatal(err)
-	}
-	p := paths.WithRoot(t.TempDir())
-	if err := p.EnsureDirs(); err != nil {
-		t.Fatal(err)
-	}
-	path := writePIDRecord(t, p.ServerPIDsDir(), "opencode-child.json", agent.ServerPIDInfo{
-		PID: cmd.Process.Pid, Agent: "opencode", StartedAt: started,
-	})
-	reapOrphanedServers(p)
-	if !waitForPIDExit(child, 5*time.Second) {
-		t.Fatalf("child %d survived startup reaping after its leader exited", child)
-	}
-	if _, err := os.Stat(path); !os.IsNotExist(err) {
-		t.Fatalf("successful group reaping left its PID record: %v", err)
+			done := make(chan struct{})
+			if !zombie {
+				go func() { _ = cmd.Wait(); close(done) }()
+			}
+			t.Cleanup(func() {
+				_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+				if zombie {
+					_ = cmd.Wait()
+				} else {
+					<-done
+				}
+			})
+			child := 0
+			deadline := time.Now().Add(10 * time.Second)
+			for time.Now().Before(deadline) {
+				if data, err := os.ReadFile(ready); err == nil {
+					child, _ = strconv.Atoi(string(data))
+					if child > 0 {
+						break
+					}
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			if child == 0 {
+				t.Fatal("server child did not become ready")
+			}
+			if group, err := syscall.Getpgid(child); err != nil || group != cmd.Process.Pid {
+				t.Fatalf("child group=%d err=%v; want server group %d", group, err, cmd.Process.Pid)
+			}
+			started, err := processStartTime(cmd.Process.Pid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			p := paths.WithRoot(t.TempDir())
+			if err := p.EnsureDirs(); err != nil {
+				t.Fatal(err)
+			}
+			path := writePIDRecord(t, p.ServerPIDsDir(), "opencode-child.json", agent.ServerPIDInfo{
+				PID: cmd.Process.Pid, Agent: "opencode", StartedAt: started,
+			})
+			if zombie {
+				if err := cmd.Process.Kill(); err != nil {
+					t.Fatal(err)
+				}
+				deadline := time.Now().Add(5 * time.Second)
+				for time.Now().Before(deadline) {
+					state, err := processState(cmd.Process.Pid)
+					if err == nil && strings.HasPrefix(state, "Z") {
+						break
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
+				if state, err := processState(cmd.Process.Pid); err != nil || !strings.HasPrefix(state, "Z") {
+					t.Fatalf("leader must be an identifiable zombie: state=%q err=%v", state, err)
+				}
+			}
+			if mode == "identity changed before escalation" {
+				original := processStartTimeFunc
+				t.Cleanup(func() { processStartTimeFunc = original })
+				checks := 0
+				processStartTimeFunc = func(pid int) (time.Time, error) {
+					checks++
+					if checks >= 3 {
+						return started.Add(time.Hour), nil
+					}
+					return original(pid)
+				}
+			}
+			reapOrphanedServers(p)
+			if mode == "identity changed before escalation" {
+				if alive, err := processRunning(child); err != nil || !alive {
+					t.Fatalf("unverified group was signalled after identity changed: alive=%v err=%v", alive, err)
+				}
+				if _, err := os.Stat(path); err != nil {
+					t.Fatalf("unresolved record was discarded: %v", err)
+				}
+				return
+			}
+			if !waitForPIDExit(child, 5*time.Second) {
+				t.Fatalf("child %d survived startup reaping after its leader exited", child)
+			}
+			if _, err := os.Stat(path); !os.IsNotExist(err) {
+				t.Fatalf("successful group reaping left its PID record: %v", err)
+			}
+		})
 	}
 }
 

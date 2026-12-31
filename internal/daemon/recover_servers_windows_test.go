@@ -4,6 +4,7 @@ package daemon
 
 import (
 	"errors"
+	"github.com/kunchenguid/no-mistakes/internal/agent"
 	"testing"
 )
 
@@ -27,7 +28,7 @@ func TestTerminateOrphanProcessGroup_IgnoresAlreadyExitedTaskkillRace(t *testing
 		processRunningFunc = oldRunning
 	})
 
-	if err := terminateOrphanProcessGroup(12345); err != nil {
+	if err := terminateOrphanProcessGroup(agent.ServerPIDInfo{PID: 12345}); err != nil {
 		t.Fatalf("terminateOrphanProcessGroup returned error: %v", err)
 	}
 }

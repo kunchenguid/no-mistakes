@@ -293,6 +293,31 @@ func TestUnsavedWorktreeWork_Submodules(t *testing.T) {
 			execGit(t, module, "commit", "--allow-empty", "-m", "local only")
 			execGit(t, dir, "commit", "-am", "move module")
 		}},
+		{name: "stashed repair", unsaved: true, prepare: func(t *testing.T, _, module string) {
+			writeTestFile(t, module, "repair.txt", "unfinished repair")
+			execGit(t, module, "stash", "push", "--include-untracked", "-m", "repair")
+		}},
+		{name: "older unpublished stash", unsaved: true, prepare: func(t *testing.T, _, module string) {
+			writeTestFile(t, module, "repair.txt", "older repair")
+			execGit(t, module, "stash", "push", "--include-untracked", "-m", "older")
+			writeTestFile(t, module, "repair.txt", "newer repair")
+			execGit(t, module, "stash", "push", "--include-untracked", "-m", "newer")
+			execGit(t, module, "push", "origin", "refs/stash:refs/heads/saved")
+		}},
+		{name: "published stash", prepare: func(t *testing.T, _, module string) {
+			writeTestFile(t, module, "repair.txt", "published repair")
+			execGit(t, module, "stash", "push", "--include-untracked", "-m", "saved")
+			execGit(t, module, "push", "origin", "refs/stash:refs/heads/saved")
+		}},
+		{name: "unreadable stash", unsaved: true, prepare: func(t *testing.T, _, module string) {
+			path, err := git.Run(context.Background(), module, "rev-parse", "--path-format=absolute", "--git-path", "refs/stash")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte(strings.Repeat("1", 40)+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}},
 		{name: "unfinished operation", unsaved: true, prepare: func(t *testing.T, _, module string) {
 			path, err := git.Run(context.Background(), module, "rev-parse", "--path-format=absolute", "--git-path", "MERGE_HEAD")
 			if err != nil {
@@ -395,7 +420,7 @@ func TestExecutor_InterruptedPinSettlementOnlyAtEligibleGates(t *testing.T) {
 }
 
 func TestExecutor_RefusedFixKeepsInterruptedPin(t *testing.T) {
-	for _, reason := range []string{"unknown finding", "missing history", "unreadable findings", "exhausted budget"} {
+	for _, reason := range []string{"unknown finding", "missing history", "missing round", "unknown round", "unreadable findings", "exhausted budget"} {
 		t.Run(reason, func(t *testing.T) {
 			database, p, run, _ := setupTest(t)
 			dir := t.TempDir()
@@ -424,6 +449,10 @@ func TestExecutor_RefusedFixKeepsInterruptedPin(t *testing.T) {
 			switch reason {
 			case "unknown finding":
 				ids = []string{"unknown"}
+			case "missing round":
+				executor.waitingRoundID = ""
+			case "unknown round":
+				executor.waitingRoundID = "missing-round"
 			case "missing history":
 				executor.waitingStepResultID = ""
 			case "unreadable findings":
@@ -451,6 +480,75 @@ func TestExecutor_RefusedFixKeepsInterruptedPin(t *testing.T) {
 				if round.ID == roundID && round.SelectedFindingIDs != nil {
 					t.Fatal("refused fix persisted a finding selection")
 				}
+			}
+		})
+	}
+}
+
+func TestExecutor_ResponseWriteFailureRestoresInterruptedPin(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		action         types.ApprovalAction
+		fixed, ignored []string
+		table          string
+	}{
+		{"selection", types.ActionFix, []string{"review-1"}, nil, "step_rounds"},
+		{"decline", types.ActionFix, nil, []string{"review-1"}, "step_rounds"},
+		{"approval", types.ActionApprove, nil, nil, "step_results"},
+		{"skip", types.ActionSkip, nil, nil, "step_results"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			database, p, run, _ := setupTest(t)
+			dir := t.TempDir()
+			initGitRepo(t, dir)
+			ctx := context.Background()
+			head, err := git.HeadSHA(ctx, dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			prURL := "https://github.com/test/repo/pull/42"
+			run.PRURL = &prURL
+			if err := database.UpdateRunPRURL(run.ID, prURL); err != nil {
+				t.Fatal(err)
+			}
+			if err := database.UpdateRunPublication(run.ID, db.PushBinding{HeadSHA: head, TargetKind: "upstream", TargetFingerprint: "test", Ref: "refs/heads/feature"}); err != nil {
+				t.Fatal(err)
+			}
+			if err := custody.PreserveRecoveryHead(ctx, dir, run.ID, head); err != nil {
+				t.Fatal(err)
+			}
+			executor := NewExecutor(database, p, nil, nil, nil, nil)
+			executor.workDir = dir
+			parkForFix(t, database, executor, run)
+			raw, err := sql.Open("sqlite", p.DB())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer raw.Close()
+			if _, err := raw.Exec("CREATE TRIGGER reject_response BEFORE UPDATE ON " + tc.table + " BEGIN SELECT RAISE(FAIL, 'response rejected'); END"); err != nil {
+				t.Fatal(err)
+			}
+			_, err = executor.RespondWithOverrides(types.StepReview, tc.action, tc.fixed, tc.ignored, nil, nil, "")
+			if err == nil || !strings.Contains(err.Error(), "response rejected") || !executor.waiting {
+				t.Fatalf("write failure did not preserve the gate: err=%v waiting=%v", err, executor.waiting)
+			}
+			anchored, exists, err := git.DirectRefTarget(ctx, dir, custody.RecoveryRef(run.ID))
+			if err != nil || !exists || anchored != head {
+				t.Fatalf("write refusal lost custody: head=%q exists=%v err=%v", anchored, exists, err)
+			}
+			select {
+			case response := <-executor.approvalCh:
+				t.Fatalf("refused response was dispatched: %+v", response)
+			default:
+			}
+			if _, err := raw.Exec("DROP TRIGGER reject_response"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := executor.RespondWithOverrides(types.StepReview, tc.action, tc.fixed, tc.ignored, nil, nil, ""); err != nil {
+				t.Fatalf("response did not recover when recording worked: %v", err)
+			}
+			if _, exists, err := git.DirectRefTarget(ctx, dir, custody.RecoveryRef(run.ID)); err != nil || exists {
+				t.Fatalf("accepted response left pin: exists=%v err=%v", exists, err)
 			}
 		})
 	}

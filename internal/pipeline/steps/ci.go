@@ -212,7 +212,16 @@ func (s *CIStep) ObserveParkedGatePR(sctx *pipeline.StepContext) (scm.PRState, e
 		}
 		_, owner := config.SplitForgeProfileKey(forge.ProfileHost)
 		heldOwner, _, _ := strings.Cut(scm.RepoPath(held), "/")
-		if !strings.EqualFold(scm.ExtractHost(held), forge.Host) || (owner != "" && !strings.EqualFold(heldOwner, owner)) {
+		heldRepo := scm.RepoPath(held)
+		switch forge.Provider {
+		case scm.ProviderGitHub:
+			heldRepo, _, _ = strings.Cut(heldRepo, "/pull/")
+		case scm.ProviderGitLab:
+			heldRepo, _, _ = strings.Cut(heldRepo, "/-/merge_requests/")
+		}
+		parent := sctx.Repo.ForkURL != "" && strings.EqualFold(scm.RepoPath(sctx.Repo.UpstreamURL), heldRepo) &&
+			strings.EqualFold(scm.ResolveHost(sctx.Ctx, sctx.Repo.UpstreamURL), scm.ExtractHost(held))
+		if !strings.EqualFold(scm.ExtractHost(held), forge.Host) || (owner != "" && !strings.EqualFold(heldOwner, owner) && !parent) {
 			return fail("bind PR URL to forge profile", errors.New("held PR is outside the selected forge profile"))
 		}
 	}

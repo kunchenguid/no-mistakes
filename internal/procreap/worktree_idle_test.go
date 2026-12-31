@@ -19,6 +19,7 @@ func TestWorktreeIdleRefusesKnownWritersOrUnreadableList(t *testing.T) {
 		cwdErr  error
 		listErr error
 		groups  []int
+		gone    bool
 		refuse  bool
 	}{
 		{name: "writer in worktree", procs: []processState{{PID: 100}}, cwds: map[int]string{100: "."}, refuse: true},
@@ -32,7 +33,9 @@ func TestWorktreeIdleRefusesKnownWritersOrUnreadableList(t *testing.T) {
 		{name: "unreadable member of a recorded group", procs: []processState{{PID: 101, PPID: 1, PGID: 100}}, groups: []int{100}, refuse: true},
 		{name: "unreadable descendant of a recorded group leader", procs: []processState{{PID: 100, PPID: 1, PGID: 100, Stat: "Z"}, {PID: 101, PPID: 100, PGID: 101}}, groups: []int{100}, refuse: true},
 		{name: "recorded group leader", procs: []processState{{PID: 100, PPID: 1, PGID: 100}}, groups: []int{100}, refuse: true},
-		{name: "recorded group is gone", procs: []processState{{PID: 200, PPID: 1, PGID: 200}}, groups: []int{100}},
+		{name: "hidden recorded group", procs: []processState{{PID: 200, PPID: 1, PGID: 200}}, groups: []int{100}, refuse: true},
+		{name: "recorded group without any process row", groups: []int{100}, refuse: true},
+		{name: "recorded group is gone", groups: []int{100}, gone: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := filepath.Join(t.TempDir(), "worktree")
@@ -48,7 +51,14 @@ func TestWorktreeIdleRefusesKnownWritersOrUnreadableList(t *testing.T) {
 				}
 				return cwds, tc.cwdErr
 			}
-			runGroupsFunc = func(string) []int { return tc.groups }
+			groupScans := 0
+			runGroupsFunc = func(string) []int {
+				groupScans++
+				if tc.gone && groupScans > 1 {
+					return nil
+				}
+				return tc.groups
+			}
 			if err := WorktreeIdle(dir, runID); (err != nil) != tc.refuse {
 				t.Fatalf("WorktreeIdle() = %v, want refusal %v", err, tc.refuse)
 			}
@@ -113,7 +123,14 @@ func TestWorktreeIdleRechecksRecordedGroups(t *testing.T) {
 				return nil, nil
 			}
 			processCWDsFunc = func([]int) (map[int]string, error) { return nil, nil }
-			runGroupsFunc = func(string) []int { return []int{100} }
+			groupScans := 0
+			runGroupsFunc = func(string) []int {
+				groupScans++
+				if !late && groupScans > 1 {
+					return nil
+				}
+				return []int{100}
+			}
 			err := WorktreeIdle(t.TempDir(), "run1")
 			if (err != nil) != late || calls < 2 {
 				t.Fatalf("idle = %v after %d scans; late writer = %v", err, calls, late)

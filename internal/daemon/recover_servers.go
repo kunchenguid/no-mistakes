@@ -76,12 +76,12 @@ func reapOrphanedServers(p *paths.Paths) {
 			slog.Warn("check orphaned server", "pid", info.PID, "error", err)
 			continue
 		}
-		if !alive {
-			removeServerPIDFile(path)
-			continue
-		}
 		matches, err := orphanStartTimeMatches(info)
 		if err != nil {
+			if !alive {
+				removeServerPIDFile(path)
+				continue
+			}
 			slog.Warn("check orphan start time", "pid", info.PID, "error", err)
 			continue
 		}
@@ -92,7 +92,7 @@ func reapOrphanedServers(p *paths.Paths) {
 			continue
 		}
 		slog.Info("reaping orphaned managed server", "pid", info.PID, "agent", info.Agent, "bin", info.Bin)
-		if err := terminateOrphanProcessGroupFunc(info.PID); err != nil {
+		if err := terminateOrphanProcessGroupFunc(info); err != nil {
 			slog.Warn("terminate orphan", "pid", info.PID, "error", err)
 			continue
 		}

@@ -545,5 +545,8 @@ func WorktreeIdle(dir, runID string) error {
 			time.Sleep(25 * time.Millisecond)
 		}
 	}
+	if len(runGroupsFunc(runID)) != 0 {
+		return unverified
+	}
 	return nil
 }

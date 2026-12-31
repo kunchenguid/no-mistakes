@@ -43,7 +43,7 @@ func TestStepShellCommandRegistersTheRunGroup(t *testing.T) {
 	for time.Now().Before(deadline) {
 		if data, err := os.ReadFile(ready); err == nil {
 			pid, _ = strconv.Atoi(string(data))
-			if pid > 0 {
+			if pid > 0 && slices.Contains(shellenv.RunGroups("this-run"), pid) {
 				break
 			}
 		}

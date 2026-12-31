@@ -140,3 +140,40 @@ func TestCIStep_ObserveParkedGatePRRespectsProfileScope(t *testing.T) {
 		})
 	}
 }
+
+func TestCIStep_ObserveParkedGatePRForkProfileCanReadOnlyRegisteredParent(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		parent, held string
+		allow        bool
+	}{
+		{"https://github.com/test/repo.git", "https://github.com/test/repo/pull/42", true},
+		{"https://github.com/test/another.git", "https://github.com/test/repo/pull/42", false},
+		{"https://other.example/test/repo.git", "https://github.com/test/repo/pull/42", false},
+	} {
+		t.Run(tc.parent, func(t *testing.T) {
+			t.Parallel()
+			dir, baseSHA, headSHA := stepstest.SetupGitRepo(t)
+			sctx := stepstest.NewTestContext(t, &stepstest.MockAgent{AgentName: "test"}, dir, baseSHA, headSHA, config.Commands{})
+			sctx.Env = stepstest.FakeCIGH(t, "CLOSED", "[]")
+			logPath := filepath.Join(t.TempDir(), "provider-commands")
+			sctx.Env = append(sctx.Env, "FAKE_CLI_LOG="+logPath)
+			sctx.Repo.UpstreamURL, sctx.Repo.ForkURL = tc.parent, "https://github.com/fork-owner/repo.git"
+			sctx.Run.PRURL = &tc.held
+			sctx.ForgeContext = &forgecontext.Context{Provider: scm.ProviderGitHub, ProfileHost: "github.com/fork-owner", Host: "github.com"}
+			state, err := (&steps.CIStep{}).ObserveParkedGatePR(sctx)
+			if tc.allow {
+				if err != nil || state != scm.PRStateClosed {
+					t.Fatalf("registered parent read: state=%q err=%v", state, err)
+				}
+			} else {
+				if err == nil || state != "" {
+					t.Fatalf("unrelated parent read: state=%q err=%v", state, err)
+				}
+				if data, readErr := os.ReadFile(logPath); !os.IsNotExist(readErr) {
+					t.Fatalf("unrelated parent launched provider command: %s (%v)", data, readErr)
+				}
+			}
+		})
+	}
+}

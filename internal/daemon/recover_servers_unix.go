@@ -5,6 +5,7 @@ package daemon
 import (
 	"errors"
 	"fmt"
+	"github.com/kunchenguid/no-mistakes/internal/agent"
 	"syscall"
 	"time"
 )
@@ -13,12 +14,24 @@ import (
 // process group led by pid. Managed servers are spawned with Setpgid so
 // their pgid equals their pid, and killing the group reaps any helper
 // children (language servers, sub-shells) the server may have spawned.
-func terminateOrphanProcessGroup(pid int) error {
+func terminateOrphanProcessGroup(info agent.ServerPIDInfo) error {
+	pid := info.PID
 	pgid, err := syscall.Getpgid(pid)
 	if err != nil {
 		pgid = pid
 	}
-	if err := syscall.Kill(-pgid, syscall.SIGTERM); err != nil && !errors.Is(err, syscall.ESRCH) {
+	signal := func(sig syscall.Signal) error {
+		matches, err := orphanStartTimeMatches(info)
+		if err != nil {
+			if !errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
+				return err
+			}
+		} else if !matches {
+			return fmt.Errorf("orphan pid %d was reused", pid)
+		}
+		return syscall.Kill(-pgid, sig)
+	}
+	if err := signal(syscall.SIGTERM); err != nil && !errors.Is(err, syscall.ESRCH) {
 		return fmt.Errorf("sigterm pgid %d: %w", pgid, err)
 	}
 	deadline := time.Now().Add(3 * time.Second)
@@ -30,7 +43,7 @@ func terminateOrphanProcessGroup(pid int) error {
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	if err := syscall.Kill(-pgid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
+	if err := signal(syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
 		return fmt.Errorf("sigkill pgid %d: %w", pgid, err)
 	}
 	return nil

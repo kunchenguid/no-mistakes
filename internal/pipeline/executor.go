@@ -439,7 +439,18 @@ func (e *Executor) RespondWithOverrides(step types.StepName, action types.Approv
 			e.mu.Unlock()
 			return RespondDispositions{}, refusal
 		}
-		if step == types.StepReview && e.db != nil && e.waitingStepResultID != "" {
+		roundExists := false
+		for _, round := range rounds {
+			if round.ID == e.waitingRoundID {
+				roundExists = true
+				break
+			}
+		}
+		if !roundExists {
+			e.mu.Unlock()
+			return RespondDispositions{}, fmt.Errorf("record the response's decision: no round is in flight for step %s", step)
+		}
+		if step == types.StepReview {
 			limit, err := e.reviewFixRoundLimit(e.waitingStepResultID)
 			if err != nil {
 				e.mu.Unlock()
@@ -496,8 +507,11 @@ func (e *Executor) RespondWithOverrides(step types.StepName, action types.Approv
 	}
 	// Every response but an abort lets the run continue, and a later step can
 	// rewrite the head.
+	releasedPin := ""
 	if action != types.ActionAbort {
-		if err := e.settleInterruptedPin(e.waitingRun, step); err != nil {
+		var err error
+		releasedPin, err = e.settleInterruptedPin(e.waitingRun, step)
+		if err != nil {
 			e.mu.Unlock()
 			return RespondDispositions{}, &RespondRefusal{
 				Message: fmt.Sprintf("cannot %s %s: %v", action, step, err),
@@ -505,17 +519,22 @@ func (e *Executor) RespondWithOverrides(step types.StepName, action types.Approv
 			}
 		}
 	}
+	var recordErr error
 	if action == types.ActionFix {
-		if err := e.persistResponseDecision(step, response, previous); err != nil {
-			e.mu.Unlock()
-			return RespondDispositions{}, err
-		}
+		recordErr = e.persistResponseDecision(step, response, previous)
+	} else if e.db != nil && e.waitingStepResultID != "" {
+		recordErr = e.db.SetStepResponseOrigin(e.waitingStepResultID, option.Origin)
 	}
-	if action != types.ActionFix && e.db != nil && e.waitingStepResultID != "" {
-		if err := e.db.SetStepResponseOrigin(e.waitingStepResultID, option.Origin); err != nil {
-			e.mu.Unlock()
-			return RespondDispositions{}, err
+	if recordErr != nil {
+		if releasedPin != "" {
+			ctx, cancel := context.WithTimeout(e.runContext(context.Background(), e.waitingRun.ID), terminalHeadTimeout)
+			if err := custody.PreserveRecoveryHead(ctx, e.workDir, e.waitingRun.ID, releasedPin); err != nil {
+				recordErr = errors.Join(recordErr, fmt.Errorf("restore interrupted cancellation's recovery ref: %w", err))
+			}
+			cancel()
 		}
+		e.mu.Unlock()
+		return RespondDispositions{}, recordErr
 	}
 	e.waiting = false
 	e.waitingFindings = ""
@@ -2315,9 +2334,6 @@ func (e *Executor) approvalVerifier(step Step, sctx *StepContext) func() (string
 // rather than echoed: an unrecorded decision is what the next gate reads as
 // "never decided".
 func (e *Executor) persistResponseDecision(step types.StepName, response approvalResponse, previous string) error {
-	if e.db == nil || e.waitingRoundID == "" {
-		return fmt.Errorf("record the response's decision: no round is in flight for step %s", step)
-	}
 	_, _, _, persisted := normalizeFixSelection(e.waitingFindings, response, step == types.StepReview)
 	if previous != "" {
 		current, _ := types.ParseFindingsJSON(persisted)
@@ -2649,7 +2665,7 @@ func (e *Executor) waitForApprovalOrReconcile(ctx context.Context, step Step, sc
 			// race guard reconciliation uses: an operator response that landed
 			// first wins.
 			if action, resume, err := e.resumeApprovalGate(ctx, step, sctx, findings); resume {
-				if e.settleInterruptedPin(sctx.Run, step.Name()) != nil {
+				if _, err := e.settleInterruptedPin(sctx.Run, step.Name()); err != nil {
 					timer.Reset(e.gateReconcileInterval)
 					continue
 				}

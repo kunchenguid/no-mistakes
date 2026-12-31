@@ -4,6 +4,7 @@ package daemon
 
 import (
 	"fmt"
+	"github.com/kunchenguid/no-mistakes/internal/agent"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -18,7 +19,8 @@ var taskkillProcessTree = func(pid int) ([]byte, error) {
 }
 
 // terminateOrphanProcessGroup forcibly terminates the orphaned process tree.
-func terminateOrphanProcessGroup(pid int) error {
+func terminateOrphanProcessGroup(info agent.ServerPIDInfo) error {
+	pid := info.PID
 	out, err := taskkillProcessTree(pid)
 	if err != nil {
 		alive, runningErr := processRunningFunc(pid)

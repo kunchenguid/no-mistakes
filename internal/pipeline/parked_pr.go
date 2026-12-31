@@ -190,7 +190,20 @@ func unsavedSubmoduleWork(ctx context.Context, dir string) error {
 		if err := UnsavedWorktreeWork(ctx, module); err != nil {
 			return fmt.Errorf("in a submodule: %w", err)
 		}
-		unpublished, err := git.Run(ctx, module, "rev-list", "--max-count=1", "HEAD", "--branches", "--not", "--remotes")
+		stashHead, stashExists, err := git.DirectRefTarget(ctx, module, "refs/stash")
+		if err != nil {
+			return errors.New("could not read a submodule's stash")
+		}
+		stashes, err := git.Run(ctx, module, "stash", "list", "--format=%H")
+		if err != nil {
+			return errors.New("could not read a submodule's stash")
+		}
+		args := append([]string{"rev-list", "--max-count=1", "HEAD", "--branches"}, strings.Fields(stashes)...)
+		if stashExists {
+			args = append(args, stashHead)
+		}
+		args = append(args, "--not", "--remotes")
+		unpublished, err := git.Run(ctx, module, args...)
 		if err != nil {
 			return errors.New("could not read a submodule's commits")
 		}
@@ -261,30 +274,30 @@ func (e *Executor) pinParkedRunHead(ctx context.Context, recorded *db.Run, head 
 // continue is accepted only after this returns nil. It removes the ref only
 // while the worktree head contains its commit, so the commit stays reachable;
 // any other ref is evidence and stays.
-func (e *Executor) settleInterruptedPin(run *db.Run, stepName types.StepName) error {
+func (e *Executor) settleInterruptedPin(run *db.Run, stepName types.StepName) (string, error) {
 	if run == nil || run.PRURL == nil || strings.TrimSpace(e.workDir) == "" {
-		return nil
+		return "", nil
 	}
 	for _, step := range e.steps {
 		if step.Name() == stepName {
 			if _, reconciles := step.(ApprovalGateReconciler); reconciles {
-				return nil
+				return "", nil
 			}
 		}
 	}
 	recorded, err := e.db.GetRun(run.ID)
 	if err != nil {
-		return fmt.Errorf("read publication before settling interrupted cancellation: %w", err)
+		return "", fmt.Errorf("read publication before settling interrupted cancellation: %w", err)
 	}
 	if recorded == nil || !recorded.PushedToPR() {
-		return nil
+		return "", nil
 	}
 	ctx, cancel := context.WithTimeout(e.runContext(context.Background(), run.ID), terminalHeadTimeout)
 	defer cancel()
 	ref := custody.RecoveryRef(run.ID)
 	pinned, exists, err := git.DirectRefTarget(ctx, e.workDir, ref)
 	if err == nil && !exists {
-		return nil
+		return "", nil
 	}
 	if err == nil {
 		_, err = git.Run(ctx, e.workDir, "merge-base", "--is-ancestor", pinned, "HEAD")
@@ -294,9 +307,9 @@ func (e *Executor) settleInterruptedPin(run *db.Run, stepName types.StepName) er
 	}
 	if err != nil {
 		slog.Warn("could not release the recovery ref of an interrupted cancellation; the gate remains parked", "run", run.ID, "ref", ref, "error", err)
-		return fmt.Errorf("the recovery ref %s of an interrupted cancellation could not be verified and released", ref)
+		return "", fmt.Errorf("the recovery ref %s of an interrupted cancellation could not be verified and released", ref)
 	}
-	return nil
+	return pinned, nil
 }
 
 // checkParkedGatePR reads the run's PR for a parked non-CI gate and claims the
