@@ -2,6 +2,7 @@ package gate
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -250,6 +251,125 @@ func TestInitInBareStoreFollowsAMovedWorktree(t *testing.T) {
 		}
 		s.assertUntouched(t, a)
 	})
+}
+
+// refused runs init or eject in dir, which must fail with an error naming every
+// want, and must not suggest the eject that would drop a live gate's history.
+func (s *bareStore) refused(t *testing.T, command, dir string, wants ...string) {
+	t.Helper()
+	var err error
+	if command == "eject" {
+		_, err = Eject(context.Background(), s.d, s.p, dir)
+	} else {
+		_, _, err = Init(context.Background(), s.d, s.p, dir)
+	}
+	if err == nil {
+		t.Fatalf("%s in %s succeeded, want a refusal", command, dir)
+	}
+	for _, want := range wants {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("%s refusal in %s must name %q, got: %v", command, dir, want, err)
+		}
+	}
+	if strings.Contains(err.Error(), "no-mistakes eject") {
+		t.Errorf("%s refusal in %s suggests dropping a live worktree's gate: %v", command, dir, err)
+	}
+}
+
+// Worktrees can move onto each other's registered paths. Following what the
+// refusals say must end with every worktree on its own gate and history.
+func TestInitInBareStoreMovedOntoARegisteredPath(t *testing.T) {
+	setup := func(t *testing.T) (s *bareStore, a, b *db.Repo) {
+		s = newBareStore(t)
+		a = s.initFresh(t, s.add(t, s.dir, "a"))
+		s.addRun(t, a)
+		b = s.initFresh(t, s.add(t, s.dir, "b"))
+		s.addRun(t, b)
+		return s, a, b
+	}
+	move := func(t *testing.T, s *bareStore, from, to string) {
+		t.Helper()
+		s.git(t, s.dir, "worktree", "move", from, to)
+	}
+
+	t.Run("chain", func(t *testing.T) {
+		s, a, b := setup(t)
+		c := s.path("c")
+		move(t, s, b.WorkingPath, c)
+		move(t, s, a.WorkingPath, b.WorkingPath)
+
+		s.refused(t, "init", b.WorkingPath, "Run `no-mistakes init` in "+c)
+		s.refused(t, "eject", b.WorkingPath, "Run `no-mistakes init` in "+c)
+		movedB := s.initAgain(t, c, b.ID)
+		movedA := s.initAgain(t, b.WorkingPath, a.ID)
+		s.assertWired(t, movedA, movedB)
+		s.assertUntouched(t, movedA)
+		s.assertUntouched(t, movedB)
+	})
+
+	t.Run("swap", func(t *testing.T) {
+		s, a, b := setup(t)
+		tmp := s.path("tmp")
+		move(t, s, a.WorkingPath, tmp)
+		move(t, s, b.WorkingPath, a.WorkingPath)
+		move(t, s, tmp, b.WorkingPath)
+
+		for _, command := range []string{"init", "eject"} {
+			s.refused(t, command, a.WorkingPath, "git worktree move", "unused path", b.WorkingPath)
+			s.refused(t, command, b.WorkingPath, "git worktree move", "unused path", a.WorkingPath)
+		}
+		move(t, s, b.WorkingPath, tmp)
+		movedA := s.initAgain(t, tmp, a.ID)
+		movedB := s.initAgain(t, a.WorkingPath, b.ID)
+		s.assertWired(t, movedA, movedB)
+		s.assertUntouched(t, movedA)
+		s.assertUntouched(t, movedB)
+	})
+
+	t.Run("registered worktree is removed", func(t *testing.T) {
+		s, a, b := setup(t)
+		s.remove(t, b)
+		move(t, s, a.WorkingPath, b.WorkingPath)
+
+		_, _, err := Init(context.Background(), s.d, s.p, b.WorkingPath)
+		if err == nil || !strings.Contains(err.Error(), "no-mistakes eject") {
+			t.Fatalf("init error = %v, want it to suggest eject", err)
+		}
+		if _, err := Eject(context.Background(), s.d, s.p, b.WorkingPath); err != nil {
+			t.Fatalf("eject: %v", err)
+		}
+		movedA := s.initAgain(t, b.WorkingPath, a.ID)
+		s.assertWired(t, movedA)
+		s.assertUntouched(t, movedA)
+	})
+}
+
+// A store and its worktrees that link to each other by relative paths can be
+// copied as a whole, ownership records included.
+func TestInitInACopiedBareStoreLeavesTheOriginalItsGate(t *testing.T) {
+	s := newBareStore(t)
+	dir := s.add(t, s.dir, "a")
+	// What `git worktree add --relative-paths` writes, which needs Git 2.48.
+	for file, link := range map[string]string{
+		filepath.Join(dir, ".git"):                       "gitdir: ../store/worktrees/a\n",
+		filepath.Join(s.dir, "worktrees", "a", "gitdir"): "../../../a/.git\n",
+	} {
+		if err := os.WriteFile(file, []byte(link), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a := s.initFresh(t, dir)
+	s.addRun(t, a)
+
+	root := filepath.Join(resolveSymlinks(t, t.TempDir()), "copy")
+	if err := os.CopyFS(root, os.DirFS(filepath.Dir(s.dir))); err != nil {
+		t.Fatalf("copy store: %v", err)
+	}
+	copied := s.initFresh(t, filepath.Join(root, "a"))
+	s.assertWired(t, a, copied)
+	s.assertUntouched(t, a)
+	s.initAgain(t, a.WorkingPath, a.ID)
+	s.initAgain(t, copied.WorkingPath, copied.ID)
 }
 
 // Older versions left the last worktree's gate URL in the store's shared

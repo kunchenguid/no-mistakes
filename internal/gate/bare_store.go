@@ -147,10 +147,19 @@ func unwireBareStoreWorktree(ctx context.Context, worktree *git.BareStoreWorktre
 
 // refuseMovedWorktreesGate refuses to act on the gate recorded for repo's path
 // when it belongs to a worktree that moved away and this one took its place.
-func refuseMovedWorktreesGate(worktree *git.BareStoreWorktree, repo *db.Repo, bareDir string) error {
+func refuseMovedWorktreesGate(d *db.DB, worktree *git.BareStoreWorktree, repo *db.Repo, bareDir string) error {
 	owner := liveGateOwner(worktree.StoreDir, bareDir, worktree.GitDir)
 	if owner == "" || ownsGate(worktree.GitDir, bareDir) {
 		return nil
+	}
+	atOwner, err := d.GetRepoByPath(owner)
+	if err != nil {
+		return fmt.Errorf("look up gate of %s: %w", owner, err)
+	}
+	if atOwner != nil && atOwner.ID != repo.ID {
+		return fmt.Errorf("gate %s is recorded for %s but belongs to the worktree now at %s, a path still registered for another gate (%s)\n\n"+
+			"Move this worktree to an unused path with `git worktree move` and run `no-mistakes init` there, then run it in %s",
+			bareDir, repo.WorkingPath, owner, filepath.Join(filepath.Dir(bareDir), atOwner.ID+".git"), owner)
 	}
 	return fmt.Errorf("gate %s is recorded for %s but belongs to the worktree now at %s\n\n"+
 		"Run `no-mistakes init` in %s first, so its gate and run history follow it, then retry here",
@@ -169,23 +178,28 @@ func bareStoreWorktreeRepo(ctx context.Context, d *db.DB, p *paths.Paths, worktr
 		}
 	}
 	if registered != nil {
+		if err := refuseMovedWorktreesGate(d, worktree, registered, p.RepoDir(registered.ID)); err != nil {
+			return nil, err
+		}
 		if owned != nil && owned.ID != registered.ID {
 			return nil, fmt.Errorf("this worktree moved here from %s, but %s is still registered for another gate (%s)\n\n"+
 				"To drop that old gate and its run history, run `no-mistakes eject` here, then re-run init",
 				owned.WorkingPath, absRoot, p.RepoDir(registered.ID))
 		}
-		return registered, refuseMovedWorktreesGate(worktree, registered, p.RepoDir(registered.ID))
+		return registered, nil
 	}
 	if owned == nil {
 		return nil, nil
 	}
-	if recorded, err := git.FindBareStoreWorktree(ctx, owned.WorkingPath); err == nil && recorded != nil && recorded.GitDir == worktree.GitDir {
-		return nil, fmt.Errorf("%s is a copy of the worktree %s and shares its Git directory %s, so they cannot have separate gates\n\n"+
-			"Create the second worktree with `git worktree add` instead", absRoot, owned.WorkingPath, worktree.GitDir)
-	}
-	if liveGateOwner(worktree.StoreDir, p.RepoDir(owned.ID), worktree.GitDir) != "" {
-		// A copied store: the other worktree keeps the gate.
-		return nil, nil
+	if recorded, err := git.FindBareStoreWorktree(ctx, owned.WorkingPath); err == nil && recorded != nil {
+		if recorded.GitDir == worktree.GitDir {
+			return nil, fmt.Errorf("%s is a copy of the worktree %s and shares its Git directory %s, so they cannot have separate gates\n\n"+
+				"Create the second worktree with `git worktree add` instead", absRoot, owned.WorkingPath, worktree.GitDir)
+		}
+		if !samePath(recorded.StoreDir, worktree.StoreDir) && liveGateOwner(recorded.StoreDir, p.RepoDir(owned.ID), "") != "" {
+			// A copied store: the other worktree keeps the gate.
+			return nil, nil
+		}
 	}
 	migrated, err := d.UpdateRepoWorkingPath(owned.ID, absRoot)
 	if err != nil {

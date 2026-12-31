@@ -452,7 +452,7 @@ func Eject(ctx context.Context, d *db.DB, p *paths.Paths, workDir string) (*db.R
 		return nil, fmt.Errorf("inspect worktree: %w", err)
 	}
 	if worktree != nil {
-		if err := refuseMovedWorktreesGate(worktree, repo, bareDir); err != nil {
+		if err := refuseMovedWorktreesGate(d, worktree, repo, bareDir); err != nil {
 			return nil, err
 		}
 	}
