@@ -54,6 +54,7 @@ func (s *TestStep) Execute(sctx *pipeline.StepContext) (*pipeline.StepOutcome, e
 		return nil, err
 	}
 	logUnknownTestKeys(sctx)
+	logTestAgentEnv(sctx)
 	// Resolved before any turn or command so a trusted guidance file that
 	// cannot be read fails the step before it spends anything. The evidence
 	// turn re-resolves it only when a repair moved the head.
@@ -127,7 +128,7 @@ Rules:
 			testBackgroundWorkRule,
 			fixSummaryRules(sctx, s.Name()),
 			historySection,
-		) + testRepairScopeRules
+		) + testRepairScopeRules + testAgentEnvPromptSection(sctx)
 		if repair := testRepairFindings(sctx.PreviousFindings); repair != "" {
 			fixPrompt += `
 
@@ -141,8 +142,7 @@ Previous test findings to address:
 			FallbackSummary: "fix test failures",
 			RunAgent: func(runOpts agent.RunOpts) (*agent.Result, error) {
 				runOpts.RequireCompletedChildren = true
-				runOpts.Env = append(runOpts.Env, testForegroundCommandEnv(sctx)...)
-				result, runErr := sctx.RunAgentBudget(sctx.Ctx, fixTimeout, testAgentWorkingTimeout(sctx), errTestAgentTimeout, runOpts)
+				result, runErr := sctx.RunAgentBudget(sctx.Ctx, fixTimeout, testAgentWorkingTimeout(sctx), errTestAgentTimeout, withTestAgentEnv(sctx, runOpts))
 				if runErr != nil {
 					return nil, testAgentError(fixTimeout, "agent fix tests", runErr)
 				}
@@ -347,7 +347,7 @@ Rules:
 		fallbackGuidance,
 		reassessHistory,
 		agent.MemoryFilesRule,
-	) + testRepairScopeRules
+	) + testRepairScopeRules + testAgentEnvPromptSection(sctx)
 	findings, err := runTestAnalyzer(sctx, evidencePrompt)
 	if err != nil {
 		if errors.Is(err, errTestAgentTimeout) {
@@ -422,14 +422,13 @@ func runTestAnalyzer(sctx *pipeline.StepContext, prompt string) (Findings, error
 			))
 		}
 		timeout := testAgentTimeout(sctx)
-		result, err := sctx.RunAgentBudget(sctx.Ctx, timeout, testAgentWorkingTimeout(sctx), errTestAgentTimeout, agent.RunOpts{
+		result, err := sctx.RunAgentBudget(sctx.Ctx, timeout, testAgentWorkingTimeout(sctx), errTestAgentTimeout, withTestAgentEnv(sctx, agent.RunOpts{
 			RequireCompletedChildren: true,
-			Env:                      testForegroundCommandEnv(sctx),
 			Prompt:                   current,
 			CWD:                      sctx.WorkDir,
 			JSONSchema:               testFindingsSchema,
 			OnChunk:                  sctx.LogChunk,
-		})
+		}))
 		runErr := testAgentError(timeout, "agent run tests", err)
 		if runErr != nil && (errors.Is(runErr, errTestAgentTimeout) || sctx.Ctx.Err() != nil || !agent.IsStructuredOutputRejected(runErr)) {
 			return Findings{}, runErr

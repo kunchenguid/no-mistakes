@@ -1395,6 +1395,11 @@ type TestRaw struct {
 	// (see EffectiveRepoConfig): a contributor's pushed branch must not be able
 	// to waive the configured-test gate that validates it.
 	AllowApproveOverFailure string `yaml:"allow_approve_over_failure"`
+	// AgentEnv gives the Test agent, and no other agent, the environment values
+	// named here. It is global-only: it decides what an agent on this machine
+	// may reach, so parseRepoConfig refuses the key in either repository copy.
+	// omitempty keeps a recorded repository config readable after that refusal.
+	AgentEnv AgentEnv `yaml:"agent_env,omitempty"`
 }
 
 // EvidenceRaw is the YAML representation of test-evidence settings.
@@ -1471,6 +1476,9 @@ type Test struct {
 	// in either copy of .no-mistakes.yaml. They have no effect; the Test step
 	// logs them so a misspelled or unsupported key does not go unnoticed.
 	UnknownKeys []string
+	// AgentEnv comes from the global config only (see TestRaw.AgentEnv).
+	// omitempty keeps the validation digest of a run that does not use it.
+	AgentEnv AgentEnv `json:",omitempty"`
 }
 
 // Evidence is the resolved test-evidence config. Local collection and
@@ -3432,6 +3440,9 @@ func parseRepoConfig(data []byte) (*RepoConfig, error) {
 	var globalOnly struct {
 		QuotaRouting yaml.Node `yaml:"quota_routing"`
 		EvidenceDir  yaml.Node `yaml:"evidence_dir"`
+		Test         struct {
+			AgentEnv yaml.Node `yaml:"agent_env"`
+		} `yaml:"test"`
 	}
 	if err := yaml.Unmarshal(data, &globalOnly); err != nil {
 		return nil, fmt.Errorf("parse repo config: %w", err)
@@ -3441,6 +3452,9 @@ func parseRepoConfig(data []byte) (*RepoConfig, error) {
 	}
 	if !globalOnly.EvidenceDir.IsZero() {
 		return nil, fmt.Errorf("evidence_dir is global-only; configure it in ~/.no-mistakes/config.yaml on this machine")
+	}
+	if !globalOnly.Test.AgentEnv.IsZero() {
+		return nil, fmt.Errorf("test.agent_env is global-only; configure it in ~/.no-mistakes/config.yaml on this machine")
 	}
 	cfg := &RepoConfig{}
 	if err := yaml.Unmarshal(data, cfg); err != nil {
@@ -4506,6 +4520,7 @@ func merge(global *GlobalConfig, repo *RepoConfig, override *RepositoryOverride)
 	// evidence on this machine, and how long it keeps it, is never a
 	// repository's decision (see EvidenceRaw.LocalRoot).
 	applyEvidenceStorageOverrides(&test.Evidence, &global.Test.Evidence)
+	test.AgentEnv = maps.Clone(global.Test.AgentEnv)
 	// The runbook describes ONE repository's product, so it is resolved from
 	// the repository only - never from top-level global config, which has no
 	// repository to describe (a matching repository_overrides entry adds its

@@ -92,6 +92,8 @@ type ghStubInvocation struct {
 	Head string   `json:"head,omitempty"`
 	Base string   `json:"base,omitempty"`
 	Body string   `json:"body,omitempty"`
+
+	Env map[string]string `json:"env,omitempty"`
 }
 
 func runGhForkPRStub(args []string) int {

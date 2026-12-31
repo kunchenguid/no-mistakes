@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"os"
+	"strings"
 	"sync"
 	"time"
 )
@@ -14,11 +15,24 @@ import (
 var logMu sync.Mutex
 
 type invocation struct {
-	Time   string   `json:"time"`
-	Agent  string   `json:"agent"`
-	Args   []string `json:"args"`
-	Prompt string   `json:"prompt"`
-	CWD    string   `json:"cwd,omitempty"`
+	Time   string            `json:"time"`
+	Agent  string            `json:"agent"`
+	Args   []string          `json:"args"`
+	Prompt string            `json:"prompt"`
+	CWD    string            `json:"cwd,omitempty"`
+	Env    map[string]string `json:"env,omitempty"`
+}
+
+// loggedEnv returns the variables named in $FAKEAGENT_LOG_ENV (separated by
+// commas) that this process was started with.
+func loggedEnv() map[string]string {
+	env := map[string]string{}
+	for _, name := range strings.Split(os.Getenv("FAKEAGENT_LOG_ENV"), ",") {
+		if value, ok := os.LookupEnv(name); ok {
+			env[name] = value
+		}
+	}
+	return env
 }
 
 func logInvocation(agent, prompt string, args []string) {
@@ -33,6 +47,7 @@ func logInvocation(agent, prompt string, args []string) {
 		Args:   args,
 		Prompt: prompt,
 		CWD:    cwd,
+		Env:    loggedEnv(),
 	}
 	data, err := json.Marshal(rec)
 	if err != nil {
