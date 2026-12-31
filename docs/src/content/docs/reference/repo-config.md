@@ -1318,7 +1318,7 @@ ci:
     - preview-deploy
 ```
 
-A listed check that fails, including during GitHub's job setup, and that the pull request can merge without, is reported by the [CI step](/no-mistakes/reference/pipeline-steps/#ci) as an `ask-user` warning. It gets no fix round, spends no `auto_fix.ci` attempt, and triggers no failed-log lookup. The step still parks for a person and does not report `checks-passed`.
+A listed check that fails, including during GitHub's job setup, and that the pull request can merge without, is reported by the [CI step](/no-mistakes/reference/pipeline-steps/#ci) as an `ask-user` warning. It gets no fix round, spends no `auto_fix.ci` attempt, and triggers no failed-log lookup for a repair ([`ci.failure_details`](#cifailure_details) still reads the log for the finding's text). The step still parks for a person and does not report `checks-passed`.
 
 The setting never covers a required check. A listed check keeps normal handling, and the step logs a warning, unless GitHub positively reports it as not required for this pull request. Other providers do not report that, so the list has no effect on them.
 
