@@ -357,21 +357,21 @@ func cleanReviewScenario(t *testing.T) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "scenario.yaml")
 	content := `actions:
-  - match: "report only what you could not resolve.\n\nContext:\n- branch: document-agent-error"
+  - match: "behavior or tests.\n\nContext:\n- branch: document-agent-error"
     text: "document agent error"
     edits:
       - path: "/outside-workdir"
         new: "should fail"
-  - match: "Review the code changes and return structured findings with a risk assessment.\n\nContext:\n- branch: review-agent-error"
+  - match: "a deferred outcome this run owns.\n\nContext:\n- branch: review-agent-error"
     text: "review agent error"
     edits:
       - path: "/outside-workdir"
         new: "should fail"
-  - match: "report only what you could not resolve.\n\nContext:\n- branch: document-missing-summary"
+  - match: "behavior or tests.\n\nContext:\n- branch: document-missing-summary"
     text: " "
     structured:
       findings: []
-  - match: "report only what you could not resolve.\n\nContext:\n- branch: document-warning"
+  - match: "behavior or tests.\n\nContext:\n- branch: document-warning"
     text: "documentation warning finding"
     structured:
       findings:
@@ -379,7 +379,7 @@ func cleanReviewScenario(t *testing.T) string {
           description: "README missing new CLI flag"
           action: auto-fix
       summary: "README needs updating"
-  - match: "report only what you could not resolve.\n\nContext:\n- branch: document-legacy-finding"
+  - match: "behavior or tests.\n\nContext:\n- branch: document-legacy-finding"
     text: "documentation legacy finding"
     structured:
       items:
@@ -387,14 +387,14 @@ func cleanReviewScenario(t *testing.T) string {
           description: "README missing new CLI flag"
           requires_human_review: false
       summary: "README needs updating"
-  - match: "report only what you could not resolve.\n\nContext:\n- branch: document-malformed-finding"
+  - match: "behavior or tests.\n\nContext:\n- branch: document-malformed-finding"
     text: "documentation malformed finding"
     structured:
       findings:
         - severity: warning
           description: "README missing new CLI flag"
       summary: "README needs updating"
-  - match: "report only what you could not resolve.\n\nContext:\n- branch: document-missing-findings"
+  - match: "behavior or tests.\n\nContext:\n- branch: document-missing-findings"
     text: "documentation missing findings field"
     structured:
       summary: "docs status unavailable"
@@ -531,7 +531,7 @@ func cleanReviewScenario(t *testing.T) string {
           reason: ""
       verdict: go
       artifacts: []
-  - match: "Review the code changes and return structured findings with a risk assessment.\n\nContext:\n- branch: feature/e2e"
+  - match: "a deferred outcome this run owns.\n\nContext:\n- branch: feature/e2e"
     text: "looks good"
     delay_ms: 1500
     structured:

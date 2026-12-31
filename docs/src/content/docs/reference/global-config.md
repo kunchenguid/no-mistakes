@@ -1031,6 +1031,20 @@ Session identities are persisted only as minimum local resume metadata, never as
 The [daemon crash-recovery reference](/no-mistakes/concepts/daemon/#crash-recovery) owns which parked gates can resume or reconcile after a restart.
 Set `false` to force every agent invocation cold.
 
+### system_prompt_instructions
+
+Send a prompt's fixed instructions in the agent's system prompt, where later turns can read them from the prompt cache.
+
+|         |         |
+| ------- | ------- |
+| Type    | `bool`  |
+| Default | `false` |
+
+The review, review fix, document, and test fix prompts start with instructions that are the same in every run, followed by the run's own values. By default the whole prompt is the user message.
+With `true`, Claude receives the instructions through `--append-system-prompt-file` together with `--exclude-dynamic-system-prompt-sections`, so your Claude Code version must support both flags. All other agents ignore the setting and get the complete prompt.
+Claude also gets the complete prompt as the user message when a turn resumes a session, and when `agent_args_override.claude` contains `--append-system-prompt` or `--append-system-prompt-file`, so neither your text nor the instructions are lost.
+An instruction can weigh differently in a system prompt than in a user message. Compare your review results before you rely on it.
+
 ### quota_routing
 
 Opt-in, quota-aware agent ordering at run start.
