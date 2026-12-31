@@ -228,3 +228,59 @@ func TestExecutor_ParkedGateDoesNotRetryARefLockFailure(t *testing.T) {
 		t.Fatalf("failed write left a recovery ref: exists=%v, error=%v", exists, err)
 	}
 }
+
+// TestExecutor_PublishedPinReportedAsFailedDoesNotStrandALaterRepair: Git
+// publishes the recovery ref, but the write and the check after it both report
+// a failure. The gate stays parked, and the operator's next repair must be
+// preservable.
+func TestExecutor_PublishedPinReportedAsFailedDoesNotStrandALaterRepair(t *testing.T) {
+	database, p, run, _ := setupTest(t)
+	dir := t.TempDir()
+	initGitRepo(t, dir)
+	ctx := context.Background()
+	head, err := git.HeadSHA(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prURL := "https://github.com/test/repo/pull/42"
+	run.PRURL = &prURL
+	realGit, err := testgit.RealGit()
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	failing := filepath.Join(bin, "failing")
+	// Every Git command fails from the published write until the marker goes.
+	script := "#!/bin/sh\n[ -e '" + failing + "' ] && exit 128\ncase \" $* \" in *' update-ref '*)\n [ -e '" + failing + ".done' ] && exec '" + realGit + "' \"$@\"\n '" + realGit + "' \"$@\"\n : > '" + failing + "'\n : > '" + failing + ".done'\n exit 128\n ;; esac\nexec '" + realGit + "' \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	executor := NewExecutor(database, p, nil, nil, nil, nil)
+	executor.workDir = dir
+	executor.waiting = true
+	claimed, err := executor.claimGateForTerminalPR(ctx, func(context.Context) error { return nil }, func() error {
+		return executor.pinParkedRunHead(ctx, run, head)
+	})
+	if err == nil || claimed || !executor.waiting {
+		t.Fatalf("an unverified write must leave the gate parked: claimed=%v, error=%v", claimed, err)
+	}
+	if err := os.Remove(failing); err != nil {
+		t.Fatal(err)
+	}
+	if anchored, exists, err := git.DirectRefTarget(ctx, dir, custody.RecoveryRef(run.ID)); err != nil || !exists || anchored != head {
+		t.Fatalf("the fixture must have published the ref: %q, exists=%v, err=%v", anchored, exists, err)
+	}
+	executor.approvalCh <- approvalResponse{action: types.ActionFix}
+	if _, _, err := executor.waitForApprovalOrReconcile(ctx, findingsParkStep{name: types.StepReview}, &StepContext{Run: run}, "", false); err != nil {
+		t.Fatal(err)
+	}
+	execGit(t, dir, "commit", "--amend", "-m", "later repair")
+	later, err := git.HeadSHA(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !executor.preserveUnpublishedTerminalHead(ctx, run, later) {
+		t.Fatalf("the published ref at %s strands the later repair %s", head, later)
+	}
+}

@@ -120,8 +120,9 @@ func (e *Executor) parkedGatePRObserver(step Step, sctx *StepContext, findingsJS
 }
 
 // UnsavedWorktreeWork returns an error when dir holds work that removing it
-// would lose: a tracked, untracked, or ignored change, or an unfinished Git
-// operation. A state it cannot read is an error too. The parked-gate cancel
+// would lose: a tracked, untracked, or ignored change, an unfinished Git
+// operation, or any of these or an unpublished commit in an initialized
+// submodule. A state it cannot read is an error too. The parked-gate cancel
 // checks it before it ends a run, and the daemon checks it again before it
 // removes that run's worktree.
 //
@@ -155,6 +156,46 @@ func UnsavedWorktreeWork(ctx context.Context, dir string) error {
 			return fmt.Errorf("the worktree has an unfinished Git operation (%s)", name)
 		} else if !os.IsNotExist(err) {
 			return fmt.Errorf("could not inspect %s", name)
+		}
+	}
+	return unsavedSubmoduleWork(ctx, dir)
+}
+
+// unsavedSubmoduleWork applies UnsavedWorktreeWork to every initialized
+// submodule of dir. Git reports a submodule's modified and untracked files in
+// the superproject's status, but never its ignored files. A submodule's own
+// repository goes away with the worktree, so a commit that no remote-tracking
+// branch contains is lost too, even when the superproject recorded it.
+func unsavedSubmoduleWork(ctx context.Context, dir string) error {
+	index, err := git.RunRaw(ctx, dir, "ls-files", "--stage", "-z")
+	if err != nil {
+		return errors.New("could not list the submodules")
+	}
+	for _, entry := range strings.Split(string(index), "\x00") {
+		meta, path, ok := strings.Cut(entry, "\t")
+		if !ok || !strings.HasPrefix(meta, "160000 ") {
+			continue
+		}
+		module := filepath.Join(dir, filepath.FromSlash(path))
+		if files, err := os.ReadDir(module); os.IsNotExist(err) || (err == nil && len(files) == 0) {
+			continue // not initialized
+		} else if err != nil {
+			return errors.New("could not read a submodule")
+		}
+		// Git answers for the superproject when the submodule's own repository
+		// is missing or invalid.
+		if prefix, err := git.Run(ctx, module, "rev-parse", "--show-prefix"); err != nil || prefix != "" {
+			return errors.New("could not read a submodule's repository")
+		}
+		if err := UnsavedWorktreeWork(ctx, module); err != nil {
+			return fmt.Errorf("in a submodule: %w", err)
+		}
+		unpublished, err := git.Run(ctx, module, "rev-list", "--max-count=1", "HEAD", "--branches", "--not", "--remotes")
+		if err != nil {
+			return errors.New("could not read a submodule's commits")
+		}
+		if unpublished != "" {
+			return errors.New("a submodule has a commit that no remote-tracking branch contains")
 		}
 	}
 	return nil
@@ -210,6 +251,34 @@ func (e *Executor) pinParkedRunHead(ctx context.Context, recorded *db.Run, head 
 		return errors.New("the run head could not be preserved")
 	}
 	return nil
+}
+
+// releaseInterruptedPin removes the recovery ref that pinParkedRunHead wrote for
+// a cancellation that never completed: the daemon stopped before it was
+// recorded, or Git reported a failure after it published the ref. An active run
+// has no other recovery ref. Left in place, it would refuse the head of a later
+// repair. It removes the ref only while the worktree head contains its commit,
+// so the commit stays reachable; any other ref is evidence and stays.
+func (e *Executor) releaseInterruptedPin(ctx context.Context, run *db.Run) bool {
+	if run == nil || strings.TrimSpace(e.workDir) == "" {
+		return false
+	}
+	ref := custody.RecoveryRef(run.ID)
+	pinned, exists, err := git.DirectRefTarget(ctx, e.workDir, ref)
+	if err == nil && !exists {
+		return false
+	}
+	if err == nil {
+		_, err = git.Run(ctx, e.workDir, "merge-base", "--is-ancestor", pinned, "HEAD")
+	}
+	if err == nil {
+		_, err = git.Run(ctx, e.workDir, "update-ref", "--no-deref", "-d", ref, pinned)
+	}
+	if err != nil {
+		slog.Warn("could not release the recovery ref of an interrupted cancellation; it can block preservation of a later repair", "run", run.ID, "ref", ref, "error", err)
+		return false
+	}
+	return true
 }
 
 // checkParkedGatePR reads the run's PR for a parked non-CI gate and claims the
@@ -321,21 +390,36 @@ func (e *Executor) claimGateForTerminalPR(ctx context.Context, check func(contex
 
 // cancelParkedRunOnTerminalPR ends the run for a terminal PR observed at a
 // parked non-CI gate. The parked step fails with the cancel reason (the step
-// did not pass) and the run is cancelled, in one transaction.
+// did not pass) and the run is cancelled, in one transaction. If that
+// transaction fails, the parked marker is cleared only after the step or the
+// run durably records the reason; without one the row stays parked, so a
+// restart restores the gate.
 func (e *Executor) cancelParkedRunOnTerminalPR(run *db.Run, repo *db.Repo, terminal *parkedPRTerminal) error {
 	reason := terminal.Error()
 	prState := strings.ToLower(string(terminal.state))
 	duration := terminal.durationMS
 	if err := e.db.CancelParkedRunOnTerminalPR(run.ID, terminal.stepResultID, prState, reason, terminal.durationMS, terminal.parkedMS, terminal.verifiedHead); err != nil {
 		failure := fmt.Errorf("cancel run after its PR was %s: %w", prState, err)
-		if dbErr := e.db.FailStep(terminal.stepResultID, failure.Error(), terminal.durationMS); dbErr != nil {
-			slog.Warn("failed to mark step as failed in db", "step", terminal.step, "run", run.ID, "error", dbErr)
+		clearParked := func() {
+			if dbErr := e.db.CompleteRunAwaitingAgent(run.ID, terminal.parkedMS); dbErr != nil {
+				slog.Warn("failed to complete awaiting-agent state in db", "step", terminal.step, "run", run.ID, "error", dbErr)
+			}
 		}
-		if dbErr := e.db.CompleteRunAwaitingAgent(run.ID, terminal.parkedMS); dbErr != nil {
-			slog.Warn("failed to complete awaiting-agent state in db", "step", terminal.step, "run", run.ID, "error", dbErr)
+		stepErr := e.db.FailStep(terminal.stepResultID, failure.Error(), terminal.durationMS)
+		if stepErr != nil {
+			slog.Warn("failed to mark step as failed in db", "step", terminal.step, "run", run.ID, "error", stepErr)
+		} else {
+			clearParked()
 		}
 		e.emitStepEventWithFindingsAndError(ipc.EventStepCompleted, run, repo, terminal.step, string(types.StepStatusFailed), "", failure.Error(), &duration)
-		return e.failRun(run, repo, failure)
+		result := e.failRun(run, repo, failure)
+		if stepErr != nil {
+			// failRun logs a rejected write but does not return it.
+			if recorded, dbErr := e.db.GetRun(run.ID); dbErr == nil && recorded != nil && recorded.Status.Terminal() {
+				clearParked()
+			}
+		}
+		return result
 	}
 	e.emitStepEventWithFindingsAndError(ipc.EventStepCompleted, run, repo, terminal.step, string(types.StepStatusFailed), "", reason, &duration)
 	if terminal.verifiedHead != "" {

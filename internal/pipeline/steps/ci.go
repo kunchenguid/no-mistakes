@@ -193,8 +193,9 @@ func (s *CIStep) ReconcileApprovalGate(sctx *pipeline.StepContext) (bool, error)
 // ObserveParkedGatePR reads the run's PR state for a gate parked at another
 // step (issue #1914). It reads the same PR, through the same host, as
 // ReconcileApprovalGate, never writes, and leaves the CI gate's own
-// reconciliation unchanged. A host with a bound read (scm.BoundPRStateReader)
-// is read through it. Only a positively read open, merged, or closed state is
+// reconciliation unchanged. The read is bound to the held PR URL
+// (scm.BoundPRStateReader), because the registered upstream can change while
+// the run is parked; a host without a bound read is refused. Only a positively read open, merged, or closed state is
 // returned; anything else is a pipeline.ParkedPRReadError, which names the
 // operation and never carries provider text, and keeps the gate parked.
 func (s *CIStep) ObserveParkedGatePR(sctx *pipeline.StepContext) (scm.PRState, error) {
@@ -223,12 +224,11 @@ func (s *CIStep) ObserveParkedGatePR(sctx *pipeline.StepContext) (scm.PRState, e
 		return fail("parse PR URL", err)
 	}
 	pr := &scm.PR{Number: prNumber, URL: prURL}
-	var state scm.PRState
-	if bound, ok := host.(scm.BoundPRStateReader); ok {
-		state, err = bound.GetBoundPRState(sctx.Ctx, pr)
-	} else {
-		state, err = host.GetPRState(sctx.Ctx, pr)
+	bound, ok := host.(scm.BoundPRStateReader)
+	if !ok {
+		return fail("bind the read to the PR URL", scm.ErrUnsupported)
 	}
+	state, err := bound.GetBoundPRState(sctx.Ctx, pr)
 	if err != nil {
 		return fail("read PR state", err)
 	}

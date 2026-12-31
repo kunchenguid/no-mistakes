@@ -461,12 +461,16 @@ func (h *Host) GetPRState(ctx context.Context, pr *scm.PR) (scm.PRState, error) 
 	if err != nil {
 		return "", err
 	}
-	// Gitea reports state="closed" AND hasMerged=true for a merged PR; check
-	// hasMerged first so a merged PR is never read as plain CLOSED.
-	if view.HasMerged {
-		return scm.PRStateMerged, nil
+	return view.state(), nil
+}
+
+// state checks hasMerged first: Gitea reports state="closed" AND hasMerged=true
+// for a merged PR, which must never be read as plain CLOSED.
+func (v giteaPRView) state() scm.PRState {
+	if v.HasMerged {
+		return scm.PRStateMerged
 	}
-	return normalizeGiteaPRState(view.State), nil
+	return normalizeGiteaPRState(v.State)
 }
 
 // GetMergeableState is unsupported: see the Capabilities doc comment.

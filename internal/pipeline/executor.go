@@ -2582,8 +2582,15 @@ func pluralize(n int, singular, plural string) string {
 // cancelled. Reconciliation runs synchronously under a bounded child context,
 // so no watcher goroutine can outlive approval, cancellation, or shutdown.
 // The caller must set e.waiting and e.waitingStep before calling this method.
-func (e *Executor) waitForApprovalOrReconcile(ctx context.Context, step Step, sctx *StepContext, findings string, immediate bool) (approvalResponse, bool, error) {
+func (e *Executor) waitForApprovalOrReconcile(ctx context.Context, step Step, sctx *StepContext, findings string, immediate bool) (response approvalResponse, reconciled bool, err error) {
 	defer func() {
+		// The run goes on, so a recovery ref that an interrupted parked-PR
+		// cancellation left must not refuse a later repair's head.
+		if err == nil && response.action != types.ActionAbort && sctx != nil && sctx.Run != nil && sctx.Run.PRURL != nil {
+			pinCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), terminalHeadTimeout)
+			e.releaseInterruptedPin(pinCtx, sctx.Run)
+			cancel()
+		}
 		e.mu.Lock()
 		e.waiting = false
 		e.waitingStep = ""
@@ -2942,7 +2949,11 @@ func (e *Executor) preserveUnpublishedTerminalHead(ctx context.Context, run *db.
 	if head == published {
 		return true
 	}
-	if err := custody.PreserveRecoveryHead(ctx, e.workDir, run.ID, head); err != nil {
+	err := custody.PreserveRecoveryHead(ctx, e.workDir, run.ID, head)
+	if err != nil && e.releaseInterruptedPin(ctx, run) {
+		err = custody.PreserveRecoveryHead(ctx, e.workDir, run.ID, head)
+	}
+	if err != nil {
 		slog.Warn("failed to anchor unpublished terminal head", "run", run.ID, "head", head, "error", err)
 		return false
 	}

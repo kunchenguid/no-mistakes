@@ -528,9 +528,28 @@ type PRBaseBranchReader interface {
 // (issue #1914). It reads the state of exactly the PR that pr.URL names,
 // verifies that the response names that PR, and reports a transient provider
 // state as an unresolved PRState rather than a terminal one. GetPRState, which
-// the CI gate's reconciler uses, keeps its own behavior.
+// the CI gate's reconciler uses, keeps its own behavior. A host without it
+// cannot prove which PR it read, so the observer leaves the gate parked.
 type BoundPRStateReader interface {
 	GetBoundPRState(ctx context.Context, pr *PR) (PRState, error)
+}
+
+// CheckHeldPR refuses a provider response that does not name the PR in held:
+// both its number and its web URL must match. The error carries neither URL.
+func CheckHeldPR(held *PR, number, responseURL string) error {
+	if held == nil {
+		return errors.New("pull request is required")
+	}
+	normalize := func(raw string) string { return strings.TrimRight(strings.TrimSpace(raw), "/") }
+	want := normalize(held.URL)
+	wantNumber, err := ExtractPRNumber(want)
+	if err != nil {
+		return errors.New("the held pull request URL has no number")
+	}
+	if n := strings.TrimSpace(held.Number); (n != "" && n != wantNumber) || strings.TrimSpace(number) != wantNumber || !strings.EqualFold(normalize(responseURL), want) {
+		return errors.New("the response names a different pull request")
+	}
+	return nil
 }
 
 // PRHeadVerifier proves from a fresh provider read that the exact review object

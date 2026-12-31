@@ -748,6 +748,25 @@ func fakeGlabMRState() (string, bool) {
 	return string(data), true
 }
 
+// printFakeGHPRState answers `gh pr view --json state`. A read that also asks
+// for the URL gets JSON naming the PR in the --repo it was asked about;
+// FAKE_CLI_OTHER_REPO_STATE is the state of that number in any repository other
+// than test/repo.
+func printFakeGHPRState(args []string, state string) {
+	repo, _ := fakeCLIFlagValue(args, "--repo")
+	if other := os.Getenv("FAKE_CLI_OTHER_REPO_STATE"); other != "" && repo != "test/repo" {
+		state = other
+	}
+	fields, _ := fakeCLIFlagValue(args, "--json")
+	if !strings.Contains(fields, "url") {
+		fmt.Println(state)
+		return
+	}
+	number, _ := strconv.Atoi(args[2])
+	out, _ := json.Marshal(map[string]any{"number": number, "state": state, "url": fmt.Sprintf("https://github.com/%s/pull/%d", repo, number)})
+	fmt.Println(string(out))
+}
+
 func fakeCLIFlagValue(args []string, flag string) (string, bool) {
 	for i, arg := range args {
 		if arg == flag && i+1 < len(args) {
@@ -801,7 +820,7 @@ func fakeCIGHReconcileHandler(args []string) {
 			fmt.Fprintln(os.Stderr, "provider unavailable")
 			os.Exit(1)
 		default:
-			fmt.Println(state)
+			printFakeGHPRState(args, state)
 			os.Exit(0)
 		}
 	}
@@ -926,7 +945,7 @@ func fakeCIGHHandler(args []string) {
 			fmt.Fprintln(os.Stderr, stateErr)
 			os.Exit(1)
 		}
-		fmt.Println(state)
+		printFakeGHPRState(args, state)
 		os.Exit(0)
 	}
 	if strings.Contains(joined, "pr checks") {

@@ -79,3 +79,22 @@ func TestCIStep_ObserveParkedGatePRErrorNamesOnlyTheOperation(t *testing.T) {
 		t.Fatalf("provider text leaked: %v", err)
 	}
 }
+
+// TestCIStep_ObserveParkedGatePRIsBoundToTheHeldPR: the registered upstream
+// changed while the run was parked, and the new repository has a closed PR with
+// the same number. That PR must never end this run.
+func TestCIStep_ObserveParkedGatePRIsBoundToTheHeldPR(t *testing.T) {
+	t.Parallel()
+	dir, baseSHA, headSHA := stepstest.SetupGitRepo(t)
+	sctx := stepstest.NewTestContext(t, &stepstest.MockAgent{AgentName: "test"}, dir, baseSHA, headSHA, config.Commands{})
+	sctx.Env = append(stepstest.FakeCIGH(t, "OPEN", "[]"), "FAKE_CLI_OTHER_REPO_STATE=CLOSED")
+	sctx.Repo.UpstreamURL = "https://github.com/moved/repo"
+	prURL := "https://github.com/test/repo/pull/42"
+	sctx.Run.PRURL = &prURL
+	sctx.Ctx = context.Background()
+
+	state, err := (&steps.CIStep{}).ObserveParkedGatePR(sctx)
+	if err != nil || state != scm.PRStateOpen {
+		t.Fatalf("ObserveParkedGatePR() = %q, %v; want the held PR's own state OPEN", state, err)
+	}
+}
