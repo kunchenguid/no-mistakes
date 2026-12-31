@@ -26,9 +26,11 @@ func installSystemdUserService(p *paths.Paths, exe string) error {
 	render := func(proxyEnv [][2]string) string {
 		return renderSystemdUnitWithProxyEnv(exe, p, home, proxyEnv)
 	}
+	dropped := droppedServiceEnvKeys(path, systemdUnitOperatorEnvKeys)
 	if err := writeServiceFile(path, systemdUnitProxyEnv, render); err != nil {
 		return fmt.Errorf("write systemd unit: %w", err)
 	}
+	warnDroppedServiceEnv(path, dropped)
 	if _, err := serviceCommandRunner("systemctl", "--user", "daemon-reload"); err != nil {
 		return fmt.Errorf("systemctl daemon-reload: %w", err)
 	}

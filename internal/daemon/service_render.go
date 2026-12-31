@@ -153,6 +153,81 @@ func systemdUnitProxyEnv(data []byte) [][2]string {
 	return out
 }
 
+// systemdUnitOperatorEnvKeys returns the names of Environment= assignments in a
+// systemd unit that regenerating it would discard: every key except the fixed
+// HOME and PATH entries and the forwarded proxy and telemetry keys that
+// systemdUnitProxyEnv carries over. A line can hold several space-separated,
+// optionally quoted assignments. Only names are returned, never values, because
+// a value can hold a credential. Names are unique, in file order.
+func systemdUnitOperatorEnvKeys(data []byte) []string {
+	var out []string
+	for _, line := range strings.Split(string(data), "\n") {
+		rest, ok := strings.CutPrefix(strings.TrimSpace(line), "Environment=")
+		if !ok {
+			continue
+		}
+		for _, assignment := range splitSystemdAssignments(rest) {
+			key, _, _ := strings.Cut(assignment, "=")
+			out = appendOperatorEnvKey(out, key)
+		}
+	}
+	return out
+}
+
+// splitSystemdAssignments splits the value of an Environment= line into its
+// assignments: whitespace separates them, and a double or single quoted
+// assignment may itself contain whitespace.
+func splitSystemdAssignments(value string) []string {
+	var out []string
+	for {
+		value = strings.TrimLeft(value, " \t")
+		if value == "" {
+			return out
+		}
+		if quote := value[0]; quote == '"' || quote == '\'' {
+			end := -1
+			for i := 1; i < len(value); i++ {
+				if value[i] == '\\' && quote == '"' {
+					i++
+					continue
+				}
+				if value[i] == quote {
+					end = i
+					break
+				}
+			}
+			if end < 0 {
+				return append(out, value[1:])
+			}
+			out = append(out, value[1:end])
+			value = value[end+1:]
+			continue
+		}
+		end := strings.IndexAny(value, " \t")
+		if end < 0 {
+			return append(out, value)
+		}
+		out = append(out, value[:end])
+		value = value[end:]
+	}
+}
+
+// appendOperatorEnvKey adds key to keys when regenerating a service definition
+// would discard it: it is non-empty, not one of the fixed or forwarded keys, and
+// not already listed.
+func appendOperatorEnvKey(keys []string, key string) []string {
+	key = strings.TrimSpace(key)
+	if key == "" || key == "HOME" || key == "PATH" || isServiceEnvKey(key) {
+		return keys
+	}
+	for _, existing := range keys {
+		if existing == key {
+			return keys
+		}
+	}
+	return append(keys, key)
+}
+
 // launchAgentProxyEnv extracts the forwarded proxy and telemetry entries from the
 // EnvironmentVariables <dict> of a rendered launchd plist, mirroring
 // launchAgentExecutable. Pairs are returned in file order with XML escaping
@@ -160,6 +235,32 @@ func systemdUnitProxyEnv(data []byte) [][2]string {
 // result back through renderLaunchAgentWithProxyEnv reproduces the plist. See
 // serviceEnv.
 func launchAgentProxyEnv(data []byte) [][2]string {
+	var out [][2]string
+	for _, kv := range launchAgentEnvPairs(data) {
+		if isServiceEnvKey(kv[0]) {
+			out = append(out, kv)
+		}
+	}
+	return out
+}
+
+// launchAgentOperatorEnvKeys returns the names of EnvironmentVariables entries
+// in a launchd plist that regenerating it would discard: every key except the
+// fixed HOME and PATH entries and the forwarded proxy and telemetry keys that
+// launchAgentProxyEnv carries over. Only names are returned, never values,
+// because a value can hold a credential. Names are unique, in file order.
+func launchAgentOperatorEnvKeys(data []byte) []string {
+	var out []string
+	for _, kv := range launchAgentEnvPairs(data) {
+		out = appendOperatorEnvKey(out, kv[0])
+	}
+	return out
+}
+
+// launchAgentEnvPairs returns every key/value pair of the EnvironmentVariables
+// <dict> of a launchd plist in file order, with XML escaping undone by the
+// decoder.
+func launchAgentEnvPairs(data []byte) [][2]string {
 	decoder := xml.NewDecoder(bytes.NewReader(data))
 	var out [][2]string
 	var sawEnvVarsKey bool // the most recent <key> was "EnvironmentVariables"
@@ -199,9 +300,7 @@ func launchAgentProxyEnv(data []byte) [][2]string {
 				if err := decoder.DecodeElement(&value, &t); err != nil {
 					return out
 				}
-				if isServiceEnvKey(pendingKey) {
-					out = append(out, [2]string{pendingKey, value})
-				}
+				out = append(out, [2]string{pendingKey, value})
 				havePendingKey = false
 			}
 		case xml.EndElement:

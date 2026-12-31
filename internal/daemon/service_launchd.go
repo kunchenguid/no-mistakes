@@ -39,9 +39,11 @@ func installLaunchAgent(p *paths.Paths, exe string) error {
 	render := func(proxyEnv [][2]string) string {
 		return renderLaunchAgentWithProxyEnv(exe, p, home, proxyEnv)
 	}
+	dropped := droppedServiceEnvKeys(path, launchAgentOperatorEnvKeys)
 	if err := writeServiceFile(path, launchAgentProxyEnv, render); err != nil {
 		return fmt.Errorf("write launch agent: %w", err)
 	}
+	warnDroppedServiceEnv(path, dropped)
 	_ = cleanupLegacyLaunchAgent(p, false)
 	return nil
 }
