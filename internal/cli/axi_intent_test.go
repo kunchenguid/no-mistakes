@@ -437,10 +437,20 @@ func TestAxiRunIntentAcceptsBoundaryThroughEOF(t *testing.T) {
 }
 
 func TestAxiRunRejectsClosesWithSkipPR(t *testing.T) {
+	for name, skip := range map[string][]string{
+		"comma-separated":  {"--skip", "review,pr"},
+		"earlier repeated": {"--skip", "pr", "--skip", "ci"},
+	} {
+		t.Run(name, func(t *testing.T) { testAxiRunRejectsClosesWithSkipPR(t, skip) })
+	}
+}
+
+func testAxiRunRejectsClosesWithSkipPR(t *testing.T, skip []string) {
+	t.Helper()
 	launched := olderDaemonFixture(t, nil)
 	writeGlobalConfig(t, "")
 	cmd := newAxiRunCmd()
-	cmd.SetArgs([]string{"--intent", "goal", "--closes", "42", "--skip", "review,pr"})
+	cmd.SetArgs(append([]string{"--intent", "goal", "--closes", "42"}, skip...))
 	var out bytes.Buffer
 	cmd.SetOut(&out)
 	cmd.SetErr(&out)

@@ -157,7 +157,7 @@ func qualifyOutcome(word string, rv runView) string {
 
 func newAxiRunCmd() *cobra.Command {
 	var autoYes bool
-	var skipValue string
+	var skipValues []string
 	var intent, intentFile string
 	var launchNonce string
 	var validationGeneration string
@@ -263,7 +263,7 @@ func newAxiRunCmd() *cobra.Command {
 			return trackAxiSurface("axi-run", "/axi/run", telemetry.Fields{
 				"auto_yes":          autoYes,
 				"has_intent":        strings.TrimSpace(resolvedIntent) != "",
-				"has_skip":          strings.TrimSpace(skipValue) != "",
+				"has_skip":          strings.TrimSpace(strings.Join(skipValues, "")) != "",
 				"has_base_branch":   strings.TrimSpace(baseBranch) != "",
 				"has_launch_nonce":  launchNonce != "",
 				"no_publish_intent": noPublishIntent,
@@ -271,7 +271,7 @@ func newAxiRunCmd() *cobra.Command {
 				"has_pr_title":      prText.Title != "",
 				"has_pr_body":       prText.Body != "",
 			}, func() error {
-				skipSteps, err := parseSkipSteps(skipValue)
+				skipSteps, err := parseSkipValues(skipValues)
 				if err != nil {
 					return emitError(cmd, 2, err.Error(),
 						"Valid steps: intent, rebase, review, test, document, lint, push, pr, ci")
@@ -285,7 +285,7 @@ func newAxiRunCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVarP(&autoYes, "yes", "y", false, "auto-resolve eligible gates (fix findings, then accept) until a decision point or outcome; protected-path and Test unvalidated-work refusals require an explicit response, and an open review question requires `axi answer`")
-	cmd.Flags().StringVar(&skipValue, "skip", "", "comma-separated pipeline steps to skip")
+	cmd.Flags().StringArrayVar(&skipValues, "skip", nil, "comma-separated pipeline steps to skip; repeated flags are combined")
 	cmd.Flags().StringVar(&intent, "intent", "", "what the user set out to accomplish; '-' reads stdin to EOF (exclusive with --intent-file)")
 	cmd.Flags().StringVar(&intentFile, "intent-file", "", "read intent from this file, relative to the current directory (exclusive with --intent)")
 	cmd.Flags().StringVar(&launchNonce, "launch-nonce", "", "opaque nonce for a daemon-bound pre-drive launch receipt")

@@ -282,12 +282,20 @@ func normalizeNotifyGatePath(gate string) (string, error) {
 }
 
 func parseSkipPushOptions(options []string) ([]types.StepName, error) {
-	var steps []types.StepName
+	var values []string
 	for _, option := range options {
-		value, ok := strings.CutPrefix(option, "no-mistakes.skip=")
-		if !ok {
-			continue
+		if value, ok := strings.CutPrefix(option, "no-mistakes.skip="); ok {
+			values = append(values, value)
 		}
+	}
+	return parseSkipValues(values)
+}
+
+// parseSkipValues combines every occurrence of a repeatable skip input, each a
+// comma-separated step list, so a repeat never replaces an earlier one.
+func parseSkipValues(values []string) ([]types.StepName, error) {
+	var steps []types.StepName
+	for _, value := range values {
 		parsed, err := parseSkipSteps(value)
 		if err != nil {
 			return nil, err

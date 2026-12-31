@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -21,6 +22,31 @@ func TestParseSkipPushOptions(t *testing.T) {
 	want := []types.StepName{types.StepTest, types.StepLint}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("parseSkipPushOptions() = %v, want %v", got, want)
+	}
+}
+
+func TestParseSkipValues(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		values  []string
+		want    []types.StepName
+		wantErr bool
+	}{
+		{name: "none"},
+		{name: "blank", values: []string{""}},
+		{name: "repeated", values: []string{"push", "pr", "ci"}, want: []types.StepName{types.StepPush, types.StepPR, types.StepCI}},
+		{name: "mixed with duplicates", values: []string{"push, pr", "", "pr,ci"}, want: []types.StepName{types.StepPush, types.StepPR, types.StepCI}},
+		{name: "unknown in an earlier value", values: []string{"deploy", "ci"}, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := parseSkipValues(tc.values)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("parseSkipValues(%q) error = %v, want error %v", tc.values, err, tc.wantErr)
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("parseSkipValues(%q) = %v, want %v", tc.values, got, tc.want)
+			}
+		})
 	}
 }
 
