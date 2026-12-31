@@ -587,13 +587,21 @@ type PreRunFailureDetector interface {
 	PreRunFailures(ctx context.Context, checks []Check) ([]bool, error)
 }
 
-// FailedStepHost names the step each failed check stopped at, from the
+// FailedStep is the step a failed check stopped at. StartedAt and CompletedAt
+// are zero when the provider does not report them.
+type FailedStep struct {
+	Name        string
+	StartedAt   time.Time
+	CompletedAt time.Time
+}
+
+// FailedStepHost reports the step each failed check stopped at, from the
 // provider's own step-level conclusions. It is optional, and the CI step
 // consults it only under ci.failure_details.
 type FailedStepHost interface {
-	// FailedSteps returns a slice parallel to checks: entry i is the name of the
-	// first step that failed checks[i], or "" when the provider does not say.
-	FailedSteps(ctx context.Context, checks []Check) []string
+	// FailedSteps returns a slice parallel to checks: entry i is the first step
+	// that failed checks[i], or the zero value when the provider does not say.
+	FailedSteps(ctx context.Context, checks []Check) []FailedStep
 }
 
 // CheckRerunner re-runs the provider-side work behind a failed check without

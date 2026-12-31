@@ -1634,7 +1634,7 @@ func TestFailedSteps_NamesEachJobsFirstFailedStep(t *testing.T) {
 	host := New(githubTestCmdFactory(map[string]githubTestResponse{
 		"gh run view 1 --repo test/repo --json jobs": {
 			stdout: `{"jobs":[` +
-				`{"databaseId":2,"name":"unit","conclusion":"failure","steps":[{"name":"Set up job","number":1,"conclusion":"success"},{"name":"Run tests","number":2,"conclusion":"failure"},{"name":"Upload logs","number":3,"conclusion":"failure"}]},` +
+				`{"databaseId":2,"name":"unit","conclusion":"failure","steps":[{"name":"Set up job","number":1,"conclusion":"success"},{"name":"Run tests","number":2,"conclusion":"failure","startedAt":"2026-12-31T18:02:35Z","completedAt":"2026-12-31T18:02:41Z"},{"name":"Upload logs","number":3,"conclusion":"failure"}]},` +
 				`{"databaseId":3,"name":"schema","conclusion":"failure","steps":[{"name":"Check schema","number":2,"conclusion":"failure"}]}` +
 				`]}` + "\n",
 		},
@@ -1647,8 +1647,14 @@ func TestFailedSteps_NamesEachJobsFirstFailedStep(t *testing.T) {
 		{Name: "schema", Link: "https://github.com/test/repo/actions/runs/1/job/3"},
 		{Name: "external", Link: "https://ci.example/7"},
 	})
-	if want := []string{"Run tests", "", "Check schema", ""}; !slices.Equal(got, want) {
-		t.Errorf("FailedSteps = %q, want %q", got, want)
+	want := []scm.FailedStep{
+		{Name: "Run tests", StartedAt: time.Date(2026, 12, 31, 18, 2, 35, 0, time.UTC), CompletedAt: time.Date(2026, 12, 31, 18, 2, 41, 0, time.UTC)},
+		{},
+		{Name: "Check schema"},
+		{},
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("FailedSteps = %v, want %v", got, want)
 	}
 }
 

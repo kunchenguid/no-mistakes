@@ -6,7 +6,10 @@ import (
 	"log/slog"
 	"regexp"
 	"strings"
+	"time"
+	"unicode"
 
+	"github.com/charmbracelet/x/ansi"
 	"github.com/kunchenguid/no-mistakes/internal/pipeline"
 	"github.com/kunchenguid/no-mistakes/internal/scm"
 )
@@ -16,10 +19,9 @@ import (
 const ciFailureDetailMaxRunes = 200
 
 var (
-	ciLogANSI = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]`)
 	// ciLogPrefix is what gh and the runner put before a line's own text: the
 	// "job<TAB>step<TAB>" columns and the timestamp.
-	ciLogPrefix = regexp.MustCompile(`^(?:[^\t]*\t[^\t]*\t)?\x{FEFF}?\d{4}-\d{2}-\d{2}T[\d:.]+Z ?`)
+	ciLogPrefix = regexp.MustCompile(`^(?:[^\t]*\t[^\t]*\t)?\x{FEFF}?(\d{4}-\d{2}-\d{2}T[\d:.]+Z) ?`)
 	// Both patterns match only at the start of a line, so prose that merely
 	// mentions a failure is not picked. An error line may follow a file position.
 	ciLogVerdictLine = regexp.MustCompile(`^(?:--- FAIL:|FAIL(?:ED)?\s+\S|not ok \d|[✖✗✕×] )`)
@@ -49,7 +51,7 @@ func ciFailureDetails(sctx *pipeline.StepContext, host scm.Host, pr *scm.PR, fai
 		return nil, nil
 	}
 
-	steps := make([]string, len(checks))
+	steps := make([]scm.FailedStep, len(checks))
 	if stepHost, ok := host.(scm.FailedStepHost); ok {
 		steps = stepHost.FailedSteps(sctx.Ctx, checks)
 	}
@@ -63,7 +65,7 @@ func ciFailureDetails(sctx *pipeline.StepContext, host scm.Host, pr *scm.PR, fai
 		}
 		for i := range logs {
 			if i < len(errorLines) {
-				errorLines[i] = firstCIErrorLine(logs[i].Output)
+				errorLines[i] = firstCIErrorLine(logs[i].Output, steps[i])
 			}
 		}
 	} else if host.Capabilities().FailedCheckLogs && len(checks) == 1 {
@@ -74,13 +76,13 @@ func ciFailureDetails(sctx *pipeline.StepContext, host scm.Host, pr *scm.PR, fai
 		if err != nil {
 			slog.Warn("failed to fetch CI logs for failure details", "err", err)
 		}
-		errorLines[0] = firstCIErrorLine(output)
+		errorLines[0] = firstCIErrorLine(output, steps[0])
 	}
 
 	details := make(map[string]string, len(checks))
 	for i, check := range checks {
 		var parts []string
-		if step := boundedCILogText(steps[i]); step != "" {
+		if step := boundedCILogText(steps[i].Name); step != "" {
 			parts = append(parts, fmt.Sprintf("step %q", step))
 		}
 		if errorLines[i] != "" {
@@ -97,17 +99,31 @@ func ciFailureDetails(sctx *pipeline.StepContext, host scm.Host, pr *scm.PR, fai
 // failed, taking the first line of the strongest kind present: a runner
 // ##[error] annotation, a test runner's failure verdict, a line that opens with
 // an error marker, and last the runner's own exit-code line. A plain error line
-// ranks below a verdict because a passing test can print one.
-func firstCIErrorLine(log string) string {
+// ranks below a verdict because a passing test can print one. When the failed
+// step's times are known, only lines stamped within it are read, and a line
+// without a timestamp belongs with the one before it.
+func firstCIErrorLine(log string, step scm.FailedStep) string {
 	var annotation, verdict, errorLine, exitLine string
 	keepFirst := func(dst *string, text string) {
 		if *dst == "" {
 			*dst = text
 		}
 	}
+	windowed := !step.StartedAt.IsZero() && !step.CompletedAt.IsZero()
+	// Step times are truncated to whole seconds.
+	end := step.CompletedAt.Add(time.Second)
+	inStep := true
 	for line := range strings.Lines(log) {
-		text := ciLogPrefix.ReplaceAllString(line, "")
-		text = strings.TrimSpace(ciLogANSI.ReplaceAllString(text, ""))
+		if prefix := ciLogPrefix.FindStringSubmatch(line); prefix != nil {
+			line = line[len(prefix[0]):]
+			if at, err := time.Parse(time.RFC3339Nano, prefix[1]); err == nil && windowed {
+				inStep = !at.Before(step.StartedAt) && at.Before(end)
+			}
+		}
+		if !inStep {
+			continue
+		}
+		text := strings.TrimSpace(ansi.Strip(line))
 		message, annotated := strings.CutPrefix(text, "##[error]")
 		switch {
 		case annotated && ciLogExitLine.MatchString(message):
@@ -124,14 +140,15 @@ func firstCIErrorLine(log string) string {
 }
 
 // boundedCILogText makes untrusted provider text safe to place in a one-line
-// finding: no control characters, single spaces, bounded length.
+// finding: no escape sequences or control characters, single spaces, bounded
+// length.
 func boundedCILogText(text string) string {
 	text = strings.Map(func(r rune) rune {
-		if r < ' ' || r == 0x7f {
+		if unicode.IsControl(r) {
 			return ' '
 		}
 		return r
-	}, strings.ToValidUTF8(text, ""))
+	}, ansi.Strip(strings.ToValidUTF8(text, "")))
 	runes := []rune(sanitizePromptText(text))
 	if len(runes) > ciFailureDetailMaxRunes {
 		return string(runes[:ciFailureDetailMaxRunes-3]) + "..."

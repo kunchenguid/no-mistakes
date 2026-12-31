@@ -1229,15 +1229,17 @@ func (h *Host) PreRunFailures(ctx context.Context, checks []scm.Check) ([]bool, 
 	return result, nil
 }
 
-// FailedSteps names the first failed step of each check's Actions job. A step
+// FailedSteps reports the first failed step of each check's Actions job. A step
 // whose failure the workflow tolerates (continue-on-error) concludes success,
-// so it is never named.
-func (h *Host) FailedSteps(ctx context.Context, checks []scm.Check) []string {
-	result := make([]string, len(checks))
+// so it is never reported.
+func (h *Host) FailedSteps(ctx context.Context, checks []scm.Check) []scm.FailedStep {
+	result := make([]scm.FailedStep, len(checks))
 	h.eachCheckJob(ctx, checks, func(i int, job githubRunJob) {
 		for _, step := range job.Steps {
 			if strings.EqualFold(strings.TrimSpace(step.Conclusion), "failure") {
-				result[i] = strings.TrimSpace(step.Name)
+				started, _ := time.Parse(time.RFC3339, step.StartedAt)
+				completed, _ := time.Parse(time.RFC3339, step.CompletedAt)
+				result[i] = scm.FailedStep{Name: strings.TrimSpace(step.Name), StartedAt: started, CompletedAt: completed}
 				return
 			}
 		}
@@ -1518,10 +1520,12 @@ type githubRunJob struct {
 }
 
 type githubJobStep struct {
-	Name       string `json:"name"`
-	Number     int    `json:"number"`
-	Status     string `json:"status"`
-	Conclusion string `json:"conclusion"`
+	Name        string `json:"name"`
+	Number      int    `json:"number"`
+	Status      string `json:"status"`
+	Conclusion  string `json:"conclusion"`
+	StartedAt   string `json:"startedAt"`
+	CompletedAt string `json:"completedAt"`
 }
 
 func selectedRunJobIDs(ctx context.Context, h *Host, run githubRun, targets map[string]struct{}) ([]int, error) {

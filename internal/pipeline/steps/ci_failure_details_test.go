@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/kunchenguid/no-mistakes/internal/config"
@@ -18,7 +19,7 @@ import (
 // counts them. The embedded nil scm.Host panics on any other provider call.
 type fakeFailureHost struct {
 	scm.Host
-	steps     map[string]string
+	steps     map[string]scm.FailedStep
 	logs      map[string]scm.FailedCheckLog
 	logsErr   error
 	asked     []string
@@ -30,9 +31,9 @@ func (h *fakeFailureHost) Capabilities() scm.Capabilities {
 	return scm.Capabilities{FailedCheckLogs: true}
 }
 
-func (h *fakeFailureHost) FailedSteps(_ context.Context, checks []scm.Check) []string {
+func (h *fakeFailureHost) FailedSteps(_ context.Context, checks []scm.Check) []scm.FailedStep {
 	h.stepReads++
-	out := make([]string, len(checks))
+	out := make([]scm.FailedStep, len(checks))
 	for i, check := range checks {
 		out[i] = h.steps[check.ProviderID]
 	}
@@ -84,7 +85,7 @@ func failedCheck(name, id string) scm.Check {
 
 func TestCIFailureDetails_OffAddsNoReadAndKeepsTheDescription(t *testing.T) {
 	t.Parallel()
-	host := &fakeFailureHost{steps: map[string]string{"1": "Run tests"}}
+	host := &fakeFailureHost{steps: map[string]scm.FailedStep{"1": {Name: "Run tests"}}}
 	got := describeFailures(t, host, false, []scm.Check{failedCheck("test", "1")})
 	if want := []string{"CI check failing: test - provider reported failure - https://ci.example/1"}; !slices.Equal(got, want) {
 		t.Errorf("descriptions = %q, want %q", got, want)
@@ -98,7 +99,7 @@ func TestCIFailureDetails_OffAddsNoReadAndKeepsTheDescription(t *testing.T) {
 func TestCIFailureDetails_NamesEachChecksOwnStepAndError(t *testing.T) {
 	t.Parallel()
 	host := &fakeFailureHost{
-		steps: map[string]string{"1": "Run tests", "2": "Check schema"},
+		steps: map[string]scm.FailedStep{"1": {Name: "Run tests"}, "2": {Name: "Check schema"}},
 		logs: map[string]scm.FailedCheckLog{
 			"1": {Output: "test\tUNKNOWN STEP\t2026-12-31T18:09:46.1Z --- FAIL: TestParse (0.00s)\n"},
 			"2": {Output: "##[error]schema.json is out of date\n"},
@@ -114,6 +115,31 @@ func TestCIFailureDetails_NamesEachChecksOwnStepAndError(t *testing.T) {
 	}
 	if host.stepReads != 1 || host.logReads != 1 {
 		t.Errorf("reads = %d steps, %d logs, want one of each", host.stepReads, host.logReads)
+	}
+}
+
+func TestCIFailureDetails_QuotesOnlyTheFailedStepsLines(t *testing.T) {
+	t.Parallel()
+	line := func(at, text string) string {
+		return "build\tUNKNOWN STEP\t2026-12-31T" + at + "Z " + text + "\n"
+	}
+	host := &fakeFailureHost{
+		steps: map[string]scm.FailedStep{"1": {
+			Name:        "\x1b[31mBuild\x1b[0m\u009ball",
+			StartedAt:   time.Date(2026, 12, 31, 18, 10, 0, 0, time.UTC),
+			CompletedAt: time.Date(2026, 12, 31, 18, 10, 5, 0, time.UTC),
+		}},
+		logs: map[string]scm.FailedCheckLog{"1": {Output: line("18:09:50.1000000", "##[error]unused variable") +
+			line("18:09:59.9000000", "--- FAIL: TestAdvisory (0.00s)") +
+			"##[error]more advisory output\n" +
+			line("18:10:00.2000000", "error: cannot find module") +
+			line("18:10:05.9000000", "##[error]Process completed with exit code 1.") +
+			line("18:10:06.0000000", "##[error]cleanup failed")}},
+	}
+	got := describeFailures(t, host, true, []scm.Check{failedCheck("build", "1")})
+	want := []string{`CI check failing: build - provider reported failure - https://ci.example/1 - step "Build all" - error: cannot find module`}
+	if !slices.Equal(got, want) {
+		t.Errorf("descriptions = %q\nwant %q", got, want)
 	}
 }
 
@@ -156,13 +182,15 @@ func TestFirstCIErrorLine(t *testing.T) {
 		{"colored compiler error with a position", gh + "\x1b[31msrc/a.ts:3:7 error TS2322: Type mismatch\x1b[0m\n", "src/a.ts:3:7 error TS2322: Type mismatch"},
 		{"rust error code", "error[E0308]: mismatched types\n", "error[E0308]: mismatched types"},
 		{"prose about errors is skipped", "0 errors found\nerror handling is enabled\nfailed: 0\nError: boom\n", "Error: boom"},
-		{"control characters become spaces", "Error: a\x00b\x07\n", "Error: a b"},
+		{"control characters become spaces", "Error: a\x00b\x07\x7fc\u0085d\u009be\n", "Error: a b c d e"},
+		{"charset selection is removed", "\x1b(BError: boom\x1b(B\x1b[m\n", "Error: boom"},
+		{"hyperlinks ended by BEL or ST are removed", "\x1b]8;;https://a.example\x07Error\x1b]8;;\x07: \x1b]8;;https://b.example\x1b\\boom\x1b]8;;\x1b\\\n", "Error: boom"},
 	} {
-		if got := firstCIErrorLine(tc.log); got != tc.want {
+		if got := firstCIErrorLine(tc.log, scm.FailedStep{}); got != tc.want {
 			t.Errorf("%s: firstCIErrorLine = %q, want %q", tc.name, got, tc.want)
 		}
 	}
-	long := firstCIErrorLine("Error: " + strings.Repeat("é", 5000))
+	long := firstCIErrorLine("Error: "+strings.Repeat("é", 5000), scm.FailedStep{})
 	if n := utf8.RuneCountInString(long); n != ciFailureDetailMaxRunes || !utf8.ValidString(long) {
 		t.Errorf("long line kept %d runes (valid UTF-8: %t), want %d", n, utf8.ValidString(long), ciFailureDetailMaxRunes)
 	}
