@@ -52,7 +52,7 @@ func Execute() int {
 
 func newRootCmd() *cobra.Command {
 	var autoYes bool
-	var skipValue string
+	var skipValues []string
 
 	cmd := &cobra.Command{
 		Use:     "no-mistakes",
@@ -71,7 +71,7 @@ func newRootCmd() *cobra.Command {
 		// still fall back to headless mode when no TTY is available.
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return trackCommand("root", func() error {
-				skipSteps, err := parseSkipSteps(skipValue)
+				skipSteps, err := parseSkipValues(skipValues)
 				if err != nil {
 					return err
 				}
@@ -81,7 +81,7 @@ func newRootCmd() *cobra.Command {
 	}
 
 	cmd.Flags().BoolVarP(&autoYes, "yes", "y", false, "run setup wizard and accept defaults automatically")
-	cmd.Flags().StringVar(&skipValue, "skip", "", "comma-separated pipeline steps to skip for a new run")
+	cmd.Flags().StringArrayVar(&skipValues, "skip", nil, "comma-separated pipeline steps to skip for a new run; repeated flags are combined")
 
 	cmd.AddCommand(newInitCmd())
 	cmd.AddCommand(newSkillCmd())

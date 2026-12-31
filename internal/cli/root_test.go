@@ -73,6 +73,16 @@ func TestRootYesRunsWizardNonInteractively(t *testing.T) {
 }
 
 func TestRootSkipPassesStepsToWizard(t *testing.T) {
+	for name, args := range map[string][]string{
+		"comma-separated": {"--skip", "test,lint", "-y"},
+		"repeated":        {"--skip", "test", "--skip", "lint", "-y"},
+	} {
+		t.Run(name, func(t *testing.T) { testRootSkipPassesStepsToWizard(t, args) })
+	}
+}
+
+func testRootSkipPassesStepsToWizard(t *testing.T, args []string) {
+	t.Helper()
 	setupTestRepo(t)
 	nmHome := makeSocketSafeTempDir(t)
 	t.Setenv("NM_HOME", nmHome)
@@ -114,8 +124,8 @@ func TestRootSkipPassesStepsToWizard(t *testing.T) {
 	runTUI = func(string, *ipc.Client, *ipc.RunInfo, string) error { return nil }
 	defer func() { runTUI = prevRunTUI }()
 
-	if _, err := executeCmd("--skip", "test,lint", "-y"); err != nil {
-		t.Fatalf("executeCmd(--skip test,lint -y) error = %v", err)
+	if _, err := executeCmd(args...); err != nil {
+		t.Fatalf("executeCmd(%v) error = %v", args, err)
 	}
 	want := []types.StepName{types.StepTest, types.StepLint}
 	if !reflect.DeepEqual(gotSkip, want) {

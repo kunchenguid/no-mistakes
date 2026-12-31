@@ -12,14 +12,15 @@ no-mistakes
 no-mistakes --skip test,lint
 ```
 
-| Flag          | Type     | Default | Description                                          |
-| ------------- | -------- | ------- | ---------------------------------------------------- |
-| `-y`, `--yes` | `bool`   | `false` | Run setup wizard and accept defaults automatically   |
-| `--skip`      | `string` | (none)  | Comma-separated pipeline steps to skip for a new run |
+| Flag          | Type                 | Default | Description                                          |
+| ------------- | -------------------- | ------- | ---------------------------------------------------- |
+| `-y`, `--yes` | `bool`               | `false` | Run setup wizard and accept defaults automatically   |
+| `--skip`      | `string`, repeatable | (none)  | Comma-separated pipeline steps to skip for a new run |
 
 Unlike `no-mistakes attach`, bare `no-mistakes` only auto-attaches to an active run on the current branch.
 `--skip` only applies when bare `no-mistakes` starts a new pipeline run through the wizard; it does not skip a step on an already-active run.
 The only valid `--skip` step names are `intent`, `rebase`, `review`, `test`, `document`, `lint`, `push`, `pr`, and `ci`. Repository gate names are refused.
+Repeated `--skip` flags are combined, so `--skip push --skip pr` is the same as `--skip push,pr`.
 Skipping `review` while `push` is still scheduled fails the run before any step runs, because Push only publishes a head that Review approved; to continue, let Review run or skip `push` as well. See [Push](/no-mistakes/reference/pipeline-steps/#push).
 
 ## no-mistakes init
@@ -162,7 +163,7 @@ no-mistakes axi run --intent "the user's goal" --pr-title "Add widget export" --
 | `--verification-plan` | `string` | (none) | Path to a nonempty UTF-8 verification plan, at most 64 KiB (65,536 bytes), captured as separate evidence for a new run only |
 | `--caller-restrictions` | `string` | (none) | Capture a UTF-8 file of caller action restrictions as immutable instructions for every agent turn in a new run |
 | `-y`, `--yes`   | `bool`   | `false` | Auto-resolve eligible gates until a decision point or outcome                                       |
-| `--skip`        | `string` | (none)  | Comma-separated pipeline steps to skip                                                               |
+| `--skip`        | `string`, repeatable | (none)  | Comma-separated pipeline steps to skip                                                               |
 | `--base-branch` | `string` | (none)  | Integration branch for this run only; overrides [`pr.base_branch`](/no-mistakes/reference/repo-config/#prbase_branch) |
 | `--base-remote` | `string` | `origin` | Named integration remote for this run, independent of a configured fork push target |
 | `--no-publish-intent` | `bool` | `false` | Keep the generated `## Intent` section out of the PR body for this run; tighten-only, see below |
@@ -182,7 +183,7 @@ Explicit intent is the user's goal or request, not a description of the diff.
 no-mistakes uses the supplied text instead of transcript inference; see [Intent input](#intent-input) for transports and whitespace handling.
 Err on the side of completeness: include the goal, important decisions and tradeoffs, constraints or approaches ruled in or out, and explicit requests that might otherwise look surprising in the diff.
 When starting a new run, `axi run` refuses the default branch and uncommitted working trees with actionable errors instead of auto-branching or auto-committing.
-`--skip` accepts the same step names as bare `no-mistakes --skip`. Skipping `review` while `push` is still scheduled fails the run before any step runs, because Push only publishes a head that Review approved: the Review row changes from `skipped` to `failed` with no step log, and the `review skip prevents push` reason is the step and run error. Let Review run, or skip `push` as well (`--skip review,push`); see [Push](/no-mistakes/reference/pipeline-steps/#push).
+`--skip` accepts the same step names as bare `no-mistakes --skip`, and repeated flags are combined the same way. Skipping `review` while `push` is still scheduled fails the run before any step runs, because Push only publishes a head that Review approved: the Review row changes from `skipped` to `failed` with no step log, and the `review skip prevents push` reason is the step and run error. Let Review run, or skip `push` as well (`--skip review,push`); see [Push](/no-mistakes/reference/pipeline-steps/#push).
 Ordinary reattachment to an in-flight run does not require intent input and never replaces that run's intent, even if new text is supplied. [Strict launch receipts](#strict-launch-receipts) require the original intent bytes on every retry, using any of the input transports below.
 
 ### Intent input
