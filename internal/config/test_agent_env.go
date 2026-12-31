@@ -52,6 +52,9 @@ func (e *AgentEnv) UnmarshalYAML(node *yaml.Node) error {
 		if value.ShortTag() == "!!null" {
 			return fmt.Errorf(`test.agent_env.%s has no value; write "" for an empty one`, name)
 		}
+		if strings.ContainsRune(value.Value, 0) {
+			return fmt.Errorf("test.agent_env.%s contains a NUL character, which no environment variable can hold", name)
+		}
 		if strings.HasPrefix(value.Value, "~/") {
 			return fmt.Errorf("test.agent_env.%s starts with ~/, which is not expanded here; write the full path", name)
 		}

@@ -56,6 +56,7 @@ func TestTestAgentEnvRefusesWhatCannotReachTheAgent(t *testing.T) {
 		"explicit null":         {entry("GH_TOKEN: ~"), "GH_TOKEN"},
 		"list value":            {entry("GH_TOKEN: [" + secret + "]"), "GH_TOKEN"},
 		"mapping value":         {entry("GH_TOKEN: {token: " + secret + "}"), "GH_TOKEN"},
+		"escaped NUL":           {entry(`GH_TOKEN: "` + secret + `\0"`), "GH_TOKEN"},
 		"home shorthand":        {entry("GH_CONFIG_DIR: ~/" + secret), "GH_CONFIG_DIR"},
 		"name with equals sign": {entry(`"GH_TOKEN=x": ` + secret), "GH_TOKEN=x"},
 		"name with a dash":      {entry("GH-TOKEN: " + secret), "GH-TOKEN"},

@@ -1752,7 +1752,7 @@ OpenCode and Rovo Dev keep one server for the run, so with this setting each Tes
 The step log and the Test prompt name the variables, never their values.
 The prompt tells the agent that they are deliberate, and to report a scenario that needs the withheld access as `untested`.
 
-- A value is literal text. `$NAME` is not expanded, and a value that starts with `~/` is refused.
+- A value is literal text. `$NAME` is not expanded, and a value that starts with `~/` or contains a NUL character is refused.
 - Write `""` for an empty value. A key with no value is refused.
 - Variables that no-mistakes or an agent adapter sets or removes itself are refused, such as `NM_HOME`, `GIT_EDITOR`, and `GIT_AUTHOR_NAME`.
 
