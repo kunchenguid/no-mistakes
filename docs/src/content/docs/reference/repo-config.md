@@ -113,6 +113,7 @@ ci:
   revalidate_repairs: false
   review_bot_comments: on_failure # or: always
   review_bot_comments_early: false
+  failure_details: false
   rebase_behind: false
   carry_review_on_replay: false
   required_reviews: [] # opt in with: [coderabbit], [copilot], or both
@@ -1163,6 +1164,32 @@ Without it, a slow check holds back comments a bot posted long before. With it, 
 This value is read only from the trusted default-branch copy of this file, like the rest of the `ci` block.
 A value set here wins over the operator's own [`ci.review_bot_comments_early`](/no-mistakes/reference/global-config/#cireview_bot_comments_early), in both directions.
 
+### ci.failure_details
+
+Whether a failing CI check's finding also says where and why its job failed.
+
+| | |
+|---|---|
+| Type | `bool` |
+| Default | `false` |
+| Trust | Read only from the trusted default branch |
+
+```yaml
+ci:
+  failure_details: true
+```
+
+Without it, the finding carries the check's name, the provider's state, and the link. With it, the finding also names the failing step and quotes the line of the job log that best states the error, for example `CI check failing: test - provider reported failure - <link> - step "Run tests" - --- FAIL: TestParse (0.00s)`.
+
+- The step name comes from GitHub Actions' own step conclusions. Other providers report no step name, so their findings carry at most the error line.
+- The error line comes from the same failed-log retrieval a CI repair uses, so it needs a provider that supports it. On GitHub only the log lines timestamped within the failed step are searched. Lines in its first second, which the previous step can share, are used only when no later line states the error. Reading stops at the step's own exit-code line when that is in its final second; without it (for example a failed `uses:` action), or when the step starts and ends within one second, a neighbouring step's line can be quoted. Terminal formatting and control characters are removed and the line is cut to 200 characters.
+- Forgejo and provider plugins have no per-check logs, so their findings get an error line only when exactly one check other than a review bot's failed.
+- It costs one job read per workflow run and one failed-log retrieval each time failing checks reach a gate. A review bot's check is never read. The idle-timeout gate is the exception: it lists check names only.
+- It changes the finding's text only. A step or log that cannot be read is left out, and the gate opens as it does without this setting. The exception is a [provider plugin](/no-mistakes/reference/provider-plugin-protocol/) that breaks its contract on the log read: that fails the CI step, as it does elsewhere.
+
+This value is read only from the trusted default-branch copy of this file, like the rest of the `ci` block.
+A value set here wins over the operator's own [`ci.failure_details`](/no-mistakes/reference/global-config/#cifailure_details), in both directions.
+
 ### ci.rebase_behind
 
 Whether the CI monitor rebases a green GitHub PR that GitHub reports `mergeStateStatus: BEHIND`.
@@ -1291,7 +1318,7 @@ ci:
     - preview-deploy
 ```
 
-A listed check that fails, including during GitHub's job setup, and that the pull request can merge without, is reported by the [CI step](/no-mistakes/reference/pipeline-steps/#ci) as an `ask-user` warning. It gets no fix round, spends no `auto_fix.ci` attempt, and triggers no failed-log lookup. The step still parks for a person and does not report `checks-passed`.
+A listed check that fails, including during GitHub's job setup, and that the pull request can merge without, is reported by the [CI step](/no-mistakes/reference/pipeline-steps/#ci) as an `ask-user` warning. It gets no fix round, spends no `auto_fix.ci` attempt, and triggers no failed-log lookup for a repair ([`ci.failure_details`](#cifailure_details) still reads the log for the finding's text). The step still parks for a person and does not report `checks-passed`.
 
 The setting never covers a required check. A listed check keeps normal handling, and the step logs a warning, unless GitHub positively reports it as not required for this pull request. Other providers do not report that, so the list has no effect on them.
 

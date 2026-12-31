@@ -96,6 +96,9 @@ type ciIssues struct {
 	// bot is read only for a head it has itself reported on
 	// (ci.review_bot_comments_early).
 	registeredBotsOnly bool
+	// failureDetails is what each failing check's job reported about its
+	// failure, keyed by checkTrackingKey (ci.failure_details).
+	failureDetails map[string]string
 }
 
 // ciObservationFindings converts one settled observation into findings, one
@@ -159,7 +162,7 @@ func ciObservationFindings(issues ciIssues) Findings {
 				Category:    types.FindingCategoryCIReportOnly,
 				Check:       check.Name,
 				CheckID:     check.ProviderID,
-				Description: ciCheckDescription(check) + reportOnlyNote,
+				Description: ciCheckDescription(check, issues.failureDetails) + reportOnlyNote,
 			})
 			continue
 		}
@@ -170,7 +173,7 @@ func ciObservationFindings(issues ciIssues) Findings {
 			Category:    types.FindingCategoryCICheck,
 			Check:       check.Name,
 			CheckID:     check.ProviderID,
-			Description: ciCheckDescription(check),
+			Description: ciCheckDescription(check, issues.failureDetails),
 		})
 	}
 	// A comment two checks of one app share belongs to the one that keeps
@@ -316,14 +319,18 @@ func selectedFailingChecks(checks []scm.Check, names []string) []scm.Check {
 
 // ciCheckDescription keeps the "CI check failing: <name>" prefix every earlier
 // CI gate used, then adds the provider's own state and details link so a human
-// reading the gate can open the check without leaving the finding.
-func ciCheckDescription(check scm.Check) string {
+// reading the gate can open the check without leaving the finding. Under
+// ci.failure_details it ends with what the failed job reported.
+func ciCheckDescription(check scm.Check, details map[string]string) string {
 	description := fmt.Sprintf("CI check failing: %s", check.Name)
 	if state := strings.ToLower(strings.TrimSpace(check.State)); state != "" {
 		description += fmt.Sprintf(" - provider reported %s", state)
 	}
 	if link := strings.TrimSpace(check.Link); link != "" {
 		description += " - " + link
+	}
+	if detail := details[checkTrackingKey(check)]; detail != "" {
+		description += " - " + detail
 	}
 	return description
 }

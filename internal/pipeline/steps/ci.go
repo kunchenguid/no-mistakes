@@ -1020,7 +1020,12 @@ func (s *CIStep) Execute(sctx *pipeline.StepContext) (outcome *pipeline.StepOutc
 					s.lastFixedCompletedAt = nil
 					sctx.DeferredFindings = ""
 					s.observedCompletedAt = terminalFailureCompletionTimes(checks)
+					details, err := ciFailureDetails(sctx, host, pr, selectedFailingChecks(checks, failing))
+					if err != nil {
+						return nil, err
+					}
 					findings := ciObservationFindings(ciIssues{
+						failureDetails:      details,
 						provider:            host.Provider(),
 						requiredReviews:     requiredReviews(sctx),
 						reportOnly:          reportOnlyChecks(sctx),

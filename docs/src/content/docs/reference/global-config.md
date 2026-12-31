@@ -90,6 +90,7 @@ ci:
   revalidate_repairs: false
   review_bot_comments: on_failure # or: always
   review_bot_comments_early: false
+  failure_details: false
   rebase_behind: false
   carry_review_on_replay: false
   release_after_checks_pass: false
@@ -1234,6 +1235,22 @@ The operator-level fallback for [`ci.review_bot_comments_early`](/no-mistakes/re
 ```yaml
 ci:
   review_bot_comments_early: true
+```
+
+An explicit value in the trusted repository config overrides this value in either direction.
+
+### ci.failure_details
+
+The operator-level fallback for [`ci.failure_details`](/no-mistakes/reference/repo-config/#cifailure_details), whose per-repository reference owns the semantics, the cost, and the trust boundary.
+
+| | |
+|---|---|
+| Type | `bool` |
+| Default | `false` |
+
+```yaml
+ci:
+  failure_details: true
 ```
 
 An explicit value in the trusted repository config overrides this value in either direction.
