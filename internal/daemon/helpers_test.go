@@ -541,15 +541,10 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"structured
 func waitForRunTerminalState(t *testing.T, d *db.DB, runID string) *db.Run {
 	t.Helper()
 
-	timeout := 5 * time.Second
-	if runtime.GOOS == "windows" {
-		// Git-backed daemon runs routinely take about 10x longer on Windows,
-		// especially while the git-heavy CI shard runs several packages at once.
-		// Keep the assertion bounded without treating normal process-spawn load as
-		// a pipeline failure.
-		timeout = time.Minute
-	}
-	deadline := time.Now().Add(timeout)
+	// Git-backed daemon runs take about 10x longer on Windows and can exceed 5s
+	// on a slow macOS runner. Keep the assertion bounded without treating normal
+	// process-spawn load as a pipeline failure.
+	deadline := time.Now().Add(time.Minute)
 	for time.Now().Before(deadline) {
 		run, err := d.GetRun(runID)
 		if err != nil {
