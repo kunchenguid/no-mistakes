@@ -165,7 +165,7 @@ func UnsavedWorktreeWork(ctx context.Context, dir string) error {
 // submodule of dir. Git reports a submodule's modified and untracked files in
 // the superproject's status, but never its ignored files. A submodule's own
 // repository goes away with the worktree, so a commit that no remote-tracking
-// branch or tag contains is lost too, even when the superproject recorded it.
+// branch contains is lost too, even when the superproject recorded it.
 func unsavedSubmoduleWork(ctx context.Context, dir string) error {
 	index, err := git.RunRaw(ctx, dir, "ls-files", "--stage", "-z")
 	if err != nil {
@@ -190,12 +190,12 @@ func unsavedSubmoduleWork(ctx context.Context, dir string) error {
 		if err := UnsavedWorktreeWork(ctx, module); err != nil {
 			return fmt.Errorf("in a submodule: %w", err)
 		}
-		unpublished, err := git.Run(ctx, module, "rev-list", "--max-count=1", "HEAD", "--branches", "--not", "--remotes", "--tags")
+		unpublished, err := git.Run(ctx, module, "rev-list", "--max-count=1", "HEAD", "--branches", "--not", "--remotes")
 		if err != nil {
 			return errors.New("could not read a submodule's commits")
 		}
 		if unpublished != "" {
-			return errors.New("a submodule has a commit that no remote-tracking branch or tag contains")
+			return errors.New("a submodule has a commit that no remote-tracking branch contains")
 		}
 	}
 	return nil
@@ -261,8 +261,22 @@ func (e *Executor) pinParkedRunHead(ctx context.Context, recorded *db.Run, head 
 // continue is accepted only after this returns nil. It removes the ref only
 // while the worktree head contains its commit, so the commit stays reachable;
 // any other ref is evidence and stays.
-func (e *Executor) settleInterruptedPin(run *db.Run) error {
+func (e *Executor) settleInterruptedPin(run *db.Run, stepName types.StepName) error {
 	if run == nil || run.PRURL == nil || strings.TrimSpace(e.workDir) == "" {
+		return nil
+	}
+	for _, step := range e.steps {
+		if step.Name() == stepName {
+			if _, reconciles := step.(ApprovalGateReconciler); reconciles {
+				return nil
+			}
+		}
+	}
+	recorded, err := e.db.GetRun(run.ID)
+	if err != nil {
+		return fmt.Errorf("read publication before settling interrupted cancellation: %w", err)
+	}
+	if recorded == nil || !recorded.PushedToPR() {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(e.runContext(context.Background(), run.ID), terminalHeadTimeout)

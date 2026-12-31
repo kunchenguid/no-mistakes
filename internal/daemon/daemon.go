@@ -1072,7 +1072,7 @@ var parkedPRWritersStopped = procreap.WorktreeIdle
 // pushed to its PR and holds a recovery ref for another reason gets the same
 // protection.
 func parkedPRCancelCleanupReason(ctx context.Context, d *db.DB, run *db.Run, gateDir, wtDir string, afterSweep bool) string {
-	if run == nil {
+	if run == nil || (run.Status == types.RunCancelled && run.Error != nil && *run.Error == types.RunCancelReasonAbortedByUser) {
 		return ""
 	}
 	cancelled := run.Status == types.RunCancelled && run.Error != nil &&
@@ -1113,11 +1113,6 @@ func parkedPRCancelCleanupReason(ctx context.Context, d *db.DB, run *db.Run, gat
 		}
 		if !headAnchored(refCtx, wtDir, target, *run.LastPushedSHA) {
 			return fmt.Sprintf("run %s has a worktree head that its recovery ref does not contain; preserving", run.ID)
-		}
-		// Only a crash leaves a cancellation unrecorded. Every other end was
-		// recorded after the gate was answered or aborted.
-		if run.Error == nil || *run.Error != daemonCrashReason {
-			return ""
 		}
 		pinned = target
 	}

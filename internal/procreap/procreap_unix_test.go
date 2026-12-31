@@ -13,7 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kunchenguid/no-mistakes/internal/runenv"
 	"github.com/kunchenguid/no-mistakes/internal/shellenv"
 )
 
@@ -71,32 +70,6 @@ func TestSweepReapsStaleOrphanFromDaemonStartupShape(t *testing.T) {
 	}
 	if !pidGoneWithin(escapee, 5*time.Second) {
 		t.Fatalf("escapee %d still alive after Sweep", escapee)
-	}
-}
-
-// TestWorktreeIdleFindsDetachedRunProcessOutsideTheWorktree: a command of the
-// run left a child that has its own session, lost its parent, and works outside
-// the worktree. Nothing but the inherited run marker names it.
-func TestWorktreeIdleFindsDetachedRunProcessOutsideTheWorktree(t *testing.T) {
-	requireCWDLookup(t)
-	_, wt := newFakeWorktree(t)
-	const runID = "01TESTDETACHEDRUN"
-	t.Setenv(runenv.RunIDVar, runID)
-	escapee := startEscapeeUnderLeader(t, t.TempDir())
-	if err := WorktreeIdle(wt, runID); err == nil {
-		t.Fatalf("detached process %d of the run is alive, but the worktree counts as idle", escapee)
-	}
-	if err := WorktreeIdle(wt, "01OTHERRUN"); err != nil {
-		t.Fatalf("another run's process must not keep this worktree: %v", err)
-	}
-	if err := syscall.Kill(escapee, syscall.SIGKILL); err != nil {
-		t.Fatal(err)
-	}
-	if !pidGoneWithin(escapee, 5*time.Second) {
-		t.Fatalf("escapee %d still alive", escapee)
-	}
-	if err := WorktreeIdle(wt, runID); err != nil {
-		t.Fatalf("no process of the run is left: %v", err)
 	}
 }
 

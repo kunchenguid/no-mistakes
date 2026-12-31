@@ -66,6 +66,12 @@ func TestExecutor_InterruptedParkedCancelDoesNotStrandALaterRepair(t *testing.T)
 
 			executor := NewExecutor(database, p, nil, nil, nil, nil)
 			executor.workDir = dir
+			if err := database.UpdateRunPRURL(run.ID, *run.PRURL); err != nil {
+				t.Fatal(err)
+			}
+			if err := database.UpdateRunPublication(run.ID, db.PushBinding{HeadSHA: *run.LastPushedSHA, TargetKind: "upstream", TargetFingerprint: "test", Ref: "refs/heads/feature"}); err != nil {
+				t.Fatal(err)
+			}
 			parkForFix(t, database, executor, run)
 			if err := executor.Respond(types.StepReview, types.ActionFix, []string{"review-1"}); err != nil {
 				t.Fatal(err)
@@ -115,6 +121,12 @@ func TestExecutor_InterruptedPinKeepsEvidenceTheWorktreeDoesNotHold(t *testing.T
 	executor.workDir = dir
 	prURL := "https://github.com/test/repo/pull/42"
 	run.PRURL, run.LastPushedSHA = &prURL, &run.BaseSHA
+	if err := database.UpdateRunPRURL(run.ID, *run.PRURL); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.UpdateRunPublication(run.ID, db.PushBinding{HeadSHA: *run.LastPushedSHA, TargetKind: "upstream", TargetFingerprint: "test", Ref: "refs/heads/feature"}); err != nil {
+		t.Fatal(err)
+	}
 	parkForFix(t, database, executor, run)
 	if err := executor.Respond(types.StepReview, types.ActionFix, []string{"review-1"}); err == nil || !strings.Contains(err.Error(), "recovery ref") || !executor.waiting {
 		t.Fatalf("Respond() = %v, waiting = %v; a fix must not start over a commit the worktree head does not contain", err, executor.waiting)
@@ -271,7 +283,7 @@ func TestUnsavedWorktreeWork_Submodules(t *testing.T) {
 			execGit(t, module, "commit", "--allow-empty", "-m", "local only")
 			execGit(t, dir, "commit", "-am", "move module")
 		}},
-		{name: "commit that only a tag contains", prepare: func(t *testing.T, dir, module string) {
+		{name: "commit that only a tag contains", unsaved: true, prepare: func(t *testing.T, dir, module string) {
 			execGit(t, module, "commit", "--allow-empty", "-m", "released")
 			execGit(t, module, "tag", "v1")
 			execGit(t, dir, "commit", "-am", "move module")
@@ -318,5 +330,66 @@ func TestUnsavedWorktreeWork_Submodules(t *testing.T) {
 				t.Fatalf("a submodule with nothing to lose must not block: %v", err)
 			}
 		})
+	}
+}
+
+type pinScopeResumer struct{ findingsParkStep }
+
+func (s pinScopeResumer) ResumeApprovalGate(*StepContext, string) (types.ApprovalAction, bool, error) {
+	return types.ActionApprove, true, nil
+}
+
+type pinScopeReconciler struct{ pinScopeResumer }
+
+func (s pinScopeReconciler) ReconcileApprovalGate(*StepContext) (bool, error) {
+	return false, nil
+}
+
+func TestExecutor_InterruptedPinSettlementOnlyAtEligibleGates(t *testing.T) {
+	for _, tc := range []struct {
+		name                          string
+		published, reconciles, refuse bool
+	}{
+		{"inherited PR", false, false, false},
+		{"CI gate", true, true, false},
+		{"published review", true, false, true},
+	} {
+		for _, automatic := range []bool{false, true} {
+			t.Run(tc.name+map[bool]string{false: "/response", true: "/resume"}[automatic], func(t *testing.T) {
+				database, p, run, _ := setupTest(t)
+				prURL := "https://github.com/test/repo/pull/42"
+				run.PRURL, run.LastPushedSHA = &prURL, &run.BaseSHA
+				if err := database.UpdateRunPRURL(run.ID, prURL); err != nil {
+					t.Fatal(err)
+				}
+				if tc.published {
+					if err := database.UpdateRunPublication(run.ID, db.PushBinding{HeadSHA: run.HeadSHA, TargetKind: "upstream", TargetFingerprint: "test", Ref: "refs/heads/feature"}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				var step Step = pinScopeResumer{findingsParkStep{name: types.StepReview}}
+				if tc.reconciles {
+					step = pinScopeReconciler{pinScopeResumer{findingsParkStep{name: types.StepCI}}}
+				}
+				executor := NewExecutor(database, p, nil, nil, []Step{step}, nil)
+				executor.workDir = t.TempDir()
+				parkForFix(t, database, executor, run)
+				executor.waitingStep = step.Name()
+				if !automatic {
+					err := executor.Respond(step.Name(), types.ActionApprove, nil)
+					if (err != nil) != tc.refuse || executor.waiting != tc.refuse {
+						t.Fatalf("response err=%v waiting=%v; want refusal=%v", err, executor.waiting, tc.refuse)
+					}
+					return
+				}
+				executor.SetGateReconcileTimings(time.Millisecond, time.Second)
+				ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+				defer cancel()
+				response, _, err := executor.waitForApprovalOrReconcile(ctx, step, &StepContext{Run: run}, "", true)
+				if (err != nil) != tc.refuse || (!tc.refuse && response.action != types.ActionApprove) {
+					t.Fatalf("resume action=%s err=%v; want refusal=%v", response.action, err, tc.refuse)
+				}
+			})
+		}
 	}
 }

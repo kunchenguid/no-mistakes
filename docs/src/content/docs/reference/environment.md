@@ -315,7 +315,7 @@ The ID of the run that started a subprocess.
 | Type    | run ID, set for the agents and commands of a run        |
 | Default | injected; not a daemon-wide setting                     |
 
-The daemon uses this variable to find a run's processes that left their process group. See [the cleanup checks and their limits](/no-mistakes/concepts/daemon/#what-it-does). It selects nothing and authorizes nothing, so do not set it.
+The daemon uses this variable when starting a command to record its process group for the run; it never reads other processes' environments. See [the cleanup checks and their limits](/no-mistakes/concepts/daemon/#what-it-does). It selects nothing and authorizes nothing, so do not set it.
 
 ## `NO_MISTAKES_UMAMI_HOST`
 

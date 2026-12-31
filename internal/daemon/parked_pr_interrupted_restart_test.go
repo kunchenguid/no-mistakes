@@ -1,8 +1,10 @@
 package daemon
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -26,6 +28,9 @@ func TestRestartKeepsWorkAfterAnInterruptedParkedCancel(t *testing.T) {
 		unpinned bool
 		late     func(t *testing.T, wtDir string)
 		keep     bool
+		status   types.RunStatus
+		reason   string
+		writers  bool
 	}{
 		{name: "moved head and ignored file", keep: true, late: func(t *testing.T, wtDir string) {
 			gitCmd(t, wtDir, commit...)
@@ -40,11 +45,23 @@ func TestRestartKeepsWorkAfterAnInterruptedParkedCancel(t *testing.T) {
 		{name: "moved head without other work", late: func(t *testing.T, wtDir string) {
 			gitCmd(t, wtDir, commit...)
 		}},
+		{name: "superseded with ignored work", status: types.RunCancelled, reason: types.RunCancelReasonSuperseded, keep: true, late: func(t *testing.T, wtDir string) {
+			writeLateFile(t, filepath.Join(wtDir, "late.ignored"))
+		}},
+		{name: "ordinary failure with ignored work", status: types.RunFailed, reason: "step failed", keep: true, late: func(t *testing.T, wtDir string) {
+			writeLateFile(t, filepath.Join(wtDir, "late.ignored"))
+		}},
+		{name: "superseded with unverified writers", status: types.RunCancelled, reason: types.RunCancelReasonSuperseded, keep: true, writers: true, late: func(*testing.T, string) {}},
+		{name: "clean supersession", status: types.RunCancelled, reason: types.RunCancelReasonSuperseded, late: func(*testing.T, string) {}},
+		{name: "explicit abort", status: types.RunCancelled, reason: types.RunCancelReasonAbortedByUser, late: func(t *testing.T, wtDir string) {
+			writeLateFile(t, filepath.Join(wtDir, "late.ignored"))
+		}},
 		{name: "ordinary crash without a recovery ref", unpinned: true, late: func(t *testing.T, wtDir string) {
 			writeLateFile(t, filepath.Join(wtDir, "late.ignored"))
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			keep := tc.keep || (runtime.GOOS == "windows" && !tc.unpinned && tc.reason != types.RunCancelReasonAbortedByUser)
 			p := paths.WithRoot(t.TempDir())
 			if err := p.EnsureDirs(); err != nil {
 				t.Fatal(err)
@@ -85,6 +102,16 @@ func TestRestartKeepsWorkAfterAnInterruptedParkedCancel(t *testing.T) {
 			if err := d.UpdateRunStatus(run.ID, types.RunRunning); err != nil {
 				t.Fatal(err)
 			}
+			if tc.status != "" {
+				if err := d.UpdateRunErrorStatus(run.ID, tc.reason, tc.status); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.writers {
+				original := parkedPRWritersStopped
+				t.Cleanup(func() { parkedPRWritersStopped = original })
+				parkedPRWritersStopped = func(string, string) error { return errors.New("writer state unavailable") }
+			}
 			tc.late(t, wtDir)
 			late := gitOutput(t, wtDir, "rev-parse", "HEAD")
 
@@ -93,19 +120,23 @@ func TestRestartKeepsWorkAfterAnInterruptedParkedCancel(t *testing.T) {
 				t.Fatal(err)
 			}
 			recoverOnStartup(d, p, NewRunManager(d, p, nil), layout)
-			if recorded, err := d.GetRun(run.ID); err != nil || recorded.Status != types.RunFailed {
+			wantStatus := tc.status
+			if wantStatus == "" {
+				wantStatus = types.RunFailed
+			}
+			if recorded, err := d.GetRun(run.ID); err != nil || recorded.Status != wantStatus {
 				t.Fatalf("run = %+v, error = %v; want the crashed run failed", recorded, err)
 			}
-			if tc.keep {
+			if keep {
 				assertLateWork(t, wtDir, true, "startup")
 			}
 			reapWorktrees(d, p, worktreeReapPolicy{Retention: time.Nanosecond}, time.Now().Add(time.Hour))
-			if tc.keep {
+			if keep {
 				assertLateWork(t, wtDir, true, "retention")
 			}
 			NewRunManager(d, p, nil).removeRunWorktree(repo.ID, run.ID, gateDir, wtDir, "run_finished")
-			assertLateWork(t, wtDir, tc.keep, "finished-run cleanup")
-			if !tc.keep && !tc.unpinned {
+			assertLateWork(t, wtDir, keep, "finished-run cleanup")
+			if !keep && !tc.unpinned {
 				if anchored := gitOutput(t, gateDir, "rev-parse", custody.RecoveryRef(run.ID)); anchored != late {
 					t.Fatalf("removed the checkout with the recovery ref at %s, want its head %s", anchored, late)
 				}

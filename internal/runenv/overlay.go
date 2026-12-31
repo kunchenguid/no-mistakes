@@ -9,9 +9,6 @@ import (
 	"strings"
 )
 
-// RunIDVar marks every subprocess the daemon starts for a run with that run's
-// ID. Children inherit it, also after they leave their process group and lose
-// their parent, so internal/procreap can still attribute them to the run.
 const RunIDVar = "NO_MISTAKES_RUN_ID"
 
 // Overlay describes environment variables to set and remove for one run.

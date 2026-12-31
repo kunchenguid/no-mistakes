@@ -424,7 +424,7 @@ func (e *Executor) RespondWithOverrides(step types.StepName, action types.Approv
 	// Every response but an abort lets the run continue, and a later step can
 	// rewrite the head.
 	if action != types.ActionAbort {
-		if err := e.settleInterruptedPin(e.waitingRun); err != nil {
+		if err := e.settleInterruptedPin(e.waitingRun, step); err != nil {
 			e.mu.Unlock()
 			return RespondDispositions{}, &RespondRefusal{
 				Message: fmt.Sprintf("cannot %s %s: %v", action, step, err),
@@ -2647,7 +2647,7 @@ func (e *Executor) waitForApprovalOrReconcile(ctx context.Context, step Step, sc
 			// race guard reconciliation uses: an operator response that landed
 			// first wins.
 			if action, resume, err := e.resumeApprovalGate(ctx, step, sctx, findings); resume {
-				if e.settleInterruptedPin(sctx.Run) != nil {
+				if e.settleInterruptedPin(sctx.Run, step.Name()) != nil {
 					timer.Reset(e.gateReconcileInterval)
 					continue
 				}

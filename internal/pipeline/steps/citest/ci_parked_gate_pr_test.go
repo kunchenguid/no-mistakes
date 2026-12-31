@@ -2,10 +2,13 @@ package citest
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/kunchenguid/no-mistakes/internal/config"
+	"github.com/kunchenguid/no-mistakes/internal/forgecontext"
 	"github.com/kunchenguid/no-mistakes/internal/pipeline/steps"
 	"github.com/kunchenguid/no-mistakes/internal/pipeline/steps/internal/stepstest"
 	"github.com/kunchenguid/no-mistakes/internal/scm"
@@ -96,5 +99,44 @@ func TestCIStep_ObserveParkedGatePRIsBoundToTheHeldPR(t *testing.T) {
 	state, err := (&steps.CIStep{}).ObserveParkedGatePR(sctx)
 	if err != nil || state != scm.PRStateOpen {
 		t.Fatalf("ObserveParkedGatePR() = %q, %v; want the held PR's own state OPEN", state, err)
+	}
+}
+
+func TestCIStep_ObserveParkedGatePRRespectsProfileScope(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		profile, host string
+		allow         bool
+	}{
+		{"github.com/test", "github.com", true},
+		{"github.com/TEST", "github.com", true},
+		{"github.com/moved", "github.com", false},
+		{"github.com", "github.com", true},
+		{"github-alias/test", "github.com", true},
+		{"github.com/test", "other.example", false},
+	} {
+		t.Run(tc.profile+"/"+tc.host, func(t *testing.T) {
+			t.Parallel()
+			dir, baseSHA, headSHA := stepstest.SetupGitRepo(t)
+			sctx := stepstest.NewTestContext(t, &stepstest.MockAgent{AgentName: "test"}, dir, baseSHA, headSHA, config.Commands{})
+			sctx.Env = stepstest.FakeCIGH(t, "CLOSED", "[]")
+			logPath := filepath.Join(t.TempDir(), "provider-commands")
+			sctx.Env = append(sctx.Env, "FAKE_CLI_LOG="+logPath)
+			sctx.Repo.UpstreamURL = "https://github.com/moved/repo"
+			prURL := "https://github.com/test/repo/pull/42"
+			sctx.Run.PRURL = &prURL
+			sctx.Ctx = context.Background()
+			sctx.ForgeContext = &forgecontext.Context{Provider: scm.ProviderGitHub, ProfileHost: tc.profile, Host: tc.host}
+			state, err := (&steps.CIStep{}).ObserveParkedGatePR(sctx)
+			if tc.allow {
+				if err != nil || state != scm.PRStateClosed {
+					t.Fatalf("allowed held read: state=%q err=%v", state, err)
+				}
+			} else if err == nil || state != "" || !strings.HasPrefix(err.Error(), "bind PR URL to forge profile:") {
+				t.Fatalf("out-of-scope read: state=%q err=%v", state, err)
+			} else if data, readErr := os.ReadFile(logPath); !os.IsNotExist(readErr) {
+				t.Fatalf("out-of-scope profile launched a provider command: %s (%v)", data, readErr)
+			}
+		})
 	}
 }

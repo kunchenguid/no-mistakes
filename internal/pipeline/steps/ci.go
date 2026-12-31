@@ -205,6 +205,17 @@ func (s *CIStep) ObserveParkedGatePR(sctx *pipeline.StepContext) (scm.PRState, e
 	if err := sctx.Ctx.Err(); err != nil {
 		return fail("start PR read", err)
 	}
+	if forge := sctx.ForgeContext; forge != nil {
+		held := ""
+		if sctx.Run.PRURL != nil {
+			held = *sctx.Run.PRURL
+		}
+		_, owner := config.SplitForgeProfileKey(forge.ProfileHost)
+		heldOwner, _, _ := strings.Cut(scm.RepoPath(held), "/")
+		if !strings.EqualFold(scm.ExtractHost(held), forge.Host) || (owner != "" && !strings.EqualFold(heldOwner, owner)) {
+			return fail("bind PR URL to forge profile", errors.New("held PR is outside the selected forge profile"))
+		}
+	}
 	host, skipReason := buildHost(sctx, resolvedProvider(sctx))
 	if host == nil {
 		return fail("select provider host", errors.New(skipReason))
