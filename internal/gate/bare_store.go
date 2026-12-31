@@ -118,6 +118,21 @@ func urlNamesGate(gitURL, bareDir string) bool {
 	return samePath(gitURL, bareDir)
 }
 
+// readGitLink returns the path held by a worktree's .git file or by the gitdir
+// file in its Git directory, or "" when file is neither. The path is relative
+// to file's folder when worktree.useRelativePaths is set.
+func readGitLink(file string) string {
+	data, err := os.ReadFile(file)
+	if err != nil {
+		return ""
+	}
+	link := filepath.FromSlash(strings.TrimSpace(strings.TrimPrefix(string(data), "gitdir:")))
+	if link != "" && !filepath.IsAbs(link) {
+		link = filepath.Join(filepath.Dir(file), link)
+	}
+	return link
+}
+
 // liveGateOwner returns the folder and Git directory of the worktree that owns
 // bareDir and still exists, or "". It looks in the store the gate recorded and
 // in storeDir, which covers a store that was renamed; storeDir may be "".
@@ -136,17 +151,10 @@ func liveGateOwner(storeDir, bareDir string) (folder, gitDir string) {
 			if !ownsGate(gitDir, bareDir) {
 				continue
 			}
-			// gitdir names the worktree's .git file, relative to gitDir when
-			// worktree.useRelativePaths is set.
-			data, err := os.ReadFile(filepath.Join(gitDir, "gitdir"))
-			if err != nil {
-				continue
-			}
-			dotGit := filepath.FromSlash(strings.TrimSpace(string(data)))
-			if !filepath.IsAbs(dotGit) {
-				dotGit = filepath.Join(gitDir, dotGit)
-			}
-			if _, err := os.Stat(dotGit); err == nil {
+			// The folder may hold another checkout by now, so its .git file
+			// must link back.
+			dotGit := readGitLink(filepath.Join(gitDir, "gitdir"))
+			if dotGit != "" && samePath(readGitLink(dotGit), gitDir) {
 				return filepath.Dir(dotGit), gitDir
 			}
 		}

@@ -503,19 +503,22 @@ func TestEjectInBareStoreLeavesSiblingsWired(t *testing.T) {
 	}
 }
 
+// checkoutsFromElsewhere put a checkout from outside the store at dir.
+var checkoutsFromElsewhere = map[string]func(t *testing.T, s *bareStore, dir string){
+	"worktree of another bare store": func(t *testing.T, s *bareStore, dir string) {
+		other := s.path("other")
+		s.git(t, "", "clone", "-q", "--bare", setupTestRepo(t), other)
+		s.git(t, other, "worktree", "add", "-q", "--detach", dir)
+	},
+	"plain clone": func(t *testing.T, s *bareStore, dir string) {
+		s.git(t, "", "clone", "-q", setupTestRepo(t), dir)
+	},
+}
+
 // A moved worktree's gate stays its own when a checkout from outside its store
 // takes the old path, whatever kind of checkout that is.
 func TestCheckoutFromElsewhereAtAMovedWorktreesPathLeavesItsGate(t *testing.T) {
-	for name, occupy := range map[string]func(t *testing.T, s *bareStore, dir string){
-		"worktree of another bare store": func(t *testing.T, s *bareStore, dir string) {
-			other := s.path("other")
-			s.git(t, "", "clone", "-q", "--bare", setupTestRepo(t), other)
-			s.git(t, other, "worktree", "add", "-q", "--detach", dir)
-		},
-		"plain clone": func(t *testing.T, s *bareStore, dir string) {
-			s.git(t, "", "clone", "-q", setupTestRepo(t), dir)
-		},
-	} {
+	for name, occupy := range checkoutsFromElsewhere {
 		t.Run(name, func(t *testing.T) {
 			s := newBareStore(t)
 			a := s.initFresh(t, s.add(t, s.dir, "a"))
@@ -535,6 +538,41 @@ func TestCheckoutFromElsewhereAtAMovedWorktreesPathLeavesItsGate(t *testing.T) {
 			fresh := s.initFresh(t, a.WorkingPath)
 			s.assertWired(t, c, fresh)
 			s.assertUntouched(t, c)
+		})
+	}
+}
+
+// A worktree folder deleted by hand leaves its Git directory, owner file
+// included, in the store. That must not block a checkout that takes its path.
+func TestCheckoutFromElsewhereAtADeletedWorktreesPathIsNotRefused(t *testing.T) {
+	for name, occupy := range checkoutsFromElsewhere {
+		t.Run(name, func(t *testing.T) {
+			s := newBareStore(t)
+			a := s.initFresh(t, s.add(t, s.dir, "a"))
+			if err := os.RemoveAll(a.WorkingPath); err != nil {
+				t.Fatal(err)
+			}
+			occupy(t, s, a.WorkingPath)
+
+			if err := CheckRecordedCheckout(context.Background(), a, s.p.RepoDir(a.ID)); err != nil {
+				t.Errorf("push refused: %v", err)
+			}
+			s.assertWired(t, s.initAgain(t, a.WorkingPath, a.ID))
+			if _, err := Eject(context.Background(), s.d, s.p, a.WorkingPath); err != nil {
+				t.Errorf("eject: %v", err)
+			}
+		})
+		t.Run(name+", eject only", func(t *testing.T) {
+			s := newBareStore(t)
+			a := s.initFresh(t, s.add(t, s.dir, "a"))
+			if err := os.RemoveAll(a.WorkingPath); err != nil {
+				t.Fatal(err)
+			}
+			occupy(t, s, a.WorkingPath)
+
+			if _, err := Eject(context.Background(), s.d, s.p, a.WorkingPath); err != nil {
+				t.Errorf("eject: %v", err)
+			}
 		})
 	}
 }
