@@ -852,9 +852,7 @@ func hasPartialCloneConfig(ctx context.Context, dir string) (bool, error) {
 			}
 		}
 	}
-	if extensionPartial {
-		return true, nil
-	}
+	var promisorEnabled bool
 	for _, key := range promisorKeys {
 		// Ask Git to parse the effective boolean value. This matches Git's
 		// true/false/empty/invalid semantics instead of maintaining a second
@@ -864,10 +862,10 @@ func hasPartialCloneConfig(ctx context.Context, dir string) (bool, error) {
 			return false, fmt.Errorf("read %s as boolean: %w", key, err)
 		}
 		if enabled == "true" {
-			return true, nil
+			promisorEnabled = true
 		}
 	}
-	return false, nil
+	return extensionPartial || promisorEnabled, nil
 }
 
 func missingObjects(ctx context.Context, dir, revision string) ([]string, error) {

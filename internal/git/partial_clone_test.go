@@ -128,6 +128,36 @@ func TestHasPartialCloneConfigDistinguishesFullAndPromisorRepositories(t *testin
 	if got, err := hasPartialCloneConfig(ctx, promisorOnly); err == nil {
 		t.Fatalf("hasPartialCloneConfig with invalid promisor boolean = %v, nil; want error", got)
 	}
+
+	run(t, promisorOnly, "git", "config", "remote.origin.promisor", "true")
+	run(t, promisorOnly, "git", "config", "remote.zzz.promisor", "not-a-bool")
+	if got, err := hasPartialCloneConfig(ctx, promisorOnly); err == nil {
+		t.Fatalf("hasPartialCloneConfig with an enabled promisor and an invalid later promisor = %v, nil; want error", got)
+	}
+}
+
+func TestPrefetchMissingObjectsBloblessInvalidPromisorIsOrdinaryError(t *testing.T) {
+	partial, _, _ := newBloblessPartialCloneFixture(t)
+	run(t, partial, "git", "config", "extensions.partialClone", "origin")
+	run(t, partial, "git", "config", "remote.origin.promisor", "not-a-bool")
+	run(t, partial, "git", "remote", "set-url", "origin", filepath.Join(t.TempDir(), "unreachable.git"))
+	ctx := context.Background()
+
+	if got, err := hasPartialCloneConfig(ctx, partial); err == nil {
+		t.Fatalf("hasPartialCloneConfig with blob:none and invalid promisor = %v, nil; want error", got)
+	}
+
+	err := PrefetchMissingObjects(ctx, partial, "HEAD")
+	if err == nil {
+		t.Fatal("PrefetchMissingObjects succeeded with an invalid promisor boolean")
+	}
+	var missingErr *MissingObjectsError
+	if errors.As(err, &missingErr) {
+		t.Fatalf("invalid promisor config was misclassified as missing objects: %v", err)
+	}
+	if strings.Contains(err.Error(), PartialCloneRecoveryCommand) {
+		t.Fatalf("invalid promisor config exposed missing-object recovery guidance: %v", err)
+	}
 }
 
 func TestPrefetchMissingObjectsReportsMissingPromisorBatch(t *testing.T) {
