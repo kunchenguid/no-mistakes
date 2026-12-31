@@ -178,6 +178,24 @@ func TestSystemdUnitOperatorEnvKeys_WordRulesAndProxyParity(t *testing.T) {
 			forbidden: []string{"http", "proxy", "8080", `\`},
 		},
 		{
+			name:      "spaced directive around equals",
+			unit:      "Environment = API_KEY=x\nEnvironment =FOO=1\nEnvironment= BAR=2\nEnvironment\t=\tTABBED=val",
+			wantKeys:  []string{"API_KEY", "FOO", "BAR", "TABBED"},
+			forbidden: []string{"x", "1", "2", "val"},
+		},
+		{
+			name:      "spaced HTTPS_PROXY directives are reported because proxy parser skips them",
+			unit:      "Environment = \"HTTPS_PROXY=http://proxy:8080\"\nEnvironment =\"HTTPS_PROXY=http://proxy:8080\"\nEnvironment= \"HTTPS_PROXY=http://proxy:8080\"",
+			wantKeys:  []string{"HTTPS_PROXY"},
+			forbidden: []string{"http", "proxy", "8080"},
+		},
+		{
+			name:      "spaced directive skips HOME and PATH and non-Environment prefix",
+			unit:      "Environment = HOME=/other PATH=/other EXTRA=secret\nEnvironmentExtra = NOPE=value",
+			wantKeys:  []string{"EXTRA"},
+			forbidden: []string{"other", "secret", "NOPE", "value"},
+		},
+		{
 			name:      "single-line double-quoted proxy and telemetry are carried over and skipped",
 			unit:      "Environment=\"HTTPS_PROXY=http://proxy:8080\"\nEnvironment=\"NO_MISTAKES_TELEMETRY=0\"\nEnvironment=\"EXTRA=1\"",
 			wantKeys:  []string{"EXTRA"},
@@ -219,9 +237,34 @@ func TestLaunchAgentOperatorEnvKeys(t *testing.T) {
 		t.Fatalf("proxy env = %v, want %v", got, proxyEnv)
 	}
 
-	edited := strings.Replace(generated, "    <key>HOME</key>", "    <key>FOO</key>\n    <string>secret &amp; value</string>\n    <key>bad key</key>\n    <string>leak</string>\n    <key>BAR</key>\n    <string>2</string>\n    <key>FOO</key>\n    <string>3</string>\n    <key>HOME</key>", 1)
-	if got, want := launchAgentOperatorEnvKeys([]byte(edited)), []string{"FOO", "BAR"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("operator keys = %v, want %v", got, want)
+	edited := strings.Replace(generated, "    <key>HOME</key>", strings.Join([]string{
+		"    <key>FOO</key>",
+		"    <string>secret &amp; value</string>",
+		"    <key>bad key</key>",
+		"    <string>leak</string>",
+		"    <key>my-var</key>",
+		"    <string>dash-val</string>",
+		"    <key>MY.VAR</key>",
+		"    <string>dot-val</string>",
+		"    <key>   </key>",
+		"    <string>empty-key-val</string>",
+		"    <key>BAR</key>",
+		"    <string>2</string>",
+		"    <key>FOO</key>",
+		"    <string>3</string>",
+		"    <key>HOME</key>",
+	}, "\n"), 1)
+	gotKeys := launchAgentOperatorEnvKeys([]byte(edited))
+	wantKeys := []string{"FOO", "bad key", "my-var", "MY.VAR", "BAR"}
+	if !reflect.DeepEqual(gotKeys, wantKeys) {
+		t.Fatalf("operator keys = %v, want %v", gotKeys, wantKeys)
+	}
+	for _, bad := range []string{"secret", "value", "leak", "dash-val", "dot-val", "empty-key-val", "2", "3"} {
+		for _, key := range gotKeys {
+			if key == bad || strings.Contains(key, bad) {
+				t.Fatalf("unexpected value text %q in returned keys %v", bad, gotKeys)
+			}
+		}
 	}
 	if got := launchAgentProxyEnv([]byte(edited)); !reflect.DeepEqual(got, proxyEnv) {
 		t.Fatalf("operator variables must not change the inherited proxy env, got %v", got)

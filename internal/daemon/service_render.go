@@ -211,29 +211,33 @@ func hasTrailingContinuation(line string) bool {
 	return count%2 == 1
 }
 
-// systemdUnitOperatorEnvKeys returns the names of Environment= assignments in a
+// systemdUnitOperatorEnvKeys returns the names of Environment assignments in a
 // systemd unit that regenerating it would discard: every valid variable name
-// except the fixed HOME and PATH entries and the single-line forwarded proxy
-// and telemetry entries that systemdUnitProxyEnv carries over. Backslash
-// continuation lines are joined before splitting, and a line can hold several
-// whitespace-separated, optionally quoted assignments. Only validated names are
-// returned, never values, because a value can hold a credential. Names are
-// unique, in file order.
+// except the fixed HOME and PATH entries and the exact single-line forwarded
+// proxy and telemetry entries that systemdUnitProxyEnv carries over. Whitespace
+// around the directive's first "=" is accepted when finding dropped names,
+// while only an exact "Environment=" line accepted by systemdProxyEnvEntry is
+// skipped as carried over. Backslash continuation lines are joined before
+// splitting, and a line can hold several whitespace-separated, optionally
+// quoted assignments. Only validated names are returned, never values, because
+// a value can hold a credential. Names are unique, in file order.
 func systemdUnitOperatorEnvKeys(data []byte) []string {
 	var out []string
 	for _, line := range joinSystemdLines(data) {
-		rest, ok := strings.CutPrefix(strings.TrimSpace(line.text), "Environment=")
-		if !ok {
+		trimmed := strings.TrimSpace(line.text)
+		name, rawRest, ok := strings.Cut(trimmed, "=")
+		if !ok || strings.TrimSpace(name) != "Environment" {
 			continue
 		}
-		if !line.continued {
-			if _, _, ok := systemdProxyEnvEntry(rest); ok {
+		if !line.continued && name == "Environment" {
+			if _, _, ok := systemdProxyEnvEntry(rawRest); ok {
 				continue
 			}
 		}
+		rest := strings.TrimLeft(rawRest, " \t\r")
 		for _, assignment := range splitSystemdAssignments(rest) {
 			key, _, ok := strings.Cut(assignment, "=")
-			if !ok {
+			if !ok || !isValidEnvVarName(key) {
 				continue
 			}
 			out = appendOperatorEnvKey(out, key)
@@ -321,11 +325,11 @@ func isValidEnvVarName(key string) bool {
 }
 
 // appendOperatorEnvKey adds key to keys when regenerating a service definition
-// would discard it: it is a valid variable name ([A-Za-z_][A-Za-z0-9_]*), not
-// one of the fixed HOME/PATH keys, and not already listed. Callers decide
+// would discard it: it is non-empty, not one of the fixed HOME/PATH keys, and
+// not already listed. Callers validate platform-specific key syntax and decide
 // whether forwarded proxy/telemetry keys were carried over.
 func appendOperatorEnvKey(keys []string, key string) []string {
-	if !isValidEnvVarName(key) || key == "HOME" || key == "PATH" {
+	if key == "" || key == "HOME" || key == "PATH" {
 		return keys
 	}
 	for _, existing := range keys {
@@ -353,11 +357,11 @@ func launchAgentProxyEnv(data []byte) [][2]string {
 }
 
 // launchAgentOperatorEnvKeys returns the names of EnvironmentVariables entries
-// in a launchd plist that regenerating it would discard: every valid variable
-// name except the fixed HOME and PATH entries and the forwarded proxy and
-// telemetry keys that launchAgentProxyEnv carries over. Only validated names
-// are returned, never values, because a value can hold a credential. Names are
-// unique, in file order.
+// in a launchd plist that regenerating it would discard: every non-empty key
+// except the fixed HOME and PATH entries and the forwarded proxy and telemetry
+// keys that launchAgentProxyEnv carries over. Only names are returned, never
+// values, because a value can hold a credential. Names are unique, in file
+// order.
 func launchAgentOperatorEnvKeys(data []byte) []string {
 	var out []string
 	for _, kv := range launchAgentEnvPairs(data) {
