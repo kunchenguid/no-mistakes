@@ -1182,9 +1182,9 @@ ci:
 Without it, the finding carries the check's name, the provider's state, and the link. With it, the finding also names the failing step and quotes the line of the job log that best states the error, for example `CI check failing: test - provider reported failure - <link> - step "Run tests" - --- FAIL: TestParse (0.00s)`.
 
 - The step name comes from GitHub Actions' own step conclusions. Other providers report no step name, so their findings carry at most the error line.
-- The error line comes from the same failed-log retrieval a CI repair uses, so it needs a provider that supports it. On GitHub only the log lines timestamped within the failed step are searched. Terminal formatting and control characters are removed and the line is cut to 200 characters.
+- The error line comes from the same failed-log retrieval a CI repair uses, so it needs a provider that supports it. On GitHub only the log lines timestamped within the failed step are searched, preferring those clear of its first and last second, which a neighbouring step can share; a step whose only evidence lies in a shared second is best effort. Terminal formatting and control characters are removed and the line is cut to 200 characters.
 - Forgejo and provider plugins have no per-check logs, so their findings get an error line only when exactly one check other than a review bot's failed.
-- It costs one job read per workflow run and one failed-log retrieval each time failing checks reach a gate. A review bot's check is never read.
+- It costs one job read per workflow run and one failed-log retrieval each time failing checks reach a gate. A review bot's check is never read. The idle-timeout gate is the exception: it lists check names only.
 - It changes the finding's text only. A step or log that cannot be read is left out, and the gate opens as it does without this setting. The exception is a [provider plugin](/no-mistakes/reference/provider-plugin-protocol/) that breaks its contract on the log read: that fails the CI step, as it does elsewhere.
 
 This value is read only from the trusted default-branch copy of this file, like the rest of the `ci` block.

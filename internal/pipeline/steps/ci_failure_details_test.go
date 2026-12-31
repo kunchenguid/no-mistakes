@@ -123,21 +123,28 @@ func TestCIFailureDetails_QuotesOnlyTheFailedStepsLines(t *testing.T) {
 	line := func(at, text string) string {
 		return "build\tUNKNOWN STEP\t2026-12-31T" + at + "Z " + text + "\n"
 	}
+	started := time.Date(2026, 12, 31, 18, 10, 0, 0, time.UTC)
+	completed := started.Add(5 * time.Second)
 	host := &fakeFailureHost{
-		steps: map[string]scm.FailedStep{"1": {
-			Name:        "\x1b[31mBuild\x1b[0m\u009ball",
-			StartedAt:   time.Date(2026, 12, 31, 18, 10, 0, 0, time.UTC),
-			CompletedAt: time.Date(2026, 12, 31, 18, 10, 5, 0, time.UTC),
-		}},
-		logs: map[string]scm.FailedCheckLog{"1": {Output: line("18:09:50.1000000", "##[error]unused variable") +
+		steps: map[string]scm.FailedStep{
+			"1": {Name: "\x1b[31mBuild\x1b[0m\u009ball", StartedAt: started, CompletedAt: completed},
+			"2": {Name: "Test", StartedAt: started, CompletedAt: completed},
+		},
+		logs: map[string]scm.FailedCheckLog{"2": {Output: line("18:10:00.3000000", "error: only in the shared second") +
+			line("18:10:02.0000000", "##[error]Process completed with exit code 1.")}, "1": {Output: line("18:09:50.1000000", "##[error]unused variable") +
 			line("18:09:59.9000000", "--- FAIL: TestAdvisory (0.00s)") +
 			"##[error]more advisory output\n" +
-			line("18:10:00.2000000", "error: cannot find module") +
+			line("18:10:00.0500000", "##[error]neighbour before") +
+			line("18:10:02.2000000", "error: cannot find module") +
+			line("18:10:05.0500000", "##[error]neighbour after") +
 			line("18:10:05.9000000", "##[error]Process completed with exit code 1.") +
 			line("18:10:06.0000000", "##[error]cleanup failed")}},
 	}
-	got := describeFailures(t, host, true, []scm.Check{failedCheck("build", "1")})
-	want := []string{`CI check failing: build - provider reported failure - https://ci.example/1 - step "Build all" - error: cannot find module`}
+	got := describeFailures(t, host, true, []scm.Check{failedCheck("build", "1"), failedCheck("test", "2")})
+	want := []string{
+		`CI check failing: build - provider reported failure - https://ci.example/1 - step "Build all" - error: cannot find module`,
+		`CI check failing: test - provider reported failure - https://ci.example/2 - step "Test" - error: only in the shared second`,
+	}
 	if !slices.Equal(got, want) {
 		t.Errorf("descriptions = %q\nwant %q", got, want)
 	}
@@ -180,6 +187,8 @@ func TestFirstCIErrorLine(t *testing.T) {
 		{"a passing test's error output does not hide the failure", gh + "error: refused\n" + gh + "--- PASS: TestA (0.00s)\n" + gh + "--- FAIL: TestB (0.00s)\n", "--- FAIL: TestB (0.00s)"},
 		{"exit line is the last resort", gh + "make: stopped\n" + gh + "##[error]Process completed with exit code 2.\n", "Process completed with exit code 2."},
 		{"colored compiler error with a position", gh + "\x1b[31msrc/a.ts:3:7 error TS2322: Type mismatch\x1b[0m\n", "src/a.ts:3:7 error TS2322: Type mismatch"},
+		{"gitlab timestamp and stream marker", "2026-12-31T18:09:46.445101Z 00O --- FAIL: TestX\n", "--- FAIL: TestX"},
+		{"gitlab continuation on stderr", "2026-12-31T18:09:46.445101Z 01E+Error: boom\n", "Error: boom"},
 		{"rust error code", "error[E0308]: mismatched types\n", "error[E0308]: mismatched types"},
 		{"prose about errors is skipped", "0 errors found\nerror handling is enabled\nfailed: 0\nError: boom\n", "Error: boom"},
 		{"control characters become spaces", "Error: a\x00b\x07\x7fc\u0085d\u009be\n", "Error: a b c d e"},

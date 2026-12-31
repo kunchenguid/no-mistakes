@@ -2026,8 +2026,9 @@ ci:
   # Whether a failing CI check's finding also names the failing step (GitHub
   # Actions) and quotes the first error line of the job log. Defaults to false.
   # Set true to pay for one job read per workflow run and one failed-log
-  # retrieval each time failing checks reach a gate. A repository that sets
-  # ci.failure_details on its own default branch overrides this value.
+  # retrieval each time failing checks reach a gate. The idle-timeout gate lists
+  # names only. A repository that sets ci.failure_details on its own default
+  # branch overrides this value.
   failure_details: false
   # Whether the CI monitor rebases a green GitHub PR that GitHub reports BEHIND
   # because its base requires branches to be up to date. Defaults to false: the

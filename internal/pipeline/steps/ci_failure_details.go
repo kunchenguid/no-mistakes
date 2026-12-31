@@ -20,8 +20,9 @@ const ciFailureDetailMaxRunes = 200
 
 var (
 	// ciLogPrefix is what gh and the runner put before a line's own text: the
-	// "job<TAB>step<TAB>" columns and the timestamp.
-	ciLogPrefix = regexp.MustCompile(`^(?:[^\t]*\t[^\t]*\t)?\x{FEFF}?(\d{4}-\d{2}-\d{2}T[\d:.]+Z) ?`)
+	// "job<TAB>step<TAB>" columns and the timestamp, which GitLab follows with a
+	// stream marker.
+	ciLogPrefix = regexp.MustCompile(`^(?:[^\t]*\t[^\t]*\t)?\x{FEFF}?(\d{4}-\d{2}-\d{2}T[\d:.]+Z)(?: [0-9a-f]{2}[OE][ +]| )?`)
 	// Both patterns match only at the start of a line, so prose that merely
 	// mentions a failure is not picked. An error line may follow a file position.
 	ciLogVerdictLine = regexp.MustCompile(`^(?:--- FAIL:|FAIL(?:ED)?\s+\S|not ok \d|[✖✗✕×] )`)
@@ -101,9 +102,12 @@ func ciFailureDetails(sctx *pipeline.StepContext, host scm.Host, pr *scm.PR, fai
 // an error marker, and last the runner's own exit-code line. A plain error line
 // ranks below a verdict because a passing test can print one. When the failed
 // step's times are known, only lines stamped within it are read, and a line
-// without a timestamp belongs with the one before it.
+// without a timestamp belongs with the one before it. A neighbouring step can
+// share the step's first and last second, so a line clear of both is preferred,
+// and a step whose only evidence lies in a shared second stays best effort.
 func firstCIErrorLine(log string, step scm.FailedStep) string {
-	var annotation, verdict, errorLine, exitLine string
+	// Each holds the annotation, verdict, error line, and exit line.
+	var inner, whole [4]string
 	keepFirst := func(dst *string, text string) {
 		if *dst == "" {
 			*dst = text
@@ -112,12 +116,13 @@ func firstCIErrorLine(log string, step scm.FailedStep) string {
 	windowed := !step.StartedAt.IsZero() && !step.CompletedAt.IsZero()
 	// Step times are truncated to whole seconds.
 	end := step.CompletedAt.Add(time.Second)
-	inStep := true
+	inStep, clear := true, !windowed
 	for line := range strings.Lines(log) {
 		if prefix := ciLogPrefix.FindStringSubmatch(line); prefix != nil {
 			line = line[len(prefix[0]):]
 			if at, err := time.Parse(time.RFC3339Nano, prefix[1]); err == nil && windowed {
 				inStep = !at.Before(step.StartedAt) && at.Before(end)
+				clear = !at.Before(step.StartedAt.Add(time.Second)) && at.Before(step.CompletedAt)
 			}
 		}
 		if !inStep {
@@ -125,18 +130,25 @@ func firstCIErrorLine(log string, step scm.FailedStep) string {
 		}
 		text := strings.TrimSpace(ansi.Strip(line))
 		message, annotated := strings.CutPrefix(text, "##[error]")
+		var kind int
 		switch {
 		case annotated && ciLogExitLine.MatchString(message):
-			keepFirst(&exitLine, message)
+			kind, text = 3, message
 		case annotated:
-			keepFirst(&annotation, message)
+			kind, text = 0, message
 		case ciLogVerdictLine.MatchString(text):
-			keepFirst(&verdict, text)
+			kind = 1
 		case ciLogErrorLine.MatchString(text):
-			keepFirst(&errorLine, text)
+			kind = 2
+		default:
+			continue
+		}
+		keepFirst(&whole[kind], text)
+		if clear {
+			keepFirst(&inner[kind], text)
 		}
 	}
-	return boundedCILogText(cmp.Or(annotation, verdict, errorLine, exitLine))
+	return boundedCILogText(cmp.Or(inner[0], inner[1], inner[2], whole[0], whole[1], whole[2], inner[3], whole[3]))
 }
 
 // boundedCILogText makes untrusted provider text safe to place in a one-line
