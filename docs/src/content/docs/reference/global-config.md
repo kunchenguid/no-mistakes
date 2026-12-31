@@ -132,6 +132,8 @@ test:
     retention: 336h
     max_runs: 200
     # publish: false # Keep test evidence on this machine whatever a repository opts in to
+  # agent_env: # Environment values for the Test agent only
+  #   GH_TOKEN: placeholder-not-a-token
 
 providers:
   github:
@@ -1716,6 +1718,49 @@ If the default evidence directory also overlaps a worktree placement, run creati
 A run records its evidence directory at creation. A later change to `evidence_dir` does not retarget that run. A run recorded before this setting existed keeps resolving through `test.evidence.local_root`.
 
 For GitLab image uploads from that run directory, see [Pull request](/no-mistakes/reference/pipeline-steps/#pr).
+
+### test.agent_env
+
+Environment values for the Test agent, and for no other agent.
+Use it to keep an account that the other steps need out of the Test agent's reach.
+
+|         |                                  |
+| ------- | -------------------------------- |
+| Type    | `object` (variable name to text) |
+| Default | unset                            |
+
+Every agent inherits the daemon's environment, so a `gh` command that the Test agent runs can use your saved GitHub login.
+This example stops that and leaves the login in place for Push, PR, CI, and CI repair:
+
+```yaml
+test:
+  agent_env:
+    GH_TOKEN: placeholder-not-a-token
+    GH_CONFIG_DIR: /Users/you/.config/gh-empty
+```
+
+`gh` uses a non-empty `GH_TOKEN` for github.com before it asks the system keychain, so the placeholder makes its sign-in fail.
+An empty `GH_TOKEN` does not work, because `gh` then uses the saved login.
+`GH_CONFIG_DIR` names an empty directory, so `gh` reads none of your saved accounts or settings.
+On GitHub Enterprise Server, set `GH_ENTERPRISE_TOKEN` too.
+
+The values apply to each turn of the Test agent: evidence, repair, and correction.
+They replace a value from the daemon's environment or from a [forge profile](#forge_profiles).
+They do not reach `commands.test`, `commands.prepare`, any other step's agent, or the Git and provider commands that no-mistakes runs itself.
+OpenCode and Rovo Dev keep one server for the run, so with this setting each Test turn starts a server of its own and stops it afterwards.
+
+The step log and the Test prompt name the variables, never their values.
+The prompt tells the agent that they are deliberate, and to report a scenario that needs the withheld access as `untested`.
+
+- A value is literal text. `$NAME` is not expanded, and a value that starts with `~/` or contains a NUL character is refused.
+- Write `""` for an empty value. A key with no value is refused.
+- Variables that no-mistakes or an agent adapter sets or removes itself are refused, such as `NM_HOME`, `GIT_EDITOR`, and `GIT_AUTHOR_NAME`.
+
+`test.agent_env` is global-only. In a repository's `.no-mistakes.yaml` it is a config error, so a repository can never set, change, or remove a value.
+
+This setting is not a sandbox. The agent still runs as your user and can read your files, SSH keys, and Git credential helpers.
+An agent's own settings or a shell startup file can also drop or replace a variable before a command sees it.
+Never put a real secret here: the value is plain text in this file, and the agent can print it.
 
 ### test.evidence
 

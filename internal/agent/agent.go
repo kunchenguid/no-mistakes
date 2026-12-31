@@ -44,7 +44,13 @@ type RunOpts struct {
 	RequireCompletedChildren bool
 	// Env appends invocation-scoped environment entries to the agent process.
 	// Entries later in the slice override inherited values.
-	Env         []string
+	Env []string
+	// PrivateEnv keeps Env out of every other turn, and every other turn's
+	// environment out of this one. A server-backed adapter otherwise serves a
+	// turn from the server an earlier turn started, which keeps the environment
+	// it was started with. One-shot adapters start a process per turn and
+	// ignore this, except Antigravity, which passes Env on only when it is set.
+	PrivateEnv  bool
 	CWD         string
 	JSONSchema  json.RawMessage      // structured output schema (optional)
 	OnChunk     func(text string)    // streaming text callback (optional)

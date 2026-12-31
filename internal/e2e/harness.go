@@ -769,6 +769,9 @@ type Invocation struct {
 	Args   []string `json:"args"`
 	Prompt string   `json:"prompt"`
 	CWD    string   `json:"cwd,omitempty"`
+	// Env holds the variables $FAKEAGENT_LOG_ENV names, as the fake agent's
+	// process received them.
+	Env map[string]string `json:"env,omitempty"`
 }
 
 func (h *Harness) runGit(ctx context.Context, dir string, args ...string) ([]byte, error) {

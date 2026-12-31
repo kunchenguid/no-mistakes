@@ -5,6 +5,7 @@ package agent
 import (
 	"os/exec"
 
+	"github.com/kunchenguid/no-mistakes/internal/shellenv"
 	"github.com/kunchenguid/no-mistakes/internal/winproc"
 )
 
@@ -17,5 +18,8 @@ func signalManagedProcess(cmd *exec.Cmd, force bool) error {
 	if cmd == nil || cmd.Process == nil {
 		return nil
 	}
-	return cmd.Process.Kill()
+	// An npm install starts the server through a .cmd wrapper, so killing the
+	// leader alone would leave the server itself running.
+	shellenv.TerminateShellCommandGroup(cmd)
+	return nil
 }

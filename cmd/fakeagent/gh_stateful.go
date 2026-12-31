@@ -364,5 +364,6 @@ func recordGhStatefulInvocation(args []string, body string) {
 		Head: argAfter(args, "--head"),
 		Base: argAfter(args, "--base"),
 		Body: body,
+		Env:  loggedEnv(),
 	})
 }
