@@ -43,6 +43,170 @@ func TestSystemdUnitOperatorEnvKeys(t *testing.T) {
 	_ = systemdUnitOperatorEnvKeys([]byte("Environment=\"A=1 B=2\nEnvironment='X=\n"))
 }
 
+func TestSystemdUnitOperatorEnvKeys_WordRulesAndProxyParity(t *testing.T) {
+	tests := []struct {
+		name      string
+		unit      string
+		wantKeys  []string
+		wantProxy [][2]string
+		forbidden []string
+	}{
+		{
+			name:      "escaped space in unquoted value",
+			unit:      `Environment=API_KEY=my\ secret`,
+			wantKeys:  []string{"API_KEY"},
+			forbidden: []string{"secret", "my"},
+		},
+		{
+			name:      "escaped space with equals in value",
+			unit:      `Environment=API_KEY=my\ part2=part3`,
+			wantKeys:  []string{"API_KEY"},
+			forbidden: []string{"part2", "part3", "my"},
+		},
+		{
+			name:      "mid-word double quotes",
+			unit:      `Environment=API_KEY="my secret"`,
+			wantKeys:  []string{"API_KEY"},
+			forbidden: []string{"secret", "secret\"", "my"},
+		},
+		{
+			name:      "mid-word double quotes with equals in value",
+			unit:      `Environment=API_KEY="my part2=part3"`,
+			wantKeys:  []string{"API_KEY"},
+			forbidden: []string{"part2", "part3", "my"},
+		},
+		{
+			name:      "mid-word single quotes and literal backslash",
+			unit:      `Environment=API_KEY='my\ 'secret`,
+			wantKeys:  []string{"API_KEY"},
+			forbidden: []string{"secret", "my", `my\`},
+		},
+		{
+			name:      "escaped quote and escaped backslash in double quotes",
+			unit:      `Environment=FIRST="a\"b" SECOND="c\\" THIRD=1`,
+			wantKeys:  []string{"FIRST", "SECOND", "THIRD"},
+			forbidden: []string{"b", "c"},
+		},
+		{
+			name:      "bare non-assignment token",
+			unit:      "Environment=FOO\nEnvironment=\"BAR\"\nEnvironment=REAL=1",
+			wantKeys:  []string{"REAL"},
+			forbidden: []string{"FOO", "BAR"},
+		},
+		{
+			name:      "invalid variable names rejected",
+			unit:      "Environment=1BAD=secret =secret FOO-BAR=secret \"my key\"=secret VALID_2=ok",
+			wantKeys:  []string{"VALID_2"},
+			forbidden: []string{"1BAD", "FOO-BAR", "my key", "secret"},
+		},
+		{
+			name:      "backslash continuation line",
+			unit:      "Environment=\"FOO=1\" \\\n\"BAR=2\"",
+			wantKeys:  []string{"FOO", "BAR"},
+			forbidden: []string{`\`},
+		},
+		{
+			name:      "continuation skips comment lines",
+			unit:      "Environment=\"FOO=1\" \\\n# FAKE=1\n; ALSO_FAKE=2\n\"BAR=2\"",
+			wantKeys:  []string{"FOO", "BAR"},
+			forbidden: []string{"FAKE", "ALSO_FAKE", `\`},
+		},
+		{
+			name:      "even trailing backslashes do not continue",
+			unit:      "Environment=FOO=val\\\\\nEnvironment=BAR=1",
+			wantKeys:  []string{"FOO", "BAR"},
+			forbidden: []string{"val"},
+		},
+		{
+			name:      "CRLF continuation line",
+			unit:      "Environment=\"FOO=1\" \\\r\n\"BAR=2\"\r\n",
+			wantKeys:  []string{"FOO", "BAR"},
+			forbidden: []string{`\`},
+		},
+		{
+			name:      "continuation ending at EOF",
+			unit:      "Environment=FOO=1 \\\n",
+			wantKeys:  []string{"FOO"},
+			forbidden: []string{`\`},
+		},
+		{
+			name:      "continuation inside double-quoted value",
+			unit:      "Environment=\"API_KEY=part1\\\nsecret\"",
+			wantKeys:  []string{"API_KEY"},
+			forbidden: []string{"secret", "part1"},
+		},
+		{
+			name:      "unquoted HTTPS_PROXY is reported because proxy parser skips it",
+			unit:      "Environment=HTTPS_PROXY=http://proxy:8080",
+			wantKeys:  []string{"HTTPS_PROXY"},
+			forbidden: []string{"http", "proxy", "8080"},
+		},
+		{
+			name:      "single-quoted HTTPS_PROXY is reported because proxy parser skips it",
+			unit:      "Environment='HTTPS_PROXY=http://proxy:8080'",
+			wantKeys:  []string{"HTTPS_PROXY"},
+			forbidden: []string{"http", "proxy", "8080"},
+		},
+		{
+			name:      "multi-assignment HTTPS_PROXY line is reported because proxy parser skips it",
+			unit:      `Environment="HTTPS_PROXY=http://proxy:8080" "FOO=1"`,
+			wantKeys:  []string{"HTTPS_PROXY", "FOO"},
+			forbidden: []string{"http", "proxy", "8080"},
+		},
+		{
+			name:      "unquoted single-quoted and multi-assignment telemetry reported",
+			unit:      "Environment=NO_MISTAKES_TELEMETRY=0\nEnvironment='NO_MISTAKES_TELEMETRY=0'\nEnvironment=\"NO_MISTAKES_TELEMETRY=0\" \"EXTRA=1\"",
+			wantKeys:  []string{"NO_MISTAKES_TELEMETRY", "EXTRA"},
+			forbidden: []string{"0", "1"},
+		},
+		{
+			name:      "continued HTTPS_PROXY line is reported because proxy parser skips it",
+			unit:      "Environment=\"HTTPS_PROXY=http://proxy:8080\" \\\n\"FOO=1\"",
+			wantKeys:  []string{"HTTPS_PROXY", "FOO"},
+			forbidden: []string{"http", "proxy", "8080", `\`},
+		},
+		{
+			name:      "continued single-value HTTPS_PROXY line is reported because proxy parser skips it",
+			unit:      "Environment=\"HTTPS_PROXY=http://proxy:8080\\\n\"",
+			wantKeys:  []string{"HTTPS_PROXY"},
+			forbidden: []string{"http", "proxy", "8080", `\`},
+		},
+		{
+			name:      "trailing backslash on single HTTPS_PROXY line is reported",
+			unit:      "Environment=\"HTTPS_PROXY=http://proxy:8080\" \\\n# comment\n",
+			wantKeys:  []string{"HTTPS_PROXY"},
+			forbidden: []string{"http", "proxy", "8080", `\`},
+		},
+		{
+			name:      "single-line double-quoted proxy and telemetry are carried over and skipped",
+			unit:      "Environment=\"HTTPS_PROXY=http://proxy:8080\"\nEnvironment=\"NO_MISTAKES_TELEMETRY=0\"\nEnvironment=\"EXTRA=1\"",
+			wantKeys:  []string{"EXTRA"},
+			wantProxy: [][2]string{{"HTTPS_PROXY", "http://proxy:8080"}, {"NO_MISTAKES_TELEMETRY", "0"}},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			data := []byte(tc.unit)
+			gotProxy := systemdUnitProxyEnv(data)
+			if !reflect.DeepEqual(gotProxy, tc.wantProxy) {
+				t.Fatalf("systemdUnitProxyEnv() = %v, want %v", gotProxy, tc.wantProxy)
+			}
+			gotKeys := systemdUnitOperatorEnvKeys(data)
+			if !reflect.DeepEqual(gotKeys, tc.wantKeys) {
+				t.Fatalf("systemdUnitOperatorEnvKeys() = %v, want %v", gotKeys, tc.wantKeys)
+			}
+			for _, bad := range tc.forbidden {
+				for _, key := range gotKeys {
+					if key == bad || strings.Contains(key, bad) {
+						t.Fatalf("unexpected fragment %q in returned keys %v", bad, gotKeys)
+					}
+				}
+			}
+		})
+	}
+}
+
 func TestLaunchAgentOperatorEnvKeys(t *testing.T) {
 	p := paths.WithRoot(filepath.Join(t.TempDir(), "nm-home"))
 	proxyEnv := [][2]string{{"HTTPS_PROXY", "http://user:pass@127.0.0.1:7897"}, {"NO_MISTAKES_TELEMETRY", "0"}}
@@ -55,7 +219,7 @@ func TestLaunchAgentOperatorEnvKeys(t *testing.T) {
 		t.Fatalf("proxy env = %v, want %v", got, proxyEnv)
 	}
 
-	edited := strings.Replace(generated, "    <key>HOME</key>", "    <key>FOO</key>\n    <string>secret &amp; value</string>\n    <key>BAR</key>\n    <string>2</string>\n    <key>FOO</key>\n    <string>3</string>\n    <key>HOME</key>", 1)
+	edited := strings.Replace(generated, "    <key>HOME</key>", "    <key>FOO</key>\n    <string>secret &amp; value</string>\n    <key>bad key</key>\n    <string>leak</string>\n    <key>BAR</key>\n    <string>2</string>\n    <key>FOO</key>\n    <string>3</string>\n    <key>HOME</key>", 1)
 	if got, want := launchAgentOperatorEnvKeys([]byte(edited)), []string{"FOO", "BAR"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("operator keys = %v, want %v", got, want)
 	}
