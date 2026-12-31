@@ -102,9 +102,11 @@ func ciFailureDetails(sctx *pipeline.StepContext, host scm.Host, pr *scm.PR, fai
 // an error marker, and last the runner's own exit-code line. A plain error line
 // ranks below a verdict because a passing test can print one. When the failed
 // step's times are known, only lines stamped within it are read, and a line
-// without a timestamp belongs with the one before it. A neighbouring step can
-// share the step's first and last second, so a line clear of both is preferred,
-// and a step whose only evidence lies in a shared second stays best effort.
+// without a timestamp belongs with the one before it. The previous step can
+// share the step's first second, so a later line is preferred. The step's own
+// exit-code line in its final second ends the reading, because what follows
+// belongs to the next step. Without that line, or when the step starts and ends
+// in one second, a neighbour's lines cannot be told apart: best effort.
 func firstCIErrorLine(log string, step scm.FailedStep) string {
 	// Each holds the annotation, verdict, error line, and exit line.
 	var inner, whole [4]string
@@ -116,13 +118,14 @@ func firstCIErrorLine(log string, step scm.FailedStep) string {
 	windowed := !step.StartedAt.IsZero() && !step.CompletedAt.IsZero()
 	// Step times are truncated to whole seconds.
 	end := step.CompletedAt.Add(time.Second)
-	inStep, clear := true, !windowed
+	inStep, clear, finalSecond := true, !windowed, false
 	for line := range strings.Lines(log) {
 		if prefix := ciLogPrefix.FindStringSubmatch(line); prefix != nil {
 			line = line[len(prefix[0]):]
 			if at, err := time.Parse(time.RFC3339Nano, prefix[1]); err == nil && windowed {
 				inStep = !at.Before(step.StartedAt) && at.Before(end)
-				clear = !at.Before(step.StartedAt.Add(time.Second)) && at.Before(step.CompletedAt)
+				clear = !at.Before(step.StartedAt.Add(time.Second))
+				finalSecond = step.CompletedAt.After(step.StartedAt) && !at.Before(step.CompletedAt)
 			}
 		}
 		if !inStep {
@@ -146,6 +149,9 @@ func firstCIErrorLine(log string, step scm.FailedStep) string {
 		keepFirst(&whole[kind], text)
 		if clear {
 			keepFirst(&inner[kind], text)
+		}
+		if kind == 3 && finalSecond {
+			break
 		}
 	}
 	return boundedCILogText(cmp.Or(inner[0], inner[1], inner[2], whole[0], whole[1], whole[2], inner[3], whole[3]))

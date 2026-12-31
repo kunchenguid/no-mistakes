@@ -129,21 +129,29 @@ func TestCIFailureDetails_QuotesOnlyTheFailedStepsLines(t *testing.T) {
 		steps: map[string]scm.FailedStep{
 			"1": {Name: "\x1b[31mBuild\x1b[0m\u009ball", StartedAt: started, CompletedAt: completed},
 			"2": {Name: "Test", StartedAt: started, CompletedAt: completed},
+			"3": {Name: "Unit", StartedAt: started, CompletedAt: completed},
+			"4": {Name: "Quick", StartedAt: started, CompletedAt: started},
 		},
-		logs: map[string]scm.FailedCheckLog{"2": {Output: line("18:10:00.3000000", "error: only in the shared second") +
+		logs: map[string]scm.FailedCheckLog{"3": {Output: line("18:10:02.0000000", "error: refused") +
+			line("18:10:05.1000000", "--- FAIL: TestB (0.00s)") +
+			line("18:10:05.2000000", "##[error]Process completed with exit code 1.") +
+			line("18:10:05.3000000", "##[error]neighbour after")}, "4": {Output: line("18:10:00.1000000", "##[error]Process completed with exit code 1.") +
+			line("18:10:00.5000000", "error: quick failure")}, "2": {Output: line("18:10:00.3000000", "error: only in the shared second") +
 			line("18:10:02.0000000", "##[error]Process completed with exit code 1.")}, "1": {Output: line("18:09:50.1000000", "##[error]unused variable") +
 			line("18:09:59.9000000", "--- FAIL: TestAdvisory (0.00s)") +
 			"##[error]more advisory output\n" +
 			line("18:10:00.0500000", "##[error]neighbour before") +
 			line("18:10:02.2000000", "error: cannot find module") +
-			line("18:10:05.0500000", "##[error]neighbour after") +
-			line("18:10:05.9000000", "##[error]Process completed with exit code 1.") +
+			line("18:10:05.0500000", "##[error]Process completed with exit code 1.") +
+			line("18:10:05.9000000", "##[error]neighbour after") +
 			line("18:10:06.0000000", "##[error]cleanup failed")}},
 	}
-	got := describeFailures(t, host, true, []scm.Check{failedCheck("build", "1"), failedCheck("test", "2")})
+	got := describeFailures(t, host, true, []scm.Check{failedCheck("build", "1"), failedCheck("test", "2"), failedCheck("unit", "3"), failedCheck("quick", "4")})
 	want := []string{
 		`CI check failing: build - provider reported failure - https://ci.example/1 - step "Build all" - error: cannot find module`,
 		`CI check failing: test - provider reported failure - https://ci.example/2 - step "Test" - error: only in the shared second`,
+		`CI check failing: unit - provider reported failure - https://ci.example/3 - step "Unit" - --- FAIL: TestB (0.00s)`,
+		`CI check failing: quick - provider reported failure - https://ci.example/4 - step "Quick" - error: quick failure`,
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("descriptions = %q\nwant %q", got, want)
