@@ -160,6 +160,12 @@ func (a *codexAgent) runOnce(ctx context.Context, opts RunOpts) (*Result, error)
 		emitAgentExited(opts, "codex", pid, retErr)
 		return partialResult(), retErr
 	}
+	finalize := func(schema json.RawMessage) (*Result, error) {
+		// Codex can omit optional fields made nullable by the strict schema.
+		// Materialize them before validation on both successful and failed exits.
+		text := codexFillNullableRequiredFields(lastMessage, opts.JSONSchema)
+		return finalizeTextResult("codex", text, schema, usage)
+	}
 	if waitErr != nil {
 		detail := strings.TrimSpace(codexErr)
 		stderr := strings.TrimSpace(string(stderrBuf))
@@ -170,16 +176,10 @@ func (a *codexAgent) runOnce(ctx context.Context, opts RunOpts) (*Result, error)
 		}
 		retErr := fmt.Errorf("codex exited: %w: %s", waitErr, detail)
 		emitAgentExited(opts, "codex", pid, retErr)
-		return partialResult(), retErr
+		return opts.failedCheckResult(partialResult(), finalize), retErr
 	}
 
-	// Codex's strict output mode treats every property as required after
-	// addAdditionalPropertiesFalse, but it may still omit properties that were
-	// optional in the caller's schema. The normalized schema makes those fields
-	// nullable; materialize them as null before the shared validator sees the
-	// response so omission remains compatible without weakening required fields.
-	lastMessage = codexFillNullableRequiredFields(lastMessage, opts.JSONSchema)
-	res, err := finalizeTextResult("codex", lastMessage, validationSchema, usage)
+	res, err := finalize(validationSchema)
 	if res != nil {
 		res.SessionID = threadID
 		res.Resumed = resumeID != ""

@@ -76,8 +76,8 @@ type RunOpts struct {
 	// adapters ignore it.
 	Workload *InvocationWorkload
 	// OnAttempt receives each concrete adapter attempt, including retries and
-	// fallback-provider attempts, after it completes. It is instrumentation
-	// only and must not change invocation behavior.
+	// fallback-provider attempts, after it completes. Observers must not
+	// change invocation behavior or mutate the attempt's result.
 	OnAttempt       func(Attempt)
 	ConfiguredModel string
 }
@@ -261,7 +261,9 @@ type LifecycleEvent struct {
 type Result struct {
 	// Output is structured JSON returned by the agent. Text-parsed fallback
 	// results are validated before return, and optional fields may be
-	// nullable there.
+	// nullable there. On a rejected native exit this may contain an
+	// observation for OnAttempt that breaks the schema. It never establishes
+	// success with an error.
 	Output json.RawMessage
 	// Text is the raw text output.
 	Text string
@@ -377,6 +379,28 @@ func failedResult(usage TokenUsage, sessionID string) *Result {
 	}
 	res.SessionID = sessionID
 	return res
+}
+
+// A failed native check can still have reported a structured observation
+// before exit. Keep it alongside the original failure, including when the
+// adapter had no usage to report. An answer that breaks the schema is still an
+// observation as long as it is one JSON object.
+func (opts RunOpts) failedCheckResult(partial *Result, finalize func(schema json.RawMessage) (*Result, error)) *Result {
+	if !opts.RequireCompletedChildren || len(opts.JSONSchema) == 0 {
+		return partial
+	}
+	res, err := finalize(opts.JSONSchema)
+	if err != nil {
+		res, err = finalize(json.RawMessage(`{"type":"object"}`))
+	}
+	if err != nil || res == nil || len(res.Output) == 0 {
+		return partial
+	}
+	if partial == nil {
+		partial = &Result{}
+	}
+	partial.Output = res.Output
+	return partial
 }
 
 func textResult(text string, usage TokenUsage) *Result {

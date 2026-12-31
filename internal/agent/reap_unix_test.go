@@ -372,6 +372,56 @@ func TestNativeAgents_FinishedResultSurvivesEscapedStdoutHolder(t *testing.T) {
 	}
 }
 
+func TestNativeAgents_RejectedExitRetainsStructuredObservation(t *testing.T) {
+	// The second schema requires a field the answer lacks: the slip must not
+	// hide what the agent reported.
+	for name, schema := range map[string]string{
+		"valid":         `{"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"]}`,
+		"contract slip": `{"type":"object","properties":{"ok":{"type":"boolean"},"reason":{"type":"string"}},"required":["ok","reason"]}`,
+	} {
+		t.Run(name, func(t *testing.T) { testRejectedExitObservation(t, schema) })
+	}
+}
+
+func testRejectedExitObservation(t *testing.T, schema string) {
+	const structured = `{"type":"result","subtype":"success","is_error":false,"result":"ok","structured_output":{"ok":true}}`
+	for _, tc := range []struct {
+		newAgent func(string) Agent
+		events   string
+	}{
+		{func(bin string) Agent { return &claudeAgent{bin: bin} }, structured},
+		{func(bin string) Agent { return &grokAgent{bin: bin} }, structured},
+		{func(bin string) Agent { return &codexAgent{bin: bin} }, `{"type":"item.completed","item":{"type":"agent_message","text":"{\"ok\":true}"}}`},
+		{func(bin string) Agent { return &piAgent{bin: bin} }, `{"type":"agent_end","messages":[{"role":"assistant","content":[{"type":"text","text":"{\"ok\":true}"}]}]}`},
+		{func(bin string) Agent { return &acpxAgent{bin: bin, target: "fixture"} }, `{"method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","text":"{\"ok\":true}"}}}`},
+		{func(bin string) Agent { return &antigravityAgent{bin: bin} }, `{"event":"step_update","step_update":{"text_delta":"{\"ok\":true}"}}
+{"event":"result","result":{"status":"SUCCESS"}}`},
+		{func(bin string) Agent { return &copilotAgent{bin: bin} }, `{"type":"assistant.message","data":{"content":"{\"ok\":true}"}}
+{"type":"result","exitCode":0}`},
+	} {
+		t.Run(tc.newAgent("").Name(), func(t *testing.T) {
+			dir := t.TempDir()
+			bin := filepath.Join(dir, "fixture")
+			// Emit the normal result, then fail completion without a process-group probe.
+			if err := os.WriteFile(bin, []byte("#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' '"+tc.events+"'\nexit 1\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			var attempt Attempt
+			_, err := tc.newAgent(bin).Run(t.Context(), RunOpts{
+				CWD: dir, Prompt: "p", RequireCompletedChildren: true,
+				JSONSchema: json.RawMessage(schema),
+				OnAttempt:  func(a Attempt) { attempt = a },
+			})
+			if err == nil || !strings.Contains(err.Error(), "exited: exit status 1") || attempt.Err == nil {
+				t.Fatalf("expected rejected completion, got %v", err)
+			}
+			if attempt.Result == nil || string(attempt.Result.Output) != `{"ok":true}` {
+				t.Fatal("failed attempt lost its structured observation")
+			}
+		})
+	}
+}
+
 // RequireCompletedChildren must stay fail-closed on the WaitDelay path: an
 // agent that wrote its result but left a child in its own process group still
 // running is refused, because the owned-children probe runs before WaitDelay can

@@ -119,15 +119,19 @@ func (a *piAgent) runOnce(ctx context.Context, opts RunOpts, strict bool) (*Resu
 	stderrWG.Wait()
 	stdinErr := piStdinError(<-stdinErrCh)
 	stderr := strings.TrimSpace(string(stderrBuf))
+	text := pp.finalText()
+	if strict {
+		text = pp.finalOutputToolText()
+	}
 	if waitErr != nil {
-		if stderr != "" {
-			retErr := fmt.Errorf("pi exited: %w: %s", errors.Join(waitErr, stdinErr), stderr)
-			emitAgentExited(opts, "pi", pid, retErr)
-			return pp.failedResult(), retErr
-		}
 		retErr := fmt.Errorf("pi exited: %w", errors.Join(waitErr, stdinErr))
+		if stderr != "" {
+			retErr = fmt.Errorf("%w: %s", retErr, stderr)
+		}
 		emitAgentExited(opts, "pi", pid, retErr)
-		return pp.failedResult(), retErr
+		return opts.failedCheckResult(pp.failedResult(), func(schema json.RawMessage) (*Result, error) {
+			return finalizeTextResult("pi", text, schema, pp.usage)
+		}), retErr
 	}
 	if stdinErr != nil {
 		if stderr != "" {
@@ -143,18 +147,14 @@ func (a *piAgent) runOnce(ctx context.Context, opts RunOpts, strict bool) (*Resu
 		return pp.failedResult(), retErr
 	}
 
-	text := pp.finalText()
-	if strict {
-		text = pp.finalOutputToolText()
-		if text == "" {
-			retErr := fmt.Errorf("pi did not finish by calling %s alone", piOutputTool)
-			if stderr != "" {
-				retErr = fmt.Errorf("%w: %s", retErr, stderr)
-			}
-			retErr = RejectStructuredOutput(retErr)
-			emitAgentExited(opts, "pi", pid, retErr)
-			return pp.failedResult(), retErr
+	if strict && text == "" {
+		retErr := fmt.Errorf("pi did not finish by calling %s alone", piOutputTool)
+		if stderr != "" {
+			retErr = fmt.Errorf("%w: %s", retErr, stderr)
 		}
+		retErr = RejectStructuredOutput(retErr)
+		emitAgentExited(opts, "pi", pid, retErr)
+		return pp.failedResult(), retErr
 	}
 	res, err := finalizeTextResult("pi", text, opts.JSONSchema, pp.usage)
 	if res == nil {

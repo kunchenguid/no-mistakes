@@ -138,10 +138,12 @@ func (a *grokAgent) runOnce(ctx context.Context, opts RunOpts) (*Result, error) 
 			retErr = fmt.Errorf("grok exited: %w: %s", waitErr, detail)
 		}
 		emitAgentExited(opts, "grok", pid, retErr)
-		if result != nil {
-			return resultFromUsage(result.Usage), retErr
+		if result == nil {
+			return nil, retErr
 		}
-		return nil, retErr
+		return opts.failedCheckResult(resultFromUsage(result.Usage), func(schema json.RawMessage) (*Result, error) {
+			return finalizeGrokResult(result, schema)
+		}), retErr
 	}
 
 	result, err = finalizeGrokResult(result, opts.JSONSchema)
