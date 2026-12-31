@@ -261,6 +261,38 @@ func TestEveryAdapterDeliversExactlyTheTurnEnvironment(t *testing.T) {
 	}
 }
 
+// test.agent_env is opt-in: without it, an Antigravity turn keeps the
+// environment it had before the setting existed.
+func TestAntigravityPassesTheTurnEnvironmentOnOnlyWhenPrivate(t *testing.T) {
+	bin, dir := fakeAgentProcess(t)
+	for _, tc := range []struct {
+		private bool
+		want    string
+	}{
+		{private: false, want: "from-the-daemon"},
+		{private: true, want: "from-the-turn"},
+	} {
+		ag, err := NewWithOptions(types.AgentAntigravity, bin, nil, Options{Environment: runenv.Overlay{Set: map[string]string{
+			fakeAgentDirEnv: dir, "NM_CASE_TURN": "from-the-daemon",
+		}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ag.Run(t.Context(), RunOpts{Prompt: "work", CWD: t.TempDir(), Env: []string{"NM_CASE_TURN=from-the-turn"}, PrivateEnv: tc.private}); err == nil {
+			t.Fatal("the fake agent exits without a result, so the turn must fail")
+		}
+		started := fakeAgentReports[[]string](t, dir, "env")
+		if len(started) == 0 {
+			t.Fatal("the adapter started no agent process")
+		}
+		for _, env := range started {
+			if got := resolveAgentEnv(env)["NM_CASE_TURN"]; got != tc.want {
+				t.Errorf("private %v: NM_CASE_TURN = %q, want %q", tc.private, got, tc.want)
+			}
+		}
+	}
+}
+
 func requireRefusedByTestAgentEnv(t *testing.T, name, does string) {
 	t.Helper()
 	if _, err := config.LoadGlobalFromBytes([]byte("test:\n  agent_env:\n    " + name + ": x\n")); err == nil {

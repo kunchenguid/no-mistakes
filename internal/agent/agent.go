@@ -49,7 +49,7 @@ type RunOpts struct {
 	// environment out of this one. A server-backed adapter otherwise serves a
 	// turn from the server an earlier turn started, which keeps the environment
 	// it was started with. One-shot adapters start a process per turn and
-	// ignore this.
+	// ignore this, except Antigravity, which passes Env on only when it is set.
 	PrivateEnv  bool
 	CWD         string
 	JSONSchema  json.RawMessage      // structured output schema (optional)

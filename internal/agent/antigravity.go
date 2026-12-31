@@ -81,6 +81,16 @@ func antigravityUserSetPrintTimeout(extraArgs []string) bool {
 	return false
 }
 
+// antigravityTurnEnv passes a turn's environment on only when the turn is
+// private, which is what test.agent_env asks for. Every other turn keeps the
+// environment Antigravity had before that setting existed.
+func antigravityTurnEnv(opts RunOpts) []string {
+	if !opts.PrivateEnv {
+		return nil
+	}
+	return opts.Env
+}
+
 func (a *antigravityAgent) runOnce(ctx context.Context, opts RunOpts) (*Result, error) {
 	schemaPath := ""
 	if len(opts.JSONSchema) > 0 {
@@ -112,7 +122,7 @@ func (a *antigravityAgent) runOnce(ctx context.Context, opts RunOpts) (*Result, 
 	args := a.buildArgs(opts.Prompt, schemaPath, requestedSession)
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Dir = opts.CWD
-	cmd.Env = a.gitSafeEnv(opts.CWD, opts.Env)
+	cmd.Env = a.gitSafeEnv(opts.CWD, antigravityTurnEnv(opts))
 	shellenv.ConfigureShellCommand(cmd)
 
 	started, err := startNativeAgentCommand(cmd, nativeAgentActivityObserver(opts, "antigravity"), opts.RequireCompletedChildren)
