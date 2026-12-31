@@ -14,7 +14,7 @@ buildGoModule {
   inherit version;
 
   src = lib.cleanSource ./.;
-  vendorHash = "sha256-maAVBptEtdrGanJHwAPAmuGBorzIMUgK6T+NmIz1kS0=";
+  vendorHash = "sha256-kqcsurT2lc071f37yV2FGVG5UEaYXt8WrX5PZ4ChrRo=";
   subPackages = [ "cmd/no-mistakes" ];
 
   env.CGO_ENABLED = 0;
