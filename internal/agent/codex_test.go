@@ -115,6 +115,54 @@ func TestCodexAgent_BuildArgs_UserExecutionModeSuppressesBypass(t *testing.T) {
 	}
 }
 
+func TestCodexAgent_BuildArgs_ApprovalPolicyConfigSuppressesBypass(t *testing.T) {
+	tests := []struct {
+		name   string
+		extra  []string
+		resume string
+	}{
+		{name: "short flag", extra: []string{"-c", "approval_policy=\"never\""}},
+		{name: "long flag", extra: []string{"--config", "approval_policy=never"}},
+		{name: "equals form", extra: []string{"--config=approval_policy=never"}},
+		{name: "after other overrides", extra: []string{"-m", "gpt-5.4", "-c", "service_tier=\"priority\"", "-c", "approval_policy=on-request"}},
+		{name: "resume", extra: []string{"-c", "approval_policy=never"}, resume: "thread-1"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ca := &codexAgent{bin: "codex", extraArgs: tt.extra}
+			args := ca.buildArgs("", tt.resume)
+			for _, a := range args {
+				if a == "--dangerously-bypass-approvals-and-sandbox" || a == "--sandbox" {
+					t.Fatalf("extra=%v expected no bypass or sandbox flag, got: %v", tt.extra, args)
+				}
+			}
+		})
+	}
+}
+
+func TestCodexAgent_BuildArgs_UnrelatedConfigKeepsBypass(t *testing.T) {
+	tests := [][]string{
+		{"-c", "model_reasoning_effort=high"},
+		{"-c", "service_tier=\"priority\""},
+		{"--config", "model_approval_policy=never"},
+		{"-c", "approval_policy_note=never"},
+		{"-c"},
+	}
+	for _, extra := range tests {
+		ca := &codexAgent{bin: "codex", extraArgs: extra}
+		args := ca.buildArgs("", "")
+		count := 0
+		for _, a := range args {
+			if a == "--dangerously-bypass-approvals-and-sandbox" {
+				count++
+			}
+		}
+		if count != 1 {
+			t.Errorf("extra=%v expected the default bypass exactly once, got %d: %v", extra, count, args)
+		}
+	}
+}
+
 func TestCodexAgent_BuildArgs_WithOutputSchema(t *testing.T) {
 	ca := &codexAgent{bin: "codex"}
 	args := ca.buildArgs("/tmp/schema.json", "")

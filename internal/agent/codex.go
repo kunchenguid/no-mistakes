@@ -314,7 +314,10 @@ func codexArgsContain(extraArgs []string, flag string) bool {
 }
 
 // codexUserSetExecutionMode reports whether extraArgs already declare an
-// execution/sandbox flag that conflicts with the default bypass.
+// execution/sandbox flag that conflicts with the default bypass. Setting
+// approval_policy through a config override counts as well, because
+// `codex exec` rejects --ask-for-approval and a launch with neither a sandbox
+// nor a bypass flag is what lets the user's default_permissions profile apply.
 func codexUserSetExecutionMode(extraArgs []string) bool {
 	for _, arg := range extraArgs {
 		switch {
@@ -325,6 +328,29 @@ func codexUserSetExecutionMode(extraArgs []string) bool {
 		case strings.HasPrefix(arg, "--ask-for-approval="),
 			strings.HasPrefix(arg, "--sandbox="):
 			return true
+		}
+	}
+	return codexUserSetConfigKey(extraArgs, "approval_policy")
+}
+
+// codexUserSetConfigKey reports whether extraArgs set the codex config key
+// through `-c key=value`, `--config key=value`, or `--config=key=value`. The
+// key must be the whole name, so a longer key that merely ends with it does
+// not count.
+func codexUserSetConfigKey(extraArgs []string, key string) bool {
+	pinsKey := func(override string) bool {
+		return strings.HasPrefix(strings.TrimSpace(override), key+"=")
+	}
+	for i, arg := range extraArgs {
+		switch {
+		case arg == "-c" || arg == "--config":
+			if i+1 < len(extraArgs) && pinsKey(extraArgs[i+1]) {
+				return true
+			}
+		case strings.HasPrefix(arg, "--config="):
+			if pinsKey(strings.TrimPrefix(arg, "--config=")) {
+				return true
+			}
 		}
 	}
 	return false

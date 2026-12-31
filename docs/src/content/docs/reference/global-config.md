@@ -569,7 +569,7 @@ The Claude, Codex, Grok, Pi, and Antigravity session-control forms are reserved 
 Smart defaults:
 
 - For `claude`, supplying `--permission-mode` (or `--dangerously-skip-permissions`) suppresses the default `--dangerously-skip-permissions`.
-- For `codex`, supplying `--ask-for-approval`, `--sandbox`, or `--dangerously-bypass-approvals-and-sandbox` suppresses the default `--dangerously-bypass-approvals-and-sandbox`.
+- For `codex`, supplying `--ask-for-approval`, `--sandbox`, `--dangerously-bypass-approvals-and-sandbox`, or an `approval_policy` config override (`-c approval_policy=<value>`) suppresses the default `--dangerously-bypass-approvals-and-sandbox`. The `approval_policy` form launches `codex exec` with neither a sandbox nor a bypass flag, so the permission profile from `default_permissions` in your Codex config applies to the pipeline agent.
 - For `grok`, supplying `--permission-mode` or `--always-approve` suppresses the default `--permission-mode bypassPermissions`. No model flag is added: Grok uses its current configured default unless you explicitly set `-m` or `--model`.
 - For `antigravity`, supplying `-t` or `--print-timeout` suppresses the default `--print-timeout 24h`.
 
