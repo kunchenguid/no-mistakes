@@ -775,7 +775,7 @@ type missingObjectLister func(context.Context, string, string) ([]string, error)
 type missingObjectFetcher func(context.Context, string, string, []string) error
 
 func fetchMissingObjects(ctx context.Context, dir, revision string, missing []string) error {
-	_, err := RunWithInput(ctx, dir, strings.Join(missing, "\n")+"\n", "cat-file", "--batch-check")
+	_, err := RunWithEnvAndInput(ctx, dir, []string{"GIT_NO_LAZY_FETCH=0"}, strings.Join(missing, "\n")+"\n", "cat-file", "--batch-check")
 	return err
 }
 

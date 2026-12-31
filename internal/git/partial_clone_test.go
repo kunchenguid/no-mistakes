@@ -81,6 +81,21 @@ func TestPrefetchMissingObjectsFetchesPartialCloneBatch(t *testing.T) {
 	}
 }
 
+func TestPrefetchMissingObjectsForcesLazyFetchWithAmbientDisable(t *testing.T) {
+	partial, oldBlobs, _ := newBloblessPartialCloneFixture(t)
+	t.Setenv("GIT_NO_LAZY_FETCH", "1")
+	ctx := context.Background()
+
+	if err := PrefetchMissingObjects(ctx, partial, "HEAD"); err != nil {
+		t.Fatalf("PrefetchMissingObjects with ambient GIT_NO_LAZY_FETCH=1: %v", err)
+	}
+	for _, blob := range oldBlobs {
+		if _, err := RunWithEnv(ctx, partial, []string{"GIT_NO_LAZY_FETCH=1"}, "cat-file", "-e", blob); err != nil {
+			t.Fatalf("historical blob %s was not fetched locally: %v", blob, err)
+		}
+	}
+}
+
 func TestHasPartialCloneConfigDistinguishesFullAndPromisorRepositories(t *testing.T) {
 	partial, _, origin := newBloblessPartialCloneFixture(t)
 	root := filepath.Dir(partial)
