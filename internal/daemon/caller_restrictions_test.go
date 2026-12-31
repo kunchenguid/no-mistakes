@@ -14,6 +14,7 @@ import (
 	"github.com/kunchenguid/no-mistakes/internal/agent"
 	"github.com/kunchenguid/no-mistakes/internal/callerrestrictions"
 	"github.com/kunchenguid/no-mistakes/internal/db"
+	"github.com/kunchenguid/no-mistakes/internal/db/dbtest"
 	gitpkg "github.com/kunchenguid/no-mistakes/internal/git"
 	"github.com/kunchenguid/no-mistakes/internal/ipc"
 	"github.com/kunchenguid/no-mistakes/internal/paths"
@@ -134,7 +135,7 @@ func TestCallerRestrictionsReceiptRejectsCompetingCallerBeforeClaim(t *testing.T
 }
 
 func TestCallerRestrictionsRunInfoExposesOnlyRecordDigest(t *testing.T) {
-	database, err := db.Open(filepath.Join(t.TempDir(), "state.db"))
+	database, err := dbtest.Open(filepath.Join(t.TempDir(), "state.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -235,7 +236,7 @@ func TestCallerRestrictionsPrivateDaemonStartupRecovery(t *testing.T) {
 	if err := os.WriteFile(p.ConfigFile(), []byte("agent: claude\nagent_path_override:\n  claude: "+mock+"\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	d, err := db.Open(p.DB())
+	d, err := dbtest.Open(p.DB())
 	if err != nil {
 		t.Fatal(err)
 	}
