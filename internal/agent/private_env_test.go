@@ -41,20 +41,11 @@ func fakeAgentProcess(t *testing.T) (bin, dir string) {
 		t.Fatal(err)
 	}
 	bin = filepath.Join(root, "fake-agent")
-	if runtime.GOOS == "windows" {
-		// A .cmd wrapper would leave the server alive when the adapter kills
-		// the wrapper, so the agent is a copy of the test binary itself.
-		bin += ".exe"
-		data, err := os.ReadFile(self)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(bin, data, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		return bin, dir
-	}
 	script := "#!/bin/sh\nexec '" + self + "' '-test.run=^TestFakeAgentProcess$' -- \"$@\"\n"
+	if runtime.GOOS == "windows" {
+		bin += ".cmd"
+		script = "@\"" + self + "\" \"-test.run=^TestFakeAgentProcess$\" -- %*\r\n"
+	}
 	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -77,13 +68,6 @@ func (turn fakeAgentTurn) running() bool {
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(resp.Body)
 	return string(body) == strconv.Itoa(turn.PID)
-}
-
-func TestMain(m *testing.M) {
-	if runtime.GOOS == "windows" && os.Getenv(fakeAgentDirEnv) != "" && !slices.Contains(os.Args, "--") {
-		os.Args = append([]string{os.Args[0], "-test.run=^TestFakeAgentProcess$", "--"}, os.Args[1:]...)
-	}
-	os.Exit(m.Run())
 }
 
 // TestFakeAgentProcess is the body of that executable. It reports the
