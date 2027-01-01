@@ -106,7 +106,7 @@ func TestParseDaemonProcessOutput(t *testing.T) {
 		}
 		return pid, strings.TrimLeft(line[sep:], " \t"), true
 	}
-	got := parseDaemonProcessOutput(output, splitter)
+	got := parseDaemonProcessOutput(output, splitter, extractRootFromCommand)
 	wantRoots := map[int]string{
 		1234: "/home/u/.no-mistakes",
 		5678: "/tmp/link",
@@ -320,7 +320,18 @@ func TestListDaemonProcesses_FindsSpawnedDaemonRunHelper(t *testing.T) {
 		t.Skipf("ps unavailable: %v", err)
 	}
 
-	root := t.TempDir()
+	for _, name := range []string{"plain", "with space", "документы"} {
+		t.Run(name, func(t *testing.T) {
+			if name == "документы" && runtime.GOOS != "linux" {
+				t.Skip("non-ASCII ps output is only verified on Linux")
+			}
+			requireDaemonRunHelperListed(t, filepath.Join(t.TempDir(), name))
+		})
+	}
+}
+
+func requireDaemonRunHelperListed(t *testing.T, root string) {
+	t.Helper()
 	// TestMain in helpers_test.go parks processes with NM_DAEMON_HELPER_PROCESS
 	// set, so the helper stays alive (sleeps) regardless of its argv. Its
 	// command line still reads "<testbin> daemon run --root <root>".
