@@ -333,9 +333,6 @@ func TestTestStep_EvidenceCutKeepsTheFailingConfiguredCommand(t *testing.T) {
 		return nil, ctx.Err()
 	}}
 	testCmd := "printf 'TestCheckout failed'; exit 3"
-	if runtime.GOOS == "windows" {
-		testCmd = "echo TestCheckout failed && exit /b 3"
-	}
 	sctx := newTestContextWithDBRecords(t, ag, dir, baseSHA, headSHA, config.Commands{Test: testCmd})
 	sctx.Config.TestAgentTimeout = 20 * time.Millisecond
 

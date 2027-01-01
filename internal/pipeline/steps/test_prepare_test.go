@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -175,9 +174,6 @@ func TestAgentOnlyPreparation_FailureAndCancellationRestorePendingWork(t *testin
 			command := preparationCommand() + " && echo setup-output && " + failingPreparationCommand()
 			if cancelCommand {
 				command = preparationCommand() + " && echo setup-output && sleep 60"
-				if runtime.GOOS == "windows" {
-					command = preparationCommand() + " & echo setup-output & ping -n 60 127.0.0.1 >nul"
-				}
 			}
 			calls := 0
 			ag := &mockAgent{name: "prepare", runFn: func(context.Context, agent.RunOpts) (*agent.Result, error) {

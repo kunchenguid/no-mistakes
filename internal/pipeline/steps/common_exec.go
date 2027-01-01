@@ -356,6 +356,46 @@ func runShellCommandWithProcessEnv(ctx context.Context, dir string, env []string
 	return runShellCommandWithPriority(ctx, dir, env, cmdStr, 0)
 }
 
+const noWindowsPOSIXShellMessage = "no usable POSIX shell found on Windows: install Git for Windows (it provides sh.exe) or add sh or bash to PATH, then retry"
+
+// selectWindowsPOSIXShell picks a product-owned native shell for configured
+// commands. It does not consult SHELL or anything in the repository. sh is
+// preferred because Git for Windows ships it alongside bash, while script
+// shims and the WSL bash launchers (System32, Sysnative, and the
+// Microsoft\WindowsApps alias) are not native Windows shells.
+func selectWindowsPOSIXShell(lookPath func(string) (string, error), pathEnv string) (string, error) {
+	for _, name := range []string{"sh", "bash"} {
+		if candidate, err := lookPath(name); err == nil && isWindowsNativePOSIXShell(candidate, name) {
+			return candidate, nil
+		}
+		for _, dir := range filepath.SplitList(pathEnv) {
+			if !filepath.IsAbs(dir) {
+				continue
+			}
+			if candidate, err := lookPath(filepath.Join(dir, name+".exe")); err == nil && isWindowsNativePOSIXShell(candidate, name) {
+				return candidate, nil
+			}
+		}
+	}
+	return "", fmt.Errorf("%s", noWindowsPOSIXShellMessage)
+}
+
+func isWindowsNativePOSIXShell(path, name string) bool {
+	normalized := strings.ToLower(strings.ReplaceAll(filepath.Clean(path), `\`, "/"))
+	base := normalized
+	if slash := strings.LastIndexByte(normalized, '/'); slash >= 0 {
+		base = normalized[slash+1:]
+	}
+	return base == name+".exe" && !isWindowsWSLBash(path)
+}
+
+func isWindowsWSLBash(path string) bool {
+	normalized := strings.ToLower(strings.ReplaceAll(filepath.Clean(path), `\`, "/"))
+	return strings.HasSuffix(normalized, "/system32/bash.exe") ||
+		strings.HasSuffix(normalized, "/sysnative/bash.exe") ||
+		strings.HasSuffix(normalized, "/microsoft/windowsapps/bash.exe")
+}
+
 func runShellCommandWithPriority(ctx context.Context, dir string, env []string, cmdStr string, nice int) (string, int, error) {
 	return runShellCommandWithInput(ctx, dir, env, cmdStr, nice, nil)
 }
@@ -369,7 +409,11 @@ func runStepShellCommandWithInput(sctx *pipeline.StepContext, ctx context.Contex
 func runShellCommandWithInput(ctx context.Context, dir string, env []string, cmdStr string, nice int, stdin io.Reader) (string, int, error) {
 	var cmd *exec.Cmd
 	if runtime.GOOS == "windows" {
-		cmd = exec.CommandContext(ctx, "cmd.exe", "/c", cmdStr)
+		shell, err := selectWindowsPOSIXShell(exec.LookPath, os.Getenv("PATH"))
+		if err != nil {
+			return "", -1, fmt.Errorf("run command %q: %w", cmdStr, err)
+		}
+		cmd = exec.CommandContext(ctx, shell, "-c", cmdStr)
 	} else {
 		cmd = exec.CommandContext(ctx, "sh", "-c", shellenv.OwnOOMScoreScript(cmdStr))
 	}

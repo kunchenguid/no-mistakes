@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 
@@ -109,9 +108,6 @@ func TestCustomGateStep_CommandFailureParksForHuman(t *testing.T) {
 // fileGateCommand builds a gate command that fails until name exists in the
 // worktree, so a test can prove the gate re-ran against the repaired tree.
 func fileGateCommand(name string) string {
-	if runtime.GOOS == "windows" {
-		return "if exist " + name + " (exit 0) else (exit 7)"
-	}
 	return "test -f " + name + " || exit 7"
 }
 

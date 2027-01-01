@@ -46,13 +46,8 @@ func TestConfiguredChecks_AddWithoutMaskingEitherFailure(t *testing.T) {
 		wantExit  int
 	}{{"both pass", 0, 0, 0}, {"team fails", 7, 0, 7}, {"local fails", 0, 9, 9}, {"both fail", 7, 9, 7}} {
 		t.Run(tc.name, func(t *testing.T) {
-			separator := "; "
-			if runtime.GOOS == "windows" {
-				// cmd's echo keeps the space before "&" in its output.
-				separator = "& "
-			}
-			local := "echo local>>order.txt" + separator + "exit " + strconv.Itoa(tc.localExit)
-			team := "echo team>>order.txt" + separator + "exit " + strconv.Itoa(tc.teamExit)
+			local := "echo local>>order.txt; exit " + strconv.Itoa(tc.localExit)
+			team := "echo team>>order.txt; exit " + strconv.Itoa(tc.teamExit)
 			sctx := commandOverrideContext(t, config.CommandOverride{Additional: []string{local}})
 			_, results, err := runConfiguredChecks(sctx, "test", team)
 			if err != nil || len(results) != 2 || results[0].ExitCode != tc.teamExit || results[0].Local || results[1].ExitCode != tc.localExit || !results[1].Local {
@@ -71,18 +66,23 @@ func TestConfiguredChecks_AddWithoutMaskingEitherFailure(t *testing.T) {
 
 func TestRepositoryCommand_InheritsDaemonToolchainAndParallelismEnvironment(t *testing.T) {
 	t.Setenv("GOMAXPROCS", "3")
-	t.Setenv("PATH", os.Getenv("PATH")+string(os.PathListSeparator)+filepath.Join(t.TempDir(), "operator-toolchain"))
+	pathEnv := os.Getenv("PATH") + string(os.PathListSeparator) + filepath.Join(t.TempDir(), "operator-toolchain")
+	t.Setenv("PATH", pathEnv)
 	command := `printf '%s\n%s\n' "$PATH" "$GOMAXPROCS"`
-	if runtime.GOOS == "windows" {
-		command = "echo %PATH%& echo %GOMAXPROCS%"
-	}
 	var logs []string
 	sctx := commandOverrideContext(t, config.CommandOverride{Additional: []string{command}})
 	sctx.Log = func(s string) { logs = append(logs, s) }
 	out, code, err := runRepositoryCommand(sctx, "test", command)
 	lines := strings.Split(strings.TrimSpace(strings.ReplaceAll(out, "\r\n", "\n")), "\n")
-	if err != nil || code != 0 || len(lines) != 2 || strings.TrimSpace(lines[0]) != os.Getenv("PATH") || strings.TrimSpace(lines[1]) != "3" {
+	if err != nil || code != 0 || len(lines) != 2 || strings.TrimSpace(lines[1]) != "3" {
 		t.Fatalf("overridden command saw (%q, %d, %v), want the daemon's PATH and GOMAXPROCS unchanged", out, code, err)
+	}
+	if runtime.GOOS == "windows" {
+		if !strings.Contains(lines[0], "operator-toolchain") {
+			t.Fatalf("overridden command saw PATH %q, want the injected operator-toolchain entry", lines[0])
+		}
+	} else if strings.TrimSpace(lines[0]) != pathEnv {
+		t.Fatalf("overridden command saw PATH %q, want %q", lines[0], pathEnv)
 	}
 	for _, line := range logs {
 		if strings.Contains(line, "operator-toolchain") {

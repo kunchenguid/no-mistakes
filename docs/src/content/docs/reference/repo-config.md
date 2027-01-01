@@ -24,7 +24,7 @@ A match fails publication before any push, PR attestation update, or mirror reco
 After refusal, run `no-mistakes axi sync --recover` from the registered working clone to recover the validated head and pipeline corrections through the normal custody path. Follow the declared remedy to publish with the external gate. Recovery does not publish anything or disable the policy, and retrying a matching head still refuses.
 
 :::caution[Security: gate-control fields are read from the default branch]
-`commands.*` and `gates[].command` execute programs on the daemon host (via `sh -c` / `cmd.exe /c` except for [`commands.format_files`](#commandsformat_files)), and `agent` selects which process launches there (including ordered fallback lists, ACP aliases such as `cursor` and `devin`, and `acp:` targets) with the maintainer's credentials.
+`commands.*` and `gates[].command` execute programs on the daemon host (via the [command shell](#command-shell), except for [`commands.format_files`](#commandsformat_files)), and `agent` selects which process launches there (including ordered fallback lists, ACP aliases such as `cursor` and `devin`, and `acp:` targets) with the maintainer's credentials.
 To prevent a supply-chain attack where a contributor lands a hostile value on a gated branch, the daemon always reads **`commands` and `agent` from your default branch**, never from the pushed SHA, and reads them at the exact commit a fresh fetch resolved. The trusted default branch belongs to the run's [integration remote](/no-mistakes/reference/cli/#other-run-options), which defaults to `origin`. A stale cached ref cannot serve a value the live default branch removed.
 The daemon also reads `document.instructions`, `review.conversation`, `review.path_instructions`, `review.agent_timeout`, `review.max_fix_rounds`, `review.prepare`, `gates`, `auto_fix.gates`, `protected_paths`, `disable_project_settings`, `no_ci`, `ci.rerun_transient`, `ci.revalidate_repairs`, `ci.required_reviews`, `ci.copilot_review_requests`, `ci.review_bot_comments`, `ci.rebase_behind`, `ci.carry_review_on_replay`, `ci.release_after_checks_pass`, `ci.instructions`, `ci.report_only_checks`, `ci.remote_only_verification`, `rebase.strategy`, `rebase.signoff`, `test.prepare`, `test.base_attribution`, `test.instructions`, `test.instructions_file`, `test.path_instructions`, `test.allow_approve_over_failure`, `test.evidence.branch`, `intent.check`, `pr.template`, `pr.publish_intent`, `pr.intent`, `pr.appendix`, `pr.title_check`, and `pr.title_check_attempts` only from that trusted copy.
 `pr.base_branch` is trusted-default-branch-only as well, but unlike those fields it follows the same `allow_repo_commands: true` opt-in exception as `commands`/`agent` (see [`pr.base_branch`](#prbase_branch) below).
@@ -178,6 +178,12 @@ providers:
 ```
 
 ## Fields
+
+### Command shell
+
+Configured commands (`commands.*` except [`commands.format_files`](#commandsformat_files), `gates[].command`, `pr.title_check`, and machine-local additional checks) run through `sh -c` on POSIX. On Windows, no-mistakes looks on the daemon's `PATH` for a native `sh.exe` first, then a native `bash.exe`, ignoring `.cmd`/`.bat` shims and rejecting the `System32\bash.exe`, `Sysnative\bash.exe`, and `Microsoft\WindowsApps\bash.exe` WSL launcher aliases. It passes the command string to the selected shell with `-c`; use POSIX shell syntax, not `cmd.exe` built-ins or `%VAR%` expansion. Neither `SHELL` nor pushed-branch content selects the shell.
+
+If neither shell is usable, the command does not run and no-mistakes reports a setup error instead of falling back to `cmd.exe`. Install Git for Windows and make its `sh.exe` available, or add another `sh` or native `bash` to the [`PATH` the daemon sees](/no-mistakes/reference/environment/#environment-the-daemon-sees), then retry.
 
 ### agent
 
@@ -442,7 +448,7 @@ pr:
   title_check_attempts: 2
 ```
 
-The PR step runs the command after the title is drafted and formatted (conventional tightening or [`pr.title_format`](#prtitle_format)), with the exact title it is about to publish on stdin, through `sh -c` (`cmd.exe /c` on Windows) in the run worktree, with the run's command environment and a two-minute timeout.
+The PR step runs the command after the title is drafted and formatted (conventional tightening or [`pr.title_format`](#prtitle_format)), with the exact title it is about to publish on stdin, through the [command shell](#command-shell) in the run worktree, with the run's command environment and a two-minute timeout.
 Exit status 0 publishes the title.
 Any other outcome is a rejection: a non-zero exit, a command that cannot be found or started, and a timeout.
 
@@ -472,7 +478,7 @@ Setting it without `pr.title_check` fails config parsing.
 
 ### commands.prepare
 
-Optional dependency-preparation command for isolated run worktrees. Run via the platform shell - `sh -c` on POSIX, `cmd.exe /c` on Windows.
+Optional dependency-preparation command for isolated run worktrees. Run through the [command shell](#command-shell).
 
 | | |
 | --- | --- |
@@ -492,7 +498,7 @@ Like every `commands.*` value, `commands.prepare` comes from the trusted default
 
 ### commands.test
 
-Explicit **targeted** local test command. Run via the platform shell - `sh -c` on POSIX, `cmd.exe /c` on Windows.
+Explicit **targeted** local test command. Run through the [command shell](#command-shell).
 
 | | |
 | --- | --- |
@@ -510,7 +516,7 @@ A non-zero exit parks the Test step. Approving that gate records an explicit ove
 
 ### commands.lint
 
-Explicit lint command. Run via the platform shell - `sh -c` on POSIX, `cmd.exe /c` on Windows.
+Explicit lint command. Run through the [command shell](#command-shell).
 
 | | |
 | --- | --- |
@@ -729,7 +735,7 @@ gates:
     command: "make mutation"
 ```
 
-A gate runs its command in the run worktree through the platform shell, `sh -c` on POSIX or `cmd.exe /c` on Windows. A command that ignores `NO_MISTAKES_FINDINGS_FILE` passes on exit code 0 and reports one error finding on a non-zero exit, as before. Agent gates are not supported. An entry with `instructions` fails config parsing so it cannot be mistaken for a command gate.
+A gate runs its command in the run worktree through the [command shell](#command-shell). A command that ignores `NO_MISTAKES_FINDINGS_FILE` passes on exit code 0 and reports one error finding on a non-zero exit, as before. Agent gates are not supported. An entry with `instructions` fails config parsing so it cannot be mistaken for a command gate.
 
 #### Structured findings
 
