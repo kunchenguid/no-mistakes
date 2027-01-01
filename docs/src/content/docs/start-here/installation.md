@@ -9,6 +9,8 @@ description: All install options, prerequisites, update, and uninstall.
 curl -fsSL https://raw.githubusercontent.com/kunchenguid/no-mistakes/main/docs/install.sh | sh
 ```
 
+The installer verifies the downloaded archive's SHA-256 checksum against the same release's `checksums.txt` before unpacking or replacing an existing binary. The check needs `sha256sum` or `shasum` on `PATH` and cannot be skipped: if the checksum is unavailable, cannot be computed, or does not match, the install fails and leaves any existing binary and daemon untouched.
+
 The installer keeps the real binary in `~/.no-mistakes/bin` and exposes `no-mistakes` through a symlink in `~/.local/bin` or `/usr/local/bin`. That keeps future `no-mistakes update` runs in a user-owned location instead of rewriting a system binary in place.
 
 It also installs or refreshes the background daemon for you by running `no-mistakes daemon restart`, preferring a managed service (launchd on macOS, systemd user service on Linux) and falling back to a detached daemon if that path is unavailable. If the restart fails, the install command fails.
