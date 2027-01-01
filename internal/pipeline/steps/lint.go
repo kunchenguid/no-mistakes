@@ -209,13 +209,14 @@ Previous lint findings to address:
 	}
 	declareStepCommandOverrides(sctx, "lint")
 	sctx.Log(fmt.Sprintf("running linter: %s", lintCmd))
-	output, exitCode, err := executeRepositoryCommand(sctx, "lint", lintCmd)
+	result, err := (checkResult{Command: lintCmd}).execute(sctx, "lint")
 	if err != nil {
-		logConfiguredCommandOutput(sctx, output, types.StepLint)
+		logConfiguredCommandOutput(sctx, result.Output, types.StepLint)
 		return nil, fmt.Errorf("run lint command: %w", err)
 	}
 
-	projectedOutput := logConfiguredCommandOutput(sctx, output, types.StepLint)
+	projectedOutput := logConfiguredCommandOutput(sctx, result.Output, types.StepLint)
+	exitCode := result.ExitCode
 
 	if exitCode != 0 {
 		findings := Findings{
