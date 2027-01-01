@@ -1,5 +1,5 @@
 // Package testguidance owns the default test-quality rule rendered into
-// no-mistakes agents that can write, repair, or review tests.
+// no-mistakes agents that can write or repair tests.
 package testguidance
 
 // Rule is the shared default for writing or repairing tests. It is deliberately
@@ -41,19 +41,6 @@ remain legitimate when they check an independent contract.
 
 For a regression, reproduce the reported failure when feasible: the test should
 fail before the fix and pass after it.
-`
-
-// ReviewerAction adds the review-only enforcement and scope boundary to Rule.
-const ReviewerAction = `
-Reviewer action: Flag every newly added source-content-only assertion. Require
-the author to remove or semantically refine a same-pattern test encountered
-directly within the accepted change's scope, but do not turn an ordinary change
-into an unrelated repository-wide cleanup.
-Within that same scope, also flag newly added or changed tests that lack an
-independent oracle: they only check their own mocks, compare a result to itself,
-or copy the implementation's expected-value rule without an independent
-contract. Name the public behavior, the oracle's source, and a plausible wrong
-behavior an in-scope replacement would reject.
 `
 
 // LateRepairPrompt prepends Rule only to centrally classified late-repair

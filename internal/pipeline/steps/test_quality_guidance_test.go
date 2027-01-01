@@ -45,21 +45,3 @@ func assertTestQualityRulePrompt(t *testing.T, prompt string) {
 		}
 	}
 }
-
-func assertTestQualityReviewerAction(t *testing.T, prompt string) {
-	t.Helper()
-	normalizedPrompt := strings.Join(strings.Fields(prompt), " ")
-	for _, want := range []string{
-		"Flag every newly added source-content-only assertion",
-		"remove or semantically refine a same-pattern test",
-		"directly within the accepted change's scope",
-		"unrelated repository-wide cleanup",
-		"Within that same scope, also flag newly added or changed tests that lack an independent oracle",
-		"only check their own mocks, compare a result to itself, or copy the implementation's expected-value rule without an independent contract",
-		"Name the public behavior, the oracle's source, and a plausible wrong behavior an in-scope replacement would reject",
-	} {
-		if !strings.Contains(normalizedPrompt, want) {
-			t.Errorf("emitted review prompt missing test-quality action %q:\n%s", want, prompt)
-		}
-	}
-}

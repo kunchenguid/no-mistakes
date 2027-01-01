@@ -648,8 +648,9 @@ func TestReviewStep_FixMode(t *testing.T) {
 	if !strings.Contains(ag.calls[1].Prompt, "inspect surrounding code, call sites, shared helpers, tests, and invariants") {
 		t.Error("expected review prompt to allow surrounding-code inspection for root cause")
 	}
-	assertTestQualityRulePrompt(t, ag.calls[1].Prompt)
-	assertTestQualityReviewerAction(t, ag.calls[1].Prompt)
+	if strings.Contains(ag.calls[1].Prompt, "## Test-quality rule") || strings.Contains(ag.calls[1].Prompt, "Reviewer action:") {
+		t.Error("expected review prompt to omit fixer-only test-quality guidance")
+	}
 	if status := gitStatusPorcelain(t, dir); status != "" {
 		t.Fatalf("expected clean worktree after fix commit, got %q", status)
 	}
@@ -678,8 +679,9 @@ func TestReviewStep_SourceContentFindingFollowsNormalFixFlow(t *testing.T) {
 			calls++
 			switch calls {
 			case 1:
-				assertTestQualityRulePrompt(t, opts.Prompt)
-				assertTestQualityReviewerAction(t, opts.Prompt)
+				if strings.Contains(opts.Prompt, "## Test-quality rule") || strings.Contains(opts.Prompt, "Reviewer action:") {
+					t.Error("expected initial review prompt to omit fixer-only test-quality guidance")
+				}
 				output, _ := json.Marshal(Findings{Items: []Finding{{
 					ID:          "source-content-only-test",
 					Severity:    "warning",
@@ -695,8 +697,9 @@ func TestReviewStep_SourceContentFindingFollowsNormalFixFlow(t *testing.T) {
 				}
 				return &agent.Result{Output: json.RawMessage(`{"summary":"replace source test"}`)}, nil
 			case 3:
-				assertTestQualityRulePrompt(t, opts.Prompt)
-				assertTestQualityReviewerAction(t, opts.Prompt)
+				if strings.Contains(opts.Prompt, "## Test-quality rule") || strings.Contains(opts.Prompt, "Reviewer action:") {
+					t.Error("expected rereview prompt to omit fixer-only test-quality guidance")
+				}
 				rereview := cleanReviewFindings()
 				rereview.ReviewedPaths = fullReviewCoverage(t, dir, baseSHA)
 				output, _ := json.Marshal(rereview)
@@ -841,26 +844,14 @@ func TestReviewStep_DurableFixAdequacyContract(t *testing.T) {
 	prompt := ag.calls[0].Prompt
 
 	for _, want := range []string{
-		"claims a durable fix or explicitly authorized short-term containment",
-		"reconstruct the concrete failing sequence and required invariant",
-		"inspect relevant sibling paths and shared state transitions",
-		"whether the same authorized failure remains reachable",
-		"source evidence proves the failure remains reachable",
-		"earliest supported shared boundary that would make the invariant hold",
+		"verify root cause",
+		"wrong result without erroring",
+		"Do not block explicitly authorized containment.",
+		"Do not request behavior, API changes, or extensions that the stated intent does not require",
+		"do not report test-completeness suggestions as standalone findings when the tests themselves are not broken",
 	} {
 		if !strings.Contains(prompt, want) {
-			t.Errorf("review prompt missing durable-fix evidence requirement %q:\n%s", want, prompt)
-		}
-	}
-
-	for _, want := range []string{
-		"Do not infer a systemic flaw from code shape, duplication, or architectural preference alone.",
-		"Do not demand a shared abstraction or broad redesign without a concrete reachable path, violated invariant, or immediately competing semantic owner.",
-		"Do not block explicitly authorized honest containment merely because a later durable fix is possible.",
-		"Do not expand user scope or turn optional broader improvements into blockers.",
-	} {
-		if !strings.Contains(prompt, want) {
-			t.Errorf("review prompt missing scope guardrail %q:\n%s", want, prompt)
+			t.Errorf("review prompt missing tightened durable-fix requirement %q:\n%s", want, prompt)
 		}
 	}
 }
@@ -936,6 +927,7 @@ func TestReviewStep_IntendedUsageEvidenceContract(t *testing.T) {
 		"Report a finding only when you can construct a concrete sequence that occurs during the change's intended usage",
 		"including rare but real sequences those callers actually perform",
 		"hypothetical unused execution that intended callers, the public API, or documented usage never take",
+		"Exclude speculative edge cases that only arise from out-of-contract inputs",
 	} {
 		if !strings.Contains(prompt, want) {
 			t.Errorf("review prompt missing intended-usage evidence threshold %q:\n%s", want, prompt)
@@ -968,9 +960,8 @@ func TestReviewStep_IntendedUsageEvidenceContract(t *testing.T) {
 }
 
 // Counterexample construction is a general review principle for any new or
-// changed logic, not a bug-fix-only reconstruction. Silently wrong values,
-// labels, and sets are named as risks. The principle stays short and general:
-// it must not become a checklist of incident-specific probes.
+// changed logic. The principle stays short and general: it must not become a
+// checklist of incident-specific probes.
 func TestReviewStep_CounterexampleConstructionIsUnconditional(t *testing.T) {
 	t.Parallel()
 	dir, baseSHA, headSHA := setupGitRepo(t)
@@ -993,18 +984,17 @@ func TestReviewStep_CounterexampleConstructionIsUnconditional(t *testing.T) {
 	prompt := ag.calls[0].Prompt
 
 	for _, want := range []string{
-		"For any new or changed logic, construct at least one concrete input or state and trace it",
+		"Trace concrete inputs and states through changed logic",
 		"wrong result without erroring",
-		"wrong value, label, or set without failing",
 	} {
 		if !strings.Contains(prompt, want) {
 			t.Errorf("review prompt missing general correctness principle %q:\n%s", want, prompt)
 		}
 	}
 
-	// Durable-fix reconstruction remains a paired, still-gated discipline.
-	if !strings.Contains(prompt, "For a claimed durable fix, reconstruct the concrete failing sequence") {
-		t.Errorf("review prompt dropped the durable-fix reconstruction pairing:\n%s", prompt)
+	// Concrete root-cause verification remains paired with intended-usage scope.
+	if !strings.Contains(prompt, "verify root cause") {
+		t.Errorf("review prompt dropped root-cause verification:\n%s", prompt)
 	}
 
 	for _, overfit := range []string{
@@ -1666,13 +1656,11 @@ func mustLatestRoundID(t *testing.T, sctx *pipeline.StepContext) string {
 }
 
 // TestReviewStep_PromptClassifiesFindingsByRemedyScope pins the reviewer's
-// remedy-scope classification rule as it is actually rendered to the model. A
-// finding whose smallest honest remedy would extend the change - new durable
-// state, a schema change, new background/retry/persistence machinery, a new
-// subsystem - must be classified ask-user even when the defect itself reads as
-// mechanical, and the description must name the remedy as the thing needing
-// authorization. This routes expanding remedies to the existing gate instead of
-// letting them be built silently inside an auto-fix round.
+// remedy-scope classification rule as rendered to the model. A finding that
+// challenges deliberate intent, product behavior, or requires extending the
+// change (new durable state, schema changes, or public API changes) must be
+// classified ask-user so it parks at the gate instead of entering an auto-fix
+// round.
 func TestReviewStep_PromptClassifiesFindingsByRemedyScope(t *testing.T) {
 	t.Parallel()
 	dir, baseSHA, headSHA := setupGitRepo(t)
@@ -1691,18 +1679,15 @@ func TestReviewStep_PromptClassifiesFindingsByRemedyScope(t *testing.T) {
 	}
 	prompt := ag.calls[0].Prompt
 	for _, want := range []string{
-		"Classify by the remedy, not only by the topic",
-		"new durable state, a schema change, new background, retry, or persistence machinery, a new subsystem",
-		"EXTEND the change beyond its stated intent rather than CORRECT what it already does",
-		`the action must be "ask-user" even when the defect itself looks mechanical`,
-		"the remedy, not the defect, is what needs authorization",
+		`challenges the author's deliberate intent, product behavior, or requires extending the change beyond its stated intent`,
+		"new durable state, schema changes, or public API changes",
 	} {
 		if !strings.Contains(prompt, want) {
 			t.Errorf("review prompt missing remedy-scope classification rule %q:\n%s", want, prompt)
 		}
 	}
 	// The rule belongs to the reviewer's action vocabulary, not the fixer.
-	if !strings.Contains(prompt, `- For each finding, set the action field to one of:`) {
+	if !strings.Contains(prompt, `- Set action to one of:`) {
 		t.Fatalf("review prompt lost the action vocabulary it must extend:\n%s", prompt)
 	}
 }
@@ -1861,12 +1846,10 @@ func TestReviewStep_RereviewOffersRevertExitFromPriorRoundMachinery(t *testing.T
 	})
 }
 
-// The Simplification section is a dedicated pass that asks whether the intent
-// requires each component the change introduced, distinct from the defect pass
-// and from the refactor-only "simplification opportunities" meaning that stays
-// in place. An unrequired component is a warning whose remedy is removal and
-// whose action stays ask-user: whether extra surface is wanted is the author's
-// call. This pins the emitted contract, not model interpretation.
+// The tightened review prompt omits the dedicated Simplification pass to reduce
+// unsupported findings while keeping intended-usage evidence, full-pass
+// completeness, and section ordering intact. This pins the emitted contract,
+// not model interpretation.
 func TestReviewStep_SimplificationSectionContract(t *testing.T) {
 	t.Parallel()
 	dir, baseSHA, headSHA := setupGitRepo(t)
@@ -1888,58 +1871,17 @@ func TestReviewStep_SimplificationSectionContract(t *testing.T) {
 	}
 	prompt := ag.calls[0].Prompt
 
-	sectionIdx := strings.Index(prompt, "\nSimplification (a dedicated pass over what the change introduced")
-	if sectionIdx < 0 {
-		t.Fatalf("review prompt missing the dedicated Simplification section:\n%s", prompt)
+	if strings.Contains(prompt, "\nSimplification") || strings.Contains(strings.ToLower(prompt), "code simplification opportunities") {
+		t.Fatalf("shortened review prompt should not include the dedicated Simplification pass:\n%s", prompt)
 	}
-	// It is its own section between the finding rules and the risk assessment,
-	// not a bullet folded into either.
-	if rulesIdx := strings.Index(prompt, "\nRules:"); rulesIdx < 0 || rulesIdx > sectionIdx {
-		t.Errorf("Simplification section must follow the Rules section:\n%s", prompt)
+	if rulesIdx := strings.Index(prompt, "\nRules:"); rulesIdx < 0 {
+		t.Errorf("review prompt missing Rules section:\n%s", prompt)
+	} else if riskIdx := strings.Index(prompt, "\nRisk assessment"); riskIdx < 0 || riskIdx < rulesIdx {
+		t.Errorf("Risk assessment section must follow Rules section:\n%s", prompt)
 	}
-	if riskIdx := strings.Index(prompt, "\nRisk assessment"); riskIdx < 0 || riskIdx < sectionIdx {
-		t.Errorf("Simplification section must precede the Risk assessment section:\n%s", prompt)
-	}
-	section := prompt[sectionIdx:]
-	if riskIdx := strings.Index(section, "\nRisk assessment"); riskIdx >= 0 {
-		section = section[:riskIdx]
-	}
-
-	for _, want := range []string{
-		"Enumerate every component the change introduced",
-		"a second definition of a concept the code already defines once",
-		"Judge each one against the User intent when one is stated, otherwise against the change's own stated purpose",
-		`not strictly required to satisfy that intent, report a finding with severity "warning" and action "ask-user"`,
-		"recommend removing it as the remedy",
-		"Do not recommend hardening, validating, or documenting a component the intent does not require",
-		"name removal of the component as the smallest honest remedy",
-		"name the narrower form",
-	} {
-		if !strings.Contains(section, want) {
-			t.Errorf("Simplification section missing %q:\n%s", want, section)
-		}
-	}
-
-	// The refactor-only meaning of a simplification opportunity is kept and
-	// now points at the section instead of contradicting it: an unrequired
-	// component is never an auto-fix refactor.
-	for _, want := range []string{
-		"Analyze for bugs, risks, and code simplification opportunities.",
-		"non-functional refactoring (e.g. deduplication, clearer control flow)",
-		"do NOT mean removing features, changing product behavior, or stripping intentional user-facing output",
-		`reported through the dedicated Simplification section below, never as an "auto-fix" refactor`,
-	} {
-		if !strings.Contains(prompt, want) {
-			t.Errorf("review prompt lost the refactor-only simplification meaning %q:\n%s", want, prompt)
-		}
-	}
-
-	// The section adds no schema field, second reviewer, or general rewrite of
-	// the defect pass. Existing evidence and completeness obligations stay.
 	for _, want := range []string{
 		"Report a finding only when you can construct a concrete sequence that occurs during the change's intended usage",
 		"Do a full review pass before returning",
-		"Classify by the remedy, not only by the topic.",
 	} {
 		if !strings.Contains(prompt, want) {
 			t.Errorf("review prompt dropped an existing obligation %q:\n%s", want, prompt)
@@ -1952,49 +1894,8 @@ func TestReviewStep_SimplificationSectionContract(t *testing.T) {
 		"delete the feature",
 	} {
 		if strings.Contains(strings.ToLower(prompt), overreach) {
-			t.Errorf("review prompt broadened past the Simplification section with %q:\n%s", overreach, prompt)
+			t.Errorf("review prompt broadened past intended scope with %q:\n%s", overreach, prompt)
 		}
-	}
-}
-
-// The qualitative corpus is an executable unified-diff contract, so each
-// fixture must remain consumable by the documented git-based evaluation flow.
-func TestReviewStep_SimplificationFixturesApply(t *testing.T) {
-	t.Parallel()
-
-	cases := []struct {
-		name     string
-		file     string
-		baseline string
-	}{
-		{name: "permissive target resolver", file: "target/resolve.go", baseline: "package target\n"},
-		{name: "exact match resolver", file: "target/resolve.go", baseline: "package target\n"},
-		{name: "second budget semantics", file: "proposal/budget.go", baseline: "package proposal\n"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			dir := t.TempDir()
-			path := filepath.Join(dir, tc.file)
-			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(path, []byte(tc.baseline), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			gitCmd(t, dir, "init", "-q")
-			gitCmd(t, dir, "config", "core.autocrlf", "false")
-			fixture, err := os.ReadFile(filepath.Join("testdata", "simplification_review", strings.ReplaceAll(tc.name, " ", "-")+".diff"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			fixturePath := filepath.Join(dir, "fixture.diff")
-			fixture = []byte(strings.ReplaceAll(string(fixture), "\r\n", "\n"))
-			if err := os.WriteFile(fixturePath, fixture, 0o644); err != nil {
-				t.Fatal(err)
-			}
-			gitCmd(t, dir, "apply", "--check", fixturePath)
-		})
 	}
 }
 
