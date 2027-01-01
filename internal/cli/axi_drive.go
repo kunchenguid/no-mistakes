@@ -884,6 +884,20 @@ func triggerRun(ctx context.Context, env *axiEnv, branch string, skipSteps []typ
 	return triggerRunWithPRText(ctx, env, branch, skipSteps, intent, baseBranch, omitIntent, planID, closesIssues, db.RunPRText{}, profiles...)
 }
 
+// requireGateObjectAvailability makes sure a partial clone can supply every
+// object the gate push needs before either path mutates the gate or registers
+// a run. A promisor failure therefore refuses cleanly with recovery guidance.
+func requireGateObjectAvailability(ctx context.Context, branch, head string) error {
+	if err := git.PrefetchMissingObjects(ctx, ".", head); err != nil {
+		var missing *git.MissingObjectsError
+		if errors.As(err, &missing) {
+			return fmt.Errorf("refuse push %q to gate: %w\nThe gate was not changed and no run was registered.", branch, err)
+		}
+		return fmt.Errorf("check objects for gate push %q: %w", branch, err)
+	}
+	return nil
+}
+
 // triggerRunWithPRText is triggerRun carrying caller-supplied PR text on the
 // push and on the rerun fallback.
 func triggerRunWithPRText(ctx context.Context, env *axiEnv, branch string, skipSteps []types.StepName, intent, baseBranch string, omitIntent bool, planID string, closesIssues []string, prText db.RunPRText, profiles ...agentcfg.RunSelection) (string, error) {
@@ -944,6 +958,9 @@ func triggerRunWithPRText(ctx context.Context, env *axiEnv, branch string, skipS
 		if err != nil {
 			priorRunIDs = nil
 		}
+	}
+	if err := requireGateObjectAvailability(ctx, branch, submissionHead); err != nil {
+		return "", err
 	}
 	if _, err := verificationplan.Resolve(env.p.RunInputsDir(), planID, env.repo.ID, branch, submissionHead); err != nil {
 		return "", err
@@ -1143,6 +1160,9 @@ func triggerProofRun(ctx context.Context, env *axiEnv, branch, headSHA string, s
 	}
 	if opt := formatOmitIntentPushOption(omitIntent); opt != "" {
 		pushOptions = append(pushOptions, opt)
+	}
+	if err := requireGateObjectAvailability(ctx, branch, headSHA); err != nil {
+		return nil, err
 	}
 	if state := freshRunBranchOwnershipState(ctx, env); state != nil {
 		return nil, &branchOwnershipError{state: *state}
