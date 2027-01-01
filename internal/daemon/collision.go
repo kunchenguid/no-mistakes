@@ -33,8 +33,8 @@ type daemonProcessLineSplitter func(line string) (pid int, command string, ok bo
 // parseDaemonProcessOutput walks a process listing and returns every line that
 // looks like `no-mistakes daemon run --root <root>`, extracting the pid and the
 // raw --root value. The splitter normalizes each platform's output into a pid
-// plus the full command line.
-func parseDaemonProcessOutput(output string, split daemonProcessLineSplitter) []daemonProcessInfo {
+// plus the full command line, and extractRoot reads --root from that line.
+func parseDaemonProcessOutput(output string, split daemonProcessLineSplitter, extractRoot func(command string) (string, bool)) []daemonProcessInfo {
 	var infos []daemonProcessInfo
 	for _, line := range strings.Split(output, "\n") {
 		line = strings.TrimRight(line, "\r")
@@ -45,7 +45,7 @@ func parseDaemonProcessOutput(output string, split daemonProcessLineSplitter) []
 		if !looksLikeDaemonRunCommand(command) {
 			continue
 		}
-		root, hasRoot := extractRootFromCommand(command)
+		root, hasRoot := extractRoot(command)
 		if !hasRoot {
 			continue
 		}

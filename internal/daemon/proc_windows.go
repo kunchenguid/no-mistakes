@@ -33,7 +33,7 @@ func listDaemonProcesses() ([]daemonProcessInfo, error) {
 	if err != nil {
 		return nil, fmt.Errorf("enumerate processes: %w", err)
 	}
-	return parseDaemonProcessOutput(string(out), splitWindowsProcessLine), nil
+	return parseDaemonProcessOutput(string(out), splitWindowsProcessLine, extractRootFromCommand), nil
 }
 
 // splitWindowsProcessLine parses one "<pid>\t<commandline>" line emitted by the

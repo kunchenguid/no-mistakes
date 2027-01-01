@@ -78,6 +78,27 @@ func TestProcessStateCommandForcesCLocale(t *testing.T) {
 	}
 }
 
+func TestExtractRootFromPSCommand(t *testing.T) {
+	tests := []struct {
+		in     string
+		want   string
+		wantOk bool
+	}{
+		{`/x/no-mistakes daemon run --root /a/b`, "/a/b", true},
+		{`/x y/no-mistakes daemon run --root /a b/c`, "/a b/c", true},
+		{`/x/no-mistakes daemon run --root=/a b/c`, "/a b/c", true},
+		{`/x/no-mistakes daemon log-sink --root /a run b`, "", false},
+		{`/x/no-mistakes daemon run --root`, "", false},
+		{`/x/no-mistakes daemon run`, "", false},
+	}
+	for _, tc := range tests {
+		got, ok := extractRootFromPSCommand(tc.in)
+		if got != tc.want || ok != tc.wantOk {
+			t.Errorf("extractRootFromPSCommand(%q) = (%q,%v), want (%q,%v)", tc.in, got, ok, tc.want, tc.wantOk)
+		}
+	}
+}
+
 func TestProcessRunningTreatsZombieAsNotRunning(t *testing.T) {
 	cmd := exec.Command("/bin/sh", "-c", "exit 0")
 	if err := cmd.Start(); err != nil {

@@ -23,13 +23,26 @@ func setSysProcAttr(cmd *exec.Cmd) {
 // (rather than /proc) so the same approach works on Linux and macOS.
 func listDaemonProcesses() ([]daemonProcessInfo, error) {
 	cmd := exec.Command(psExecutable(), "-ww", "-eo", "pid=,command=")
-	env := upsertEnv(os.Environ(), "LC_ALL", "C")
-	cmd.Env = upsertEnv(env, "LANG", "C")
+	// In the plain C locale, Linux ps prints every non-ASCII byte as "?".
+	env := upsertEnv(os.Environ(), "LC_ALL", "C.UTF-8")
+	cmd.Env = upsertEnv(env, "LANG", "C.UTF-8")
 	out, err := cmd.Output()
 	if err != nil {
 		return nil, fmt.Errorf("enumerate processes: %w", err)
 	}
-	return parseDaemonProcessOutput(string(out), splitUnixProcessLine), nil
+	return parseDaemonProcessOutput(string(out), splitUnixProcessLine, extractRootFromPSCommand), nil
+}
+
+// extractRootFromPSCommand pulls the --root value out of a ps command line. ps
+// joins argv with spaces and does not quote it, so a root containing a space is
+// only recoverable because --root is the last argument of `daemon run`. Matching
+// the whole `daemon run --root` keeps out other commands, such as the log sink.
+func extractRootFromPSCommand(command string) (string, bool) {
+	_, rest, _ := strings.Cut(command, " daemon run --root")
+	if len(rest) < 2 || (rest[0] != ' ' && rest[0] != '=') {
+		return "", false
+	}
+	return rest[1:], true
 }
 
 // splitUnixProcessLine parses one line of `ps -eo pid=,command=` output into a
