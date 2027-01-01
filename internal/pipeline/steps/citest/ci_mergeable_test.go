@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -99,6 +100,56 @@ func TestCIStep_UnknownMergeableStateDoesNotExitCleanly(t *testing.T) {
 		if strings.Contains(l, "all CI checks passed") {
 			t.Fatalf("expected UNKNOWN mergeability to block clean exit, got logs: %v", logs)
 		}
+	}
+}
+
+// A green PR that only waits for the forge to compute mergeability is read
+// again after seconds instead of a full poll interval, a bounded number of
+// times and never before late checks had the first ordinary interval to appear.
+func TestCIStep_RechecksPendingMergeabilityPromptly(t *testing.T) {
+	t.Parallel()
+	const green = `[{"name":"build","state":"SUCCESS","bucket":"pass"}]`
+	const pending = `[{"name":"build","state":"PENDING","bucket":"pending"}]`
+	s := time.Second
+	for _, tc := range []struct {
+		name, checks string
+		mergeable    string
+		noCI         bool
+		want         []time.Duration
+	}{
+		{name: "green", checks: green, mergeable: "UNKNOWN", want: []time.Duration{30 * s, 2 * s, 4 * s, 8 * s, 30 * s, 30 * s}},
+		{name: "declared no CI", checks: "[]", mergeable: "UNKNOWN", noCI: true, want: []time.Duration{2 * s, 4 * s, 8 * s, 30 * s}},
+		{name: "undeclared empty checks", checks: "[]", mergeable: "UNKNOWN", want: []time.Duration{30 * s, 30 * s}},
+		{name: "checks still running", checks: pending, mergeable: "UNKNOWN", want: []time.Duration{30 * s, 30 * s}},
+		{name: "mergeability known", checks: green, mergeable: "MERGEABLE", want: []time.Duration{30 * s, 30 * s}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir, baseSHA, headSHA := stepstest.SetupGitRepo(t)
+			prURL := "https://github.com/test/repo/pull/42"
+			sctx := stepstest.NewTestContext(t, &stepstest.MockAgent{AgentName: "test"}, dir, baseSHA, headSHA, config.Commands{})
+			sctx.Env = stepstest.FakeCIGHMergeable(t, "OPEN", tc.checks, tc.mergeable)
+			sctx.Run.PRURL = &prURL
+			sctx.Config.CITimeout = time.Hour
+			sctx.Config.NoCI = tc.noCI
+
+			current := time.Unix(1700000000, 0)
+			var waits []time.Duration
+			step := (&steps.CIStep{}).SetNow(func() time.Time { return current }).SetWaitForNextPoll(func(_ context.Context, interval time.Duration) error {
+				waits = append(waits, interval)
+				current = current.Add(interval)
+				if len(waits) == len(tc.want) {
+					return context.Canceled
+				}
+				return nil
+			})
+			if _, err := step.Execute(sctx); !errors.Is(err, context.Canceled) {
+				t.Fatalf("expected polling to continue until canceled, got %v", err)
+			}
+			if !slices.Equal(waits, tc.want) {
+				t.Fatalf("waits = %v, want %v", waits, tc.want)
+			}
+		})
 	}
 }
 

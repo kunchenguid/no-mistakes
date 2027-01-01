@@ -183,6 +183,19 @@ func runGhStatefulPRStub(args []string) int {
 		"mergeable":   "MERGEABLE",
 		"headRefOid":  ghStatefulHeadOID(repo, pr.Head),
 	}
+	if readPath := os.Getenv("FAKEAGENT_GH_LAZY_MERGEABILITY"); readPath != "" && argAfter(args, "--jq") == `.mergeable + " " + .mergeStateStatus` {
+		// GitHub computes mergeability on request: the first read starts it.
+		if _, err := os.Stat(readPath); err != nil {
+			if err := os.WriteFile(readPath, nil, 0o644); err != nil {
+				fmt.Fprintf(os.Stderr, "fakeagent gh stateful-pr: %v\n", err)
+				return 1
+			}
+			fmt.Println("UNKNOWN UNKNOWN")
+			return 0
+		}
+		fmt.Println("MERGEABLE CLEAN")
+		return 0
+	}
 	if jq := argAfter(args, "--jq"); strings.HasPrefix(jq, ".") {
 		if value, ok := fields[strings.TrimPrefix(jq, ".")]; ok {
 			fmt.Println(value)

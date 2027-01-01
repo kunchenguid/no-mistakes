@@ -2,11 +2,48 @@ package git
 
 import (
 	"context"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
+
+func TestWorktreeAddChecksOutInParallel(t *testing.T) {
+	if runtime.NumCPU() == 1 {
+		t.Skip("git uses one checkout worker per core")
+	}
+	// -h exits non-zero even when supported, so check the usage text.
+	usage, _ := exec.Command("git", "checkout--worker", "-h").CombinedOutput()
+	if !strings.Contains(string(usage), "git checkout--worker") {
+		t.Skipf("git does not support parallel checkout: %s", usage)
+	}
+	src := initTestRepo(t)
+	// checkout.thresholdForParallelism defaults to 100 files.
+	for i := range 150 {
+		if err := os.WriteFile(filepath.Join(src, fmt.Sprintf("file-%d.txt", i)), []byte("content\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run(t, src, "git", "add", ".")
+	run(t, src, "git", "commit", "-m", "many files")
+
+	trace := filepath.Join(t.TempDir(), "trace")
+	t.Setenv("GIT_TRACE2_EVENT", trace)
+	wt := filepath.Join(t.TempDir(), "wt")
+	if err := WorktreeAdd(context.Background(), src, wt, "HEAD"); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(trace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "checkout--worker") {
+		t.Fatal("worktree checkout started no parallel workers")
+	}
+}
 
 func TestWorktreeAddAndRemove(t *testing.T) {
 	// create a bare repo with at least one commit by pushing from a regular repo
