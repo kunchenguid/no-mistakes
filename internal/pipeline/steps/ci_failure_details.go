@@ -25,7 +25,9 @@ var (
 	ciLogPrefix = regexp.MustCompile(`^(?:[^\t]*\t[^\t]*\t)?\x{FEFF}?(\d{4}-\d{2}-\d{2}T[\d:.]+Z)(?: [0-9a-f]{2}[OE][ +]| )?`)
 	// Both patterns match only at the start of a line, so prose that merely
 	// mentions a failure is not picked. An error line may follow a file position.
-	ciLogVerdictLine = regexp.MustCompile(`^(?:--- FAIL:|FAIL(?:ED)?\s+\S|not ok \d|[✖✗✕×] )`)
+	// Go's own timeout panic is a verdict: no test is named as failed, so the
+	// package's FAIL line after it would otherwise hide the cause.
+	ciLogVerdictLine = regexp.MustCompile(`^(?:--- FAIL:|panic: test timed out after |FAIL(?:ED)?\s+\S|not ok \d|[✖✗✕×] )`)
 	ciLogErrorLine   = regexp.MustCompile(`^(?:\S+:\d+(?::\d+)?:? )?(?i:error|fatal|panic)(?:\[\w+\]|\s\w+)?:`)
 	ciLogExitLine    = regexp.MustCompile(`^Process completed with exit code \d+\.?$`)
 )

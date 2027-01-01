@@ -193,6 +193,8 @@ func TestFirstCIErrorLine(t *testing.T) {
 		{"no error stated", gh + "PASS\n" + gh + "Post job cleanup.\n", ""},
 		{"cause wins over the exit line", gh + "    --- FAIL: TestA/sub (0.00s)\n" + gh + "FAIL\n" + gh + "##[error]Process completed with exit code 1.\n", "--- FAIL: TestA/sub (0.00s)"},
 		{"a passing test's error output does not hide the failure", gh + "error: refused\n" + gh + "--- PASS: TestA (0.00s)\n" + gh + "--- FAIL: TestB (0.00s)\n", "--- FAIL: TestB (0.00s)"},
+		{"a test timeout is the cause, not the package verdict after it", gh + "error: refused\n" + gh + "panic: test timed out after 15m0s\n" + gh + "FAIL\tpkg/a\t900.051s\n", "panic: test timed out after 15m0s"},
+		{"a passing test's panic output does not hide the failure", gh + "panic: provoked\n" + gh + "--- FAIL: TestB (0.00s)\n", "--- FAIL: TestB (0.00s)"},
 		{"exit line is the last resort", gh + "make: stopped\n" + gh + "##[error]Process completed with exit code 2.\n", "Process completed with exit code 2."},
 		{"colored compiler error with a position", gh + "\x1b[31msrc/a.ts:3:7 error TS2322: Type mismatch\x1b[0m\n", "src/a.ts:3:7 error TS2322: Type mismatch"},
 		{"gitlab timestamp and stream marker", "2026-12-31T18:09:46.445101Z 00O --- FAIL: TestX\n", "--- FAIL: TestX"},
