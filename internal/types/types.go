@@ -340,6 +340,9 @@ const (
 	AgentAntigravity AgentName = "antigravity"
 )
 
+// RovoCLIBinary is the Rovo CLI, which replaces Rovo Dev CLI (`acli rovodev`).
+const RovoCLIBinary = "rovo"
+
 // IsRovoCLIBinary reports whether bin is the Rovo CLI (`rovo`), which runs
 // Rovo Dev's commands directly instead of under `acli rovodev`.
 func IsRovoCLIBinary(bin string) bool {
@@ -347,7 +350,7 @@ func IsRovoCLIBinary(bin string) bool {
 	for _, ext := range []string{".exe", ".cmd", ".bat"} {
 		base = strings.TrimSuffix(base, ext)
 	}
-	return base == "rovo"
+	return base == RovoCLIBinary
 }
 
 // ACPAlias describes a first-class agent name that resolves to an ACP target.
