@@ -213,18 +213,20 @@ Update checks run on every CLI invocation except `update` itself and version que
 
 ## `CLAUDE_CONFIG_DIR`
 
-Claude Code account directory used for intent transcript discovery.
+Claude Code account directory used for skill installation and intent transcript discovery.
 
 |         |             |
 | ------- | ----------- |
 | Type    | `string`    |
 | Default | `~/.claude` |
 
+`init` and [`skill install`](/no-mistakes/reference/cli/#no-mistakes-skill-install) install the Claude Code skill under `$CLAUDE_CONFIG_DIR/skills`. An unset or empty value uses `~/.claude/skills`. A relative path or a literal unexpanded `~` is rejected, and an absolute path can fail to be written (for example, a read-only directory or a regular file). In either case no-mistakes still attempts the `~/.agents/skills` copy. If that copy succeeds, `skill install` prints its path and returns an error for the Claude Code copy, and `init` reports the partial installation.
+
 no-mistakes reads Claude Code transcripts from `$CLAUDE_CONFIG_DIR/projects`.
 
 For both `CLAUDE_CONFIG_DIR` and [`CODEX_HOME`](#codex_home), CLI launches, push-hook notifications, and TUI reruns capture the caller's values, using the caller's home directory for defaults when a variable is unset or empty. The selected roots are stored with the run and survive daemon recovery, independently of the daemon's environment. A rerun captures the current caller's selection. A retry continuation retains the failed run's selection. Historical runs without recorded roots retain default-path discovery.
 
-Each selected root must be an absolute path. Relative paths, literal unexpanded `~` paths, and unresolved defaults disable only that provider's discovery and log the rejection in the Intent step. They do not prevent the run from starting or disable discovery for the other provider. Missing or unreadable selected homes never fall back to another account. These settings select transcripts and do not change pipeline-agent authentication.
+Each selected root must be an absolute path. Relative paths, literal unexpanded `~` paths, and unresolved defaults disable only that provider's discovery and log the rejection in the Intent step. They do not prevent the run from starting or disable discovery for the other provider. Missing or unreadable selected homes never fall back to another account. For intent discovery, these settings select transcripts and do not change pipeline-agent authentication.
 
 ## `CODEX_HOME`
 

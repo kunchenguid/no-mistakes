@@ -316,3 +316,53 @@ func TestInitRollsBackWhenDaemonStartFails(t *testing.T) {
 		t.Fatalf("expected no bare repos after failed init, found %d", len(entries))
 	}
 }
+
+// TestInitClaudeConfigDir proves init sends only the Claude Code copy to
+// CLAUDE_CONFIG_DIR, still installs the vendor-neutral copy when the value is
+// unusable, and keeps detecting vendored copies at their fixed repo path.
+func TestInitClaudeConfigDir(t *testing.T) {
+	h := NewHarness(t, SetupOpts{Agent: "claude"})
+	t.Setenv("USERPROFILE", h.HomeDir)
+	vendored := filepath.Join(h.WorkDir, claudeSkillRel)
+	mkdirAll(t, filepath.Dir(vendored))
+	if err := os.WriteFile(vendored, []byte("vendored\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	config := filepath.Join(t.TempDir(), "claude profile")
+	out, err := h.RunInDirWithEnv(h.WorkDir, map[string]string{"CLAUDE_CONFIG_DIR": config}, "init")
+	if err != nil {
+		t.Fatalf("init: %v\n%s", err, out)
+	}
+	t.Logf("init with an absolute CLAUDE_CONFIG_DIR:\n%s", out)
+	if !strings.Contains(out, "vendored skill copy ("+claudeSkillRel+")") {
+		t.Errorf("init should still notice the vendored copy, got:\n%s", out)
+	}
+	agents := filepath.Join(h.HomeDir, agentsSkillRel)
+	for _, path := range []string{filepath.Join(config, "skills", "no-mistakes", "SKILL.md"), agents} {
+		if data, err := os.ReadFile(path); err != nil || !strings.Contains(string(data), "name: no-mistakes") {
+			t.Errorf("skill not installed at %s: %v", path, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(h.HomeDir, claudeSkillRel)); !os.IsNotExist(err) {
+		t.Errorf("init also wrote the default Claude Code location: %v", err)
+	}
+
+	if err := os.WriteFile(agents, []byte("stale body\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, err = h.RunInDirWithEnv(h.WorkDir, map[string]string{"CLAUDE_CONFIG_DIR": "~/account"}, "init")
+	if err != nil {
+		t.Fatalf("a bad CLAUDE_CONFIG_DIR must not fail init: %v\n%s", err, out)
+	}
+	t.Logf("init with an unexpanded ~ in CLAUDE_CONFIG_DIR:\n%s", out)
+	if !strings.Contains(out, "partially installed: ") || !strings.Contains(out, "CLAUDE_CONFIG_DIR") {
+		t.Errorf("init should report the partial install, got:\n%s", out)
+	}
+	if data, err := os.ReadFile(agents); err != nil || strings.Contains(string(data), "stale body") {
+		t.Errorf("init did not refresh the vendor-neutral copy: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(h.WorkDir, "~")); !os.IsNotExist(err) {
+		t.Errorf("init wrote relative to the working directory: %v", err)
+	}
+}

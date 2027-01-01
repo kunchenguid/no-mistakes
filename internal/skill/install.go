@@ -1,30 +1,46 @@
 package skill
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/kunchenguid/no-mistakes/internal/runenv"
 )
 
-// InstallBases are the user-level agent skill parent directories, relative to
-// the user's home directory, that init populates. `~/.claude/skills` is Claude
-// Code's personal-skill location (OpenCode reads it too); `~/.agents/skills`
-// is the vendor-neutral user-level convention Codex, OpenCode, Rovo Dev, and
-// Pi all read.
+// InstallBases are the default skill directories relative to a user home or a
+// legacy repo root. `~/.claude/skills` is Claude Code's personal-skill location
+// (OpenCode reads it too); `~/.agents/skills` is the vendor-neutral user-level
+// convention Codex, OpenCode, Rovo Dev, and Pi all read.
 var InstallBases = []string{
 	filepath.Join(".claude", "skills"),
 	filepath.Join(".agents", "skills"),
 }
 
-// InstallUser installs the skill into the agent skill directories under the
-// current user's home directory. It returns the home-relative paths written.
+// InstallUser installs the skill for the current user. It returns home-relative
+// paths for the default locations and an absolute path for a custom Claude Code
+// config directory.
 func InstallUser() ([]string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return nil, fmt.Errorf("resolve home directory: %w", err)
 	}
-	return Install(home)
+	claude := runenv.CaptureTranscriptHomes().ClaudeConfigDir
+	if claude == filepath.Join(home, ".claude") {
+		return Install(home)
+	}
+	// A custom Claude Code directory must never stop the vendor-neutral copy.
+	var written []string
+	var claudeErr error
+	if filepath.IsAbs(claude) {
+		written, claudeErr = install(home, []string{filepath.Join(claude, "skills")})
+	} else {
+		claudeErr = errors.New("CLAUDE_CONFIG_DIR must be an absolute path; only the Claude Code copy was not installed")
+	}
+	agents, agentsErr := install(home, InstallBases[1:])
+	return append(written, agents...), errors.Join(claudeErr, agentsErr)
 }
 
 // Install writes SKILL.md into each agent skills directory under root
@@ -39,14 +55,21 @@ func InstallUser() ([]string, error) {
 // not exist yet (a plain os.MkdirAll would fail with "file exists" on a dangling
 // symlink). Both logical bases stay readable afterward via the link.
 func Install(root string) ([]string, error) {
+	return install(root, InstallBases)
+}
+
+func install(root string, bases []string) ([]string, error) {
 	content := []byte(Markdown())
-	written := make([]string, 0, len(InstallBases))
-	for _, base := range InstallBases {
-		rel := filepath.Join(base, Name, "SKILL.md")
-		path := filepath.Join(root, rel)
+	written := make([]string, 0, len(bases))
+	for _, base := range bases {
+		path := filepath.Join(base, Name, "SKILL.md")
+		dest := path
+		if !filepath.IsAbs(dest) {
+			dest = filepath.Join(root, dest)
+		}
 		// Resolve any symlink components to a real directory before creating
 		// it, so a dangling symlink in the path does not collide with MkdirAll.
-		realDir, err := resolveThroughSymlinks(filepath.Dir(path))
+		realDir, err := resolveThroughSymlinks(filepath.Dir(dest))
 		if err != nil {
 			return written, err
 		}
@@ -56,7 +79,7 @@ func Install(root string) ([]string, error) {
 		if err := os.WriteFile(filepath.Join(realDir, "SKILL.md"), content, 0o644); err != nil {
 			return written, err
 		}
-		written = append(written, rel)
+		written = append(written, path)
 	}
 	return written, nil
 }
