@@ -77,7 +77,9 @@ func Resolve(ctx context.Context, profiles config.ForgeProfiles, upstreamURL, fo
 	if upstreamHost == "" {
 		targetRemote = forkURL
 	}
-	targetHost := scm.ResolveHost(ctx, targetRemote)
+	targetHost := scm.ResolveHostKeeping(ctx, targetRemote, func(address string) bool {
+		return profileContainsHost(profile, address)
+	})
 	profileProvider := scm.ProviderGitLab
 	if profile.IsGitHub() {
 		profileProvider = scm.ProviderGitHub
@@ -125,7 +127,7 @@ func Resolve(ctx context.Context, profiles config.ForgeProfiles, upstreamURL, fo
 // between two provider implementations.
 func RefuseProviderPluginOverlap(ctx context.Context, forge *Context, plugins config.ProviderPlugins, upstreamURL string) error {
 	upstreamURL = strings.TrimSpace(upstreamURL)
-	return refuseProviderPluginOverlap(forge, plugins, scm.ExtractHost(upstreamURL), func() string { return scm.ResolveHost(ctx, upstreamURL) })
+	return refuseProviderPluginOverlap(forge, plugins, scm.ExtractHost(upstreamURL), func() string { return scm.ResolveHostKeeping(ctx, upstreamURL, plugins.Claims) })
 }
 
 func refuseProviderPluginOverlap(forge *Context, plugins config.ProviderPlugins, rawHost string, resolvedHost func() string) error {
@@ -163,6 +165,11 @@ func configuredProviderForHost(profiles config.ForgeProfiles, targetHost string)
 		return scm.ProviderGitLab, nil
 	}
 	return scm.ProviderUnknown, nil
+}
+
+func profileContainsHost(profile config.ForgeProfile, host string) bool {
+	return (profile.GHConfigDir != "" && githubConfigContainsHost(profile.GHConfigDir, host)) ||
+		(profile.GLabConfigDir != "" && gitlabConfigContainsHost(profile.GLabConfigDir, host))
 }
 
 func githubConfigContainsHost(dir, targetHost string) bool {
@@ -206,7 +213,7 @@ func loadGitHubHosts(dir string) (githubHosts, error) {
 
 func githubHostEntryFor(hosts githubHosts, targetHost string) (githubHostEntry, bool) {
 	for host, entry := range hosts {
-		if strings.EqualFold(strings.TrimSpace(host), targetHost) {
+		if scm.SameHost(host, targetHost) {
 			return entry, true
 		}
 	}
@@ -236,7 +243,7 @@ func loadGitLabConfig(dir string) (gitlabConfig, error) {
 
 func gitlabConfigHasHost(cfg gitlabConfig, targetHost string) bool {
 	for host, entry := range cfg.Hosts {
-		if strings.EqualFold(strings.TrimSpace(host), targetHost) || strings.EqualFold(scm.ExtractHost(entry.APIHost), targetHost) {
+		if scm.SameHost(host, targetHost) || scm.NamesHost(entry.APIHost, targetHost) {
 			return true
 		}
 	}
@@ -522,7 +529,7 @@ func validateGitLabProfile(dir, targetHost, expectedLogin string) error {
 
 func gitlabActiveUser(cfg gitlabConfig, targetHost string) string {
 	for host, entry := range cfg.Hosts {
-		if strings.EqualFold(strings.TrimSpace(host), targetHost) || strings.EqualFold(scm.ExtractHost(entry.APIHost), targetHost) {
+		if scm.SameHost(host, targetHost) || scm.NamesHost(entry.APIHost, targetHost) {
 			return entry.User
 		}
 	}

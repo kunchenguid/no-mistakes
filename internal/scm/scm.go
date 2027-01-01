@@ -11,6 +11,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -173,7 +174,7 @@ func detectProviderWithForgejoBaseURL(ctx context.Context, remoteURL, forgejoBas
 
 func detectProviderWithForgejo(ctx context.Context, remoteURL string, forgejo ForgejoEnvironment, lookup sshHostnameLookup) Provider {
 	originalHost := ExtractHost(remoteURL)
-	host := resolveHost(ctx, remoteURL, lookup)
+	host := resolveHost(ctx, remoteURL, lookup, forgejo.claimsAddress)
 	if host == "" {
 		return ProviderUnknown
 	}
@@ -278,11 +279,39 @@ func detectCursorOriginWeb(remote string) bool {
 // honors HostName mappings from the user's SSH configuration while preserving
 // the original remote URL for all Git operations. The SSH-over-HTTPS endpoints
 // ssh.github.com and altssh.gitlab.com are returned as github.com and gitlab.com.
+// An IP address HostName yields to the remote's own name when that name is a
+// public hosted forge and no forge CLI is configured for the address.
 func ResolveHost(ctx context.Context, remote string) string {
 	return resolveHost(ctx, remote, lookupSSHHostname)
 }
 
-func resolveHost(ctx context.Context, remote string, lookup sshHostnameLookup) string {
+// ResolveHostKeeping is ResolveHost for a caller holding configuration this
+// package cannot see: an address that claimed reports as configured is kept.
+func ResolveHostKeeping(ctx context.Context, remote string, claimed func(address string) bool) string {
+	return resolveHost(ctx, remote, lookupSSHHostname, claimed)
+}
+
+// ResolveForgejoHost is ResolveHost that also keeps an address the Forgejo
+// settings name.
+func ResolveForgejoHost(ctx context.Context, remote string, forgejo ForgejoEnvironment) string {
+	return ResolveHostKeeping(ctx, remote, forgejo.claimsAddress)
+}
+
+// claimsAddress reports whether the Forgejo settings name address as the
+// instance's web host or SSH domain.
+func (f ForgejoEnvironment) claimsAddress(address string) bool {
+	_, base, err := NormalizeForgejoBaseURL(f.BaseURL)
+	if err != nil {
+		return false
+	}
+	if canonicalSSHHost(base.Hostname()) == address {
+		return true
+	}
+	domain, err := NormalizeForgejoSSHDomain(f.SSHDomain)
+	return err == nil && ForgejoSSHDomainMatchesHost(address, domain)
+}
+
+func resolveHost(ctx context.Context, remote string, lookup sshHostnameLookup, claimed ...func(address string) bool) string {
 	host := ExtractHost(remote)
 	if host == "" || !isSSHRemote(remote) || lookup == nil {
 		return host
@@ -292,11 +321,32 @@ func resolveHost(ctx context.Context, remote string, lookup sshHostnameLookup) s
 	if err != nil {
 		return host
 	}
-	resolved = strings.ToLower(strings.TrimSpace(stripPort(resolved)))
+	resolved = strings.ToLower(strings.TrimSpace(resolved))
+	// A bare address must never reach stripPort, which reads the last group of
+	// an IPv6 address as a port.
+	if address := canonicalSSHHost(resolved); net.ParseIP(address) != nil {
+		if name := canonicalProviderHost(host); isPublicForgeHost(name) && !forgeCLIKnowsHost(address) &&
+			!slices.ContainsFunc(claimed, func(claims func(string) bool) bool { return claims(address) }) {
+			return name
+		}
+		return address
+	}
+	resolved = stripPort(resolved)
 	if resolved == "" {
 		return host
 	}
 	return canonicalProviderHost(resolved)
+}
+
+// isPublicForgeHost reports whether host by itself names a public hosted forge,
+// with no CLI configuration consulted.
+func isPublicForgeHost(host string) bool {
+	return detectHostedProvider(host) != ProviderUnknown || host == "codeberg.org"
+}
+
+// forgeCLIKnowsHost reports whether host is configured in glab, gh, or tea.
+func forgeCLIKnowsHost(host string) bool {
+	return glabKnowsHost(host) || ghKnowsHost(host) || teaKnowsHost(host)
 }
 
 // canonicalProviderHost maps the two provider SSH-over-HTTPS endpoints back
@@ -365,7 +415,7 @@ func forgejoBaseMatchesRemote(baseRaw, remoteRaw string) bool {
 		if normalizedHTTPAuthority(remoteScheme, remoteHost) != normalizedHTTPAuthority(base.Scheme, base.Host) {
 			return false
 		}
-	} else if !strings.EqualFold(stripPort(remoteHost), base.Hostname()) {
+	} else if !SameHost(stripPort(remoteHost), base.Hostname()) {
 		// SSH clone ports commonly differ from the Forgejo web port.
 		return false
 	}
@@ -393,7 +443,7 @@ func forgejoBaseMatchesResolvedRemote(baseRaw, remoteRaw, resolvedHost string) b
 	if err != nil {
 		return false
 	}
-	if !strings.EqualFold(stripPort(resolvedHost), base.Hostname()) {
+	if !SameHost(resolvedHost, base.Hostname()) {
 		return false
 	}
 	_, remotePath, _, ok := providerRemoteParts(remoteRaw)
@@ -590,6 +640,28 @@ func canonicalSSHHost(host string) string {
 	return stripped
 }
 
+// SameHost reports whether two hosts without ports are the same name or the
+// same IP address, however an IPv6 address is spelled or bracketed.
+func SameHost(a, b string) bool {
+	a, b = strings.TrimSpace(a), strings.TrimSpace(b)
+	if strings.EqualFold(a, b) {
+		return true
+	}
+	ip := net.ParseIP(strings.Trim(a, "[]"))
+	return ip != nil && ip.Equal(net.ParseIP(strings.Trim(b, "[]")))
+}
+
+// NamesHost reports whether a configured URL, or host with an optional port,
+// names host.
+func NamesHost(configured, host string) bool {
+	if _, rest, isURL := strings.Cut(configured, "://"); isURL {
+		configured = rest
+	}
+	configured, _, _ = strings.Cut(configured, "/")
+	named := canonicalSSHHost(configured[strings.LastIndex(configured, "@")+1:])
+	return named != "" && named == canonicalSSHHost(host)
+}
+
 // matchableSSHDomainHost reports whether host is an IP address or an ASCII DNS
 // hostname, the only two shapes a resolved remote host can ever equal. A
 // wildcard, a trailing dot, an empty label, a label edged by a hyphen or an
@@ -655,12 +727,8 @@ func glabKnowsHost(host string) bool {
 	if err := yaml.Unmarshal(data, &cfg); err != nil {
 		return false
 	}
-	host = strings.ToLower(host)
 	for key, h := range cfg.Hosts {
-		if strings.ToLower(strings.TrimSpace(key)) == host {
-			return true
-		}
-		if api := strings.ToLower(strings.TrimSpace(h.APIHost)); api != "" && ExtractHost(api) == host {
+		if SameHost(key, host) || NamesHost(h.APIHost, host) {
 			return true
 		}
 	}
@@ -700,9 +768,8 @@ func ghKnowsHost(host string) bool {
 	if err := yaml.Unmarshal(data, &hosts); err != nil {
 		return false
 	}
-	host = strings.ToLower(host)
 	for key := range hosts {
-		if strings.ToLower(strings.TrimSpace(key)) == host {
+		if SameHost(key, host) {
 			return true
 		}
 	}
@@ -777,11 +844,9 @@ func teaInstanceForHost(host string) string {
 	if err := yaml.Unmarshal(data, &cfg); err != nil {
 		return ""
 	}
-	host = strings.ToLower(host)
 	match := ""
 	for instance, entry := range cfg.Hosts {
-		sshHost := strings.ToLower(strings.TrimSpace(stripPort(entry.SSHHost)))
-		if ExtractHost(instance) != host && (sshHost == "" || sshHost != host) {
+		if !NamesHost(instance, host) && !NamesHost(entry.SSHHost, host) {
 			continue
 		}
 		if match != "" {
@@ -811,12 +876,8 @@ func teaLoginForHost(host string) (string, bool) {
 	if err := yaml.Unmarshal(data, &cfg); err != nil {
 		return "", false
 	}
-	host = strings.ToLower(host)
 	for _, login := range cfg.Logins {
-		if url := strings.ToLower(strings.TrimSpace(login.URL)); url != "" && ExtractHost(url) == host {
-			return login.Name, true
-		}
-		if sshHost := strings.ToLower(strings.TrimSpace(stripPort(login.SSHHost))); sshHost != "" && sshHost == host {
+		if NamesHost(login.URL, host) || NamesHost(login.SSHHost, host) {
 			return login.Name, true
 		}
 	}

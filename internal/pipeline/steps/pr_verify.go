@@ -77,6 +77,9 @@ func NewPRAppendixReader(ctx context.Context, cfg *config.Config, repoURL string
 		return nil, fmt.Errorf("provider does not support repository-bound numbered PR reads")
 	}
 	expected := scm.RepositoryIdentity{Host: resolvedHost(sctx, repoURL), Path: scm.RepoPath(repoURL)}
+	if provider.IsPlugin() {
+		expected.Host = providerPluginHost(sctx, repoURL)
+	}
 	remote, _ := url.Parse(repoURL)
 	compareWebAuthority := !provider.IsPlugin() && remote != nil && (remote.Scheme == "http" || remote.Scheme == "https")
 	if compareWebAuthority {
@@ -102,7 +105,7 @@ func NewPRAppendixReader(ctx context.Context, cfg *config.Config, repoURL string
 	case scm.ProviderOrigin:
 		expected = scm.RepositoryIdentity{Host: "origin.cursor.com", Path: origin.RepoSlug(repoURL)}
 	case scm.ProviderForgejo:
-		base, repo, err := forgejo.ResolveRemoteWithSSHDomain(repoURL, forgejoBaseURLForStep(sctx), scm.ResolveHost(ctx, repoURL), forgejoSSHDomainForStep(sctx))
+		base, repo, err := forgejo.ResolveRemoteWithSSHDomain(repoURL, forgejoBaseURLForStep(sctx), scm.ResolveForgejoHost(ctx, repoURL, forgejoEnvironmentForStep(sctx)), forgejoSSHDomainForStep(sctx))
 		if err != nil {
 			return nil, err
 		}
@@ -121,12 +124,11 @@ func NewPRAppendixReader(ctx context.Context, cfg *config.Config, repoURL string
 		if result.Repository.Host == "" || result.Repository.Path == "" {
 			return scm.PRContent{}, fmt.Errorf("PR read did not report a repository identity")
 		}
-		observedHost, expectedHost := result.Repository.Host, expected.Host
+		sameHost := strings.EqualFold(result.Repository.Host, expected.Host)
 		if !compareWebAuthority {
-			observedHost = scm.ExtractHost("https://" + observedHost)
-			expectedHost = scm.ExtractHost("https://" + expectedHost)
+			sameHost = scm.NamesHost(result.Repository.Host, expected.Host)
 		}
-		if !strings.EqualFold(observedHost, expectedHost) || !strings.EqualFold(result.Repository.Path, expected.Path) {
+		if !sameHost || !strings.EqualFold(result.Repository.Path, expected.Path) {
 			return scm.PRContent{}, fmt.Errorf("PR repository identity does not match --repo")
 		}
 		return result.Content, nil

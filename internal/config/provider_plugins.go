@@ -155,6 +155,12 @@ func (p ProviderPlugins) Select(rawHost string, resolvedHost func() string) (str
 	return "", false
 }
 
+// Claims reports whether any plugin lists host.
+func (p ProviderPlugins) Claims(host string) bool {
+	_, ok := p.selectHost(host)
+	return ok
+}
+
 func (p ProviderPlugins) selectHost(host string) (string, bool) {
 	host = strings.ToLower(strings.TrimSpace(host))
 	if host == "" {

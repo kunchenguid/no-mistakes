@@ -1163,7 +1163,7 @@ func ResolveRemoteWithSSHDomain(remote, configuredBase, resolvedSSHHost, declare
 // domain never widens the accepted hosts, and a rejection names the resolved
 // host, every accepted host, and a declared domain that had to be ignored.
 func checkSSHHost(resolvedSSHHost, baseHostname, declaredSSHDomain string) error {
-	if strings.EqualFold(resolvedSSHHost, baseHostname) {
+	if scm.SameHost(resolvedSSHHost, baseHostname) {
 		return nil
 	}
 	domain, err := scm.NormalizeForgejoSSHDomain(declaredSSHDomain)

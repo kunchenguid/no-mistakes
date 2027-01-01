@@ -2,6 +2,7 @@ package scm
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 )
@@ -20,6 +21,7 @@ func isolateCLIConfigs(t *testing.T) {
 	t.Setenv("GLAB_CONFIG_DIR", t.TempDir())
 	t.Setenv("GH_CONFIG_DIR", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("TEA_CONFIG_DIR", "")
 }
 
 func fixedSSHHostname(hostname string) sshHostnameLookup {
@@ -207,6 +209,20 @@ func TestDetectProvider_DeclaredForgejoSSHDomainAcceptsSSHRemotes(t *testing.T) 
 			domain:   "[2001:db8::1]",
 			resolved: "[2001:db8::1]",
 		},
+		{
+			// ssh -G prints an alias's IPv6 HostName without brackets.
+			name:     "alias resolved to a declared bare IPv6 address",
+			base:     sshDomainBase,
+			remote:   "git@forgejo-work:git/octo/widgets.git",
+			domain:   "[2001:db8::20]",
+			resolved: "2001:db8::20",
+		},
+		{
+			name:     "alias resolved to the base URL's IPv6 address",
+			base:     "http://[2001:db8::20]:3000/git",
+			remote:   "git@forgejo-work:git/octo/widgets.git",
+			resolved: "2001:db8::20",
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			got := detectProviderWithForgejo(
@@ -219,6 +235,23 @@ func TestDetectProvider_DeclaredForgejoSSHDomainAcceptsSSHRemotes(t *testing.T) 
 				t.Fatalf("detectProviderWithForgejo(%q) = %q, want %q", tt.remote, got, ProviderForgejo)
 			}
 		})
+	}
+}
+
+// Oracle: RFC 3986 brackets are URL syntax, not part of the address, so an SSH
+// remote on the base URL's own IPv6 address belongs to that instance even when
+// ssh cannot be asked.
+func TestDetectProvider_IPv6LiteralRemoteMatchesForgejoBase(t *testing.T) {
+	isolateCLIConfigs(t)
+	noSSH := func(context.Context, string) (string, error) { return "", errors.New("ssh unavailable") }
+	forgejo := ForgejoEnvironment{BaseURL: "http://[2001:db8::20]:3000"}
+	for remote, want := range map[string]Provider{
+		"ssh://git@[2001:db8::20]:2222/octo/widgets.git": ProviderForgejo,
+		"ssh://git@[2001:db8::21]:2222/octo/widgets.git": ProviderUnknown,
+	} {
+		if got := detectProviderWithForgejo(context.Background(), remote, forgejo, noSSH); got != want {
+			t.Errorf("detectProviderWithForgejo(%q) = %q, want %q", remote, got, want)
+		}
 	}
 }
 

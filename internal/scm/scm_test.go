@@ -99,6 +99,82 @@ func TestDetectProvider_SSHHostAlias(t *testing.T) {
 	}
 }
 
+// Intent (bug report): a git@github.com: origin whose ssh -G HostName is an IP
+// address was classified unknown, so the PR and CI steps were skipped. Only public
+// hosted names outrank the address, and only while no forge CLI is configured for
+// the address; every other remote still resolves to it.
+func TestDetectProvider_SSHHostNameIsAnAddress(t *testing.T) {
+	ghDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(ghDir, "hosts.yml"), []byte("ghe.example.com:\n  user: a\n192.0.2.20:\n  user: a\n\"2001:db8::20\":\n  user: a\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GH_CONFIG_DIR", ghDir)
+	t.Setenv("TEA_CONFIG_DIR", "")
+	writeGlabConfig(t, `hosts:
+    192.0.2.40:
+        token: xxx
+        api_host: 192.0.2.40
+    gitlab.internal:
+        token: xxx
+        api_host: "[2001:db8::40]:8443"
+`)
+	writeTeaConfig(t, `logins:
+    - name: work
+      url: https://192.0.2.50:3000
+      ssh_host: 192.0.2.50
+      user: someuser
+      token: xxx
+    - name: work6
+      url: http://[2001:db8::50]:3000
+      ssh_host: 2001:db8::51
+      user: someuser
+      token: xxx
+`)
+	t.Setenv("FORGEJO_BASE_URL", "")
+	t.Setenv("FORGEJO_SSH_DOMAIN", "")
+
+	tests := []struct {
+		name     string
+		url      string
+		hostname string
+		wantHost string
+		want     Provider
+	}{
+		{"github.com pinned to IPv4", "git@github.com:owner/repo.git", "140.82.116.3", "github.com", ProviderGitHub},
+		{"github.com pinned to IPv6", "git@github.com:owner/repo.git", "2606:50c0:8000::153", "github.com", ProviderGitHub},
+		{"SSH-over-HTTPS name pinned to an address", "ssh://git@ssh.github.com:443/owner/repo.git", "140.82.116.35", "github.com", ProviderGitHub},
+		{"gitlab.com pinned to an address", "git@gitlab.com:group/repo.git", "172.65.251.78", "gitlab.com", ProviderGitLab},
+		{"codeberg.org pinned to an address", "git@codeberg.org:owner/repo.git", "217.197.84.140", "codeberg.org", ProviderForgejo},
+		{"configured address outranks a hosted name", "git@gitlab.com:group/repo.git", "192.0.2.20", "192.0.2.20", ProviderGitHub},
+		{"configured IPv6 address outranks a hosted name", "git@gitlab.com:group/repo.git", "2001:db8::20", "2001:db8::20", ProviderGitHub},
+		{"glab-only address outranks a hosted name", "git@github.com:owner/repo.git", "192.0.2.40", "192.0.2.40", ProviderGitLab},
+		{"tea-only address outranks a hosted name", "git@github.com:owner/repo.git", "192.0.2.50", "192.0.2.50", ProviderGitea},
+		{"glab-only IPv6 address outranks a hosted name", "git@github.com:owner/repo.git", "2001:db8::40", "2001:db8::40", ProviderGitLab},
+		{"tea-only IPv6 address outranks a hosted name", "git@github.com:owner/repo.git", "2001:db8::50", "2001:db8::50", ProviderGitea},
+		{"tea-only IPv6 SSH host outranks a hosted name", "git@github.com:owner/repo.git", "2001:db8::51", "2001:db8::51", ProviderGitea},
+		{"alias to a tea-only IPv6 address", "git@gitea-work:owner/repo.git", "2001:db8::50", "2001:db8::50", ProviderGitea},
+		{"IPv6 address in a longer spelling", "git@gitlab.com:group/repo.git", "2001:db8:0:0::20", "2001:db8::20", ProviderGitHub},
+		{"IPv6 address in brackets", "git@gitlab.com:group/repo.git", "[2001:db8::20]", "2001:db8::20", ProviderGitHub},
+		{"gh-configured enterprise host pinned to an address", "git@ghe.example.com:org/repo.git", "192.0.2.10", "192.0.2.10", ProviderUnknown},
+		{"enterprise host pinned to a configured address", "git@ghe.example.com:org/repo.git", "192.0.2.20", "192.0.2.20", ProviderGitHub},
+		{"alias to a configured address", "git@work:org/repo.git", "192.0.2.20", "192.0.2.20", ProviderGitHub},
+		{"alias to a configured IPv6 address", "git@work:org/repo.git", "2001:db8::20", "2001:db8::20", ProviderGitHub},
+		{"alias to an unconfigured address", "git@work:owner/repo.git", "192.0.2.30", "192.0.2.30", ProviderUnknown},
+		{"real alias name still resolves", "git@github-personal:owner/repo.git", "github.com", "github.com", ProviderGitHub},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			lookup := func(context.Context, string) (string, error) { return tt.hostname, nil }
+			if got := resolveHost(context.Background(), tt.url, lookup); got != tt.wantHost {
+				t.Errorf("resolveHost() = %q, want %q", got, tt.wantHost)
+			}
+			if got := detectProvider(context.Background(), tt.url, lookup); got != tt.want {
+				t.Errorf("detectProvider() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestResolveHost_SSHConfigLookup(t *testing.T) {
 	t.Run("canonical hostname", func(t *testing.T) {
 		got := resolveHost(context.Background(), "git@github-personal:owner/repo.git", func(_ context.Context, alias string) (string, error) {
@@ -595,6 +671,9 @@ hosts:
         user: otheruser
         users:
             otheruser: {}
+    http://[2001:db8::50]:3000:
+        ssh_host: 2001:db8::51
+        users: {}
     https://dup.example.com:
         users: {}
     https://dup.example.com/sub:
@@ -605,6 +684,8 @@ hosts:
 		"gitea.internal":           "https://gitea.internal:3000", // url host match
 		"git.internal":             "https://gitea.internal:3000", // ssh_host match, port ignored
 		"gitea.example.org":        "https://gitea.example.org",
+		"2001:db8::50":             "http://[2001:db8::50]:3000",
+		"2001:db8::51":             "http://[2001:db8::50]:3000",
 		"dup.example.com":          "", // two instances on one host: ambiguous, fail closed
 		"unconfigured.example.net": "",
 	}
@@ -626,5 +707,36 @@ func TestResolveTeaAccount_Tea1HonorsTeaConfigDir(t *testing.T) {
 	writeTeaHosts(t, dir, "hosts:\n    https://gitea.internal:\n        users: {}\n")
 	if got := ResolveTeaAccount("gitea.internal"); got.Instance != "https://gitea.internal" {
 		t.Errorf("ResolveTeaAccount(TEA_CONFIG_DIR) = %+v, want Instance https://gitea.internal", got)
+	}
+}
+
+// Intent: maintainer's routing question on pull request 1968. An address the
+// Forgejo settings name routed to Forgejo before the public-name fallback and
+// must still do so.
+func TestDetectProvider_ForgejoSettingsNameThePinnedAddress(t *testing.T) {
+	t.Setenv("GH_CONFIG_DIR", t.TempDir())
+	t.Setenv("GLAB_CONFIG_DIR", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("TEA_CONFIG_DIR", "")
+
+	const remote = "git@github.com:owner/repo.git"
+	for _, tt := range []struct {
+		name     string
+		forgejo  ForgejoEnvironment
+		hostname string
+		want     Provider
+	}{
+		{"base URL", ForgejoEnvironment{BaseURL: "https://192.0.2.60"}, "192.0.2.60", ProviderForgejo},
+		{"IPv6 base URL", ForgejoEnvironment{BaseURL: "https://[2001:db8::60]"}, "2001:db8::60", ProviderForgejo},
+		{"IPv6 base URL in a longer spelling", ForgejoEnvironment{BaseURL: "https://[2001:db8:0:0::60]"}, "2001:db8::60", ProviderForgejo},
+		{"SSH domain", ForgejoEnvironment{BaseURL: "https://git.example.com", SSHDomain: "192.0.2.61"}, "192.0.2.61", ProviderForgejo},
+		{"settings naming another host", ForgejoEnvironment{BaseURL: "https://git.example.com", SSHDomain: "192.0.2.61"}, "140.82.116.3", ProviderGitHub},
+		{"SSH domain without a base URL", ForgejoEnvironment{SSHDomain: "192.0.2.61"}, "192.0.2.61", ProviderGitHub},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := detectProviderWithForgejo(context.Background(), remote, tt.forgejo, fixedSSHHostname(tt.hostname)); got != tt.want {
+				t.Errorf("detectProvider() = %q, want %q", got, tt.want)
+			}
+		})
 	}
 }
