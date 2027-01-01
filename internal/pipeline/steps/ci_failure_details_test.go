@@ -193,6 +193,9 @@ func TestFirstCIErrorLine(t *testing.T) {
 		{"no error stated", gh + "PASS\n" + gh + "Post job cleanup.\n", ""},
 		{"cause wins over the exit line", gh + "    --- FAIL: TestA/sub (0.00s)\n" + gh + "FAIL\n" + gh + "##[error]Process completed with exit code 1.\n", "--- FAIL: TestA/sub (0.00s)"},
 		{"a passing test's error output does not hide the failure", gh + "error: refused\n" + gh + "--- PASS: TestA (0.00s)\n" + gh + "--- FAIL: TestB (0.00s)\n", "--- FAIL: TestB (0.00s)"},
+		{"a test timeout is the cause, not the package verdict after it", gh + "error: refused\n" + gh + "panic: test timed out after 15m0s\n" + gh + "FAIL\tpkg/a\t900.051s\n", "panic: test timed out after 15m0s"},
+		{"a passing test's panic output does not hide the failure", gh + "panic: provoked\n" + gh + "--- FAIL: TestB (0.00s)\n", "--- FAIL: TestB (0.00s)"},
+		{"credentials are redacted", gh + "fatal: clone https://user:hunter2@example.com/r with ghp_" + strings.Repeat("a", 36) + "\n", "fatal: clone https://redacted@example.com/r with [REDACTED]"},
 		{"exit line is the last resort", gh + "make: stopped\n" + gh + "##[error]Process completed with exit code 2.\n", "Process completed with exit code 2."},
 		{"colored compiler error with a position", gh + "\x1b[31msrc/a.ts:3:7 error TS2322: Type mismatch\x1b[0m\n", "src/a.ts:3:7 error TS2322: Type mismatch"},
 		{"gitlab timestamp and stream marker", "2026-12-31T18:09:46.445101Z 00O --- FAIL: TestX\n", "--- FAIL: TestX"},
@@ -206,6 +209,11 @@ func TestFirstCIErrorLine(t *testing.T) {
 		if got := firstCIErrorLine(tc.log, scm.FailedStep{}); got != tc.want {
 			t.Errorf("%s: firstCIErrorLine = %q, want %q", tc.name, got, tc.want)
 		}
+	}
+	// The cut falls inside the token, which must not leave its start behind.
+	cutToken := firstCIErrorLine("Error: "+strings.Repeat("x", 180)+" ghp_"+strings.Repeat("a", 36), scm.FailedStep{})
+	if strings.Contains(cutToken, "ghp_") {
+		t.Errorf("token at the cut = %q, want it redacted", cutToken)
 	}
 	long := firstCIErrorLine("Error: "+strings.Repeat("é", 5000), scm.FailedStep{})
 	if n := utf8.RuneCountInString(long); n != ciFailureDetailMaxRunes || !utf8.ValidString(long) {
