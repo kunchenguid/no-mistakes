@@ -39,7 +39,7 @@ func TestAnalyzerEvidenceFailuresFailPipelineJourney(t *testing.T) {
           reason: ""
       verdict: go
       artifacts: []
-  - match: "Detect the linting and formatting tools for this project, run the relevant checks yourself, apply safe fixes, and verify the result.\n\nContext:\n- branch: analyzer-lint-malformed-output"
+  - match: "Detect the linting and formatting tools this project configures, run the relevant checks yourself, apply safe fixes, and verify the result.\n\nContext:\n- branch: analyzer-lint-malformed-output"
     text: "lint unavailable"
     structured_raw: '{"summary":123}'
   - match: "You are validating a code change by driving the product itself. Derive the scenarios this change must satisfy, then run each one against the real running product.\n\nContext:\n- branch: analyzer-lint-malformed-output"

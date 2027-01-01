@@ -491,7 +491,7 @@ func cleanReviewScenario(t *testing.T) string {
   - match: "You are validating a code change by driving the product itself. Derive the scenarios this change must satisfy, then run each one against the real running product.\n\nContext:\n- branch: test-malformed-structured-output"
     text: "tests found some issues"
     structured_raw: '{"summary":123}'
-  - match: "Detect the linting and formatting tools for this project, run the relevant checks yourself, apply safe fixes, and verify the result.\n\nContext:\n- branch: lint-malformed-structured-output"
+  - match: "Detect the linting and formatting tools this project configures, run the relevant checks yourself, apply safe fixes, and verify the result.\n\nContext:\n- branch: lint-malformed-structured-output"
     text: "lint found some issues"
     structured_raw: '{"summary":123}'
   - match: "You are validating a code change by driving the product itself. Derive the scenarios this change must satisfy, then run each one against the real running product.\n\nContext:\n- branch: test-agent-staged-new-test-file"
@@ -2817,7 +2817,7 @@ func assertDocumentPrompt(t *testing.T, h *Harness, run *ipc.RunInfo, invs []Inv
 		"Only touch documentation this change made stale",
 		"Do not create a new documentation surface merely to close a perceived gap.",
 		"Combined lint duty (same pass - no separate lint agent will run):",
-		`"category" set to "lint"`,
+		`Set "category" on every finding: "documentation" for documentation findings, "lint" for lint findings.`,
 	} {
 		if !strings.Contains(prompt, want) {
 			t.Errorf("expected document prompt to contain %q, got:\n%s", want, prompt)
