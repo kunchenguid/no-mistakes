@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/kunchenguid/no-mistakes/internal/config"
 	"github.com/kunchenguid/no-mistakes/internal/daemon"
@@ -63,10 +64,13 @@ func newDoctorCmd() *cobra.Command {
 					}
 				}
 
-				if _, err := exec.LookPath("gh"); err != nil {
+				if path, err := exec.LookPath("gh"); err != nil {
 					warn("gh            ", "not found "+sDim.Render("(optional, needed for PR/CI)"))
+				} else if err := checkGitHubPagination(cmd.Context(), path); err != nil {
+					fail("gh            ", fmt.Sprintf("%s: cannot verify gh api --paginate --slurp (%v); upgrade gh or fix PATH", path, err))
+					allOK = false
 				} else {
-					ok("gh            ", "ok")
+					ok("gh            ", path)
 				}
 
 				if _, err := exec.LookPath("az"); err != nil {
@@ -179,6 +183,15 @@ func newDoctorCmd() *cobra.Command {
 			})
 		},
 	}
+}
+
+// Pass the flags CI needs before --help so gh parses them without making an API request.
+func checkGitHubPagination(ctx context.Context, path string) error {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	probe := exec.CommandContext(ctx, path, "api", "--paginate", "--slurp", "--help")
+	shellenv.ConfigureShellCommand(probe)
+	return shellenv.RunShellCommand(probe)
 }
 
 func doctorForgeProfiles(
