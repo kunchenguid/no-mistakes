@@ -2,9 +2,12 @@ package daemon
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,7 +15,9 @@ import (
 	"github.com/kunchenguid/no-mistakes/internal/db/dbtest"
 	gitpkg "github.com/kunchenguid/no-mistakes/internal/git"
 	"github.com/kunchenguid/no-mistakes/internal/paths"
+	"github.com/kunchenguid/no-mistakes/internal/pipeline"
 	"github.com/kunchenguid/no-mistakes/internal/types"
+	"github.com/kunchenguid/no-mistakes/internal/worktrees"
 )
 
 func TestPreserveStaleRunHeadsAnchorsCrashWorkBeforeTerminalization(t *testing.T) {
@@ -207,5 +212,156 @@ func TestRunWithOptions_RequiresSingletonLockBeforeRecovery(t *testing.T) {
 	}
 	if got.Status != types.RunPending {
 		t.Fatalf("recovery must not have run: expected run to remain pending, got %s", got.Status)
+	}
+}
+
+// TestRecoverOnStartup_NamesTheFetchFailureInsteadOfACrash covers issue #1962:
+// a parked run that startup recovery refuses because the default branch could
+// not be fetched still fails closed, but its error names that failure. Only a
+// run that was executing when the daemon died is reported as a crash.
+func TestRecoverOnStartup_NamesTheFetchFailureInsteadOfACrash(t *testing.T) {
+	const crash = "daemon crashed during execution"
+	const cause = "Could not resolve host: github.com"
+	oldFetch := fetchRecoveredRemoteBranch
+	fetchRecoveredRemoteBranch = func(context.Context, string, string, string) error {
+		return errors.New("fatal: unable to access 'https://user:s3cret@github.com/o/r.git/': " + cause)
+	}
+	t.Cleanup(func() { fetchRecoveredRemoteBranch = oldFetch })
+
+	p, d := newParkedRunEnv(t)
+	m := NewRunManager(d, p, func() []pipeline.Step {
+		return []pipeline.Step{&mockApprovalStep{name: types.StepDocument}, &mockPassStep{name: types.StepLint}}
+	})
+	t.Cleanup(m.Shutdown)
+	repo, head := setupTestGitRepo(t, p, d, "recovery-fetch-failure")
+	parked := insertParkedQueueTestRun(t, p, d, repo, "feature/parked", head)
+	executing, err := d.InsertRun(repo.ID, "feature/executing", head, head)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.UpdateRunStatus(executing.ID, types.RunRunning); err != nil {
+		t.Fatal(err)
+	}
+	executingStep, err := d.InsertStepResult(executing.ID, types.StepDocument)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.StartStep(executingStep.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	recoverOnStartup(d, p, m, worktrees.New(p, nil))
+
+	failedErrors := func(runID string) (string, string) {
+		t.Helper()
+		run, err := d.GetRun(runID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if run.Status != types.RunFailed || run.Error == nil || run.AwaitingAgentSince != nil {
+			t.Fatalf("run = status %s error %v awaiting %v, want failed with an error and no park", run.Status, run.Error, run.AwaitingAgentSince)
+		}
+		steps, err := d.GetStepsByRun(runID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if steps[0].Status != types.StepStatusFailed || steps[0].Error == nil {
+			t.Fatalf("step = status %s error %v, want failed with an error", steps[0].Status, steps[0].Error)
+		}
+		return *run.Error, *steps[0].Error
+	}
+
+	runErr, stepErr := failedErrors(parked.ID)
+	if !strings.Contains(runErr, cause) || !strings.Contains(runErr, "disable_project_settings") {
+		t.Errorf("parked run error = %q, want the fetch failure and the refused policy", runErr)
+	}
+	if strings.Contains(runErr, crash) || strings.Contains(runErr, "s3cret") {
+		t.Errorf("parked run error = %q, want no crash label and no credentials", runErr)
+	}
+	if stepErr != runErr {
+		t.Errorf("parked step error = %q, want the run error %q", stepErr, runErr)
+	}
+	if runErr, stepErr := failedErrors(executing.ID); runErr != crash || stepErr != crash {
+		t.Errorf("executing run errors = %q / %q, want %q", runErr, stepErr, crash)
+	}
+}
+
+// TestRecoverableParkedRuns_RefusalNamesTheUnderlyingFailure keeps a failed
+// read distinct from the state it was checking: a worktree, head, or round
+// history that could not be read is not reported as missing or mismatched.
+func TestRecoverableParkedRuns_RefusalNamesTheUnderlyingFailure(t *testing.T) {
+	replaceWorktree := func(t *testing.T, workDir string, create func() error) {
+		t.Helper()
+		if err := os.RemoveAll(workDir); err != nil {
+			t.Fatal(err)
+		}
+		if err := create(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const missing = "worktree is missing"
+	const mismatch = "worktree head does not match run head"
+	const noRound = "recovered approval gate has no complete round"
+	for _, tc := range []struct {
+		name    string
+		arrange func(t *testing.T, p *paths.Paths, d *db.DB, run *db.Run, workDir string)
+		want    string
+		reject  string
+	}{
+		{"worktree absent", func(t *testing.T, _ *paths.Paths, _ *db.DB, _ *db.Run, workDir string) {
+			replaceWorktree(t, workDir, func() error { return nil })
+		}, missing, ""},
+		{"worktree is a file", func(t *testing.T, _ *paths.Paths, _ *db.DB, _ *db.Run, workDir string) {
+			replaceWorktree(t, workDir, func() error { return os.WriteFile(workDir, nil, 0o644) })
+		}, missing, ""},
+		{"worktree cannot be inspected", func(t *testing.T, _ *paths.Paths, _ *db.DB, _ *db.Run, workDir string) {
+			if runtime.GOOS == "windows" {
+				t.Skip("needs a symlink loop")
+			}
+			replaceWorktree(t, workDir, func() error { return os.Symlink(workDir, workDir) })
+		}, "too many", missing},
+		{"head cannot be read", func(t *testing.T, _ *paths.Paths, _ *db.DB, _ *db.Run, workDir string) {
+			if err := os.WriteFile(filepath.Join(workDir, ".git"), []byte("gitdir: "+filepath.Join(workDir, "gone")+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}, "exit status 128", mismatch},
+		{"head moved", func(t *testing.T, _ *paths.Paths, d *db.DB, run *db.Run, _ string) {
+			if err := d.UpdateRunHeadSHA(run.ID, strings.Repeat("a", 40)); err != nil {
+				t.Fatal(err)
+			}
+		}, mismatch, ""},
+		{"rounds cannot be read", func(t *testing.T, p *paths.Paths, _ *db.DB, _ *db.Run, _ string) {
+			raw, err := sql.Open("sqlite", p.DB()+"?_pragma=busy_timeout(5000)")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer raw.Close()
+			if _, err := raw.Exec("DROP TABLE step_rounds"); err != nil {
+				t.Fatal(err)
+			}
+		}, "step_rounds", noRound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, d := newParkedRunEnv(t)
+			m := NewRunManager(d, p, func() []pipeline.Step {
+				return []pipeline.Step{&mockApprovalStep{name: types.StepDocument}, &mockPassStep{name: types.StepLint}}
+			})
+			t.Cleanup(m.Shutdown)
+			repo, head := setupTestGitRepo(t, p, d, "recovery-refusal")
+			run := insertParkedQueueTestRun(t, p, d, repo, "feature/parked", head)
+			tc.arrange(t, p, d, run, p.WorktreeDir(repo.ID, run.ID))
+
+			plans, refused := m.recoverableParkedRuns(context.Background())
+			if len(plans) != 0 {
+				t.Fatalf("recoverable plans = %d, want the run refused", len(plans))
+			}
+			reason := refused[run.ID]
+			if !strings.Contains(reason, tc.want) {
+				t.Errorf("refusal = %q, want it to contain %q", reason, tc.want)
+			}
+			if tc.reject != "" && strings.Contains(reason, tc.reject) {
+				t.Errorf("refusal = %q, want no %q", reason, tc.reject)
+			}
+		})
 	}
 }

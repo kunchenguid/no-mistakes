@@ -1336,7 +1336,10 @@ func (e *Executor) recoveredGate(runID string) (*recoveredGate, error) {
 				return nil, fmt.Errorf("recovered approval gate is incomplete")
 			}
 			rounds, err := e.db.GetRoundsByStep(result.ID)
-			if err != nil || len(rounds) == 0 {
+			if err != nil {
+				return nil, fmt.Errorf("get recovered approval gate rounds: %w", err)
+			}
+			if len(rounds) == 0 {
 				return nil, fmt.Errorf("recovered approval gate has no complete round")
 			}
 			latest := rounds[len(rounds)-1]

@@ -48,7 +48,8 @@ func newParkedTTLRun(t *testing.T) parkedTTLRun {
 	if err := d.UpdateRunHeadSHA(run.ID, fixed); err != nil {
 		t.Fatal(err)
 	}
-	m.resumeRecoveredRuns(m.recoverableParkedRuns(context.Background()))
+	plans, _ := m.recoverableParkedRuns(context.Background())
+	m.resumeRecoveredRuns(plans)
 	waitForExecutorParked(t, m, run.ID)
 	return parkedTTLRun{m: m, d: d, run: run, gateDir: gateDir, workDir: workDir, fixed: fixed}
 }
