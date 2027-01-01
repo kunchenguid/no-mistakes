@@ -40,6 +40,52 @@ func TestRedactSecrets(t *testing.T) {
 	}
 }
 
+// The header shapes follow RFC 6750 and RFC 7617, in the renderings HTTP
+// clients and failed assertions print.
+func TestRedactSecrets_AuthorizationSchemes(t *testing.T) {
+	const token = "abcdefghijklmnopqrstuvwxyz012345"
+	const basic = "dXNlcjpwYXNz"
+	for _, tt := range []struct{ in, want string }{
+		{"> Authorization: Bearer " + token + "\n> Accept: */*", "> [REDACTED]\n> Accept: */*"},
+		{"Authorization: Basic " + basic + "\r\nHost: x", "[REDACTED]\r\nHost: x"},
+		{"Authorization: Basic YTpi", "[REDACTED]"},
+		{"AUTHORIZATION: BEARER " + token, "[REDACTED]"},
+		{"proxy-authorization: basic dTpwYXNzd29yZA==", "proxy-[REDACTED]"},
+		{`{"Authorization": "Bearer ` + token + `"}`, `{"[REDACTED]"}`},
+		{`{"Authorization":["Basic ` + basic + `"]}`, `{"[REDACTED]"]}`},
+		{`"{\"Authorization\":\"Basic ` + basic + `\"}"`, `"{\"[REDACTED]\"}"`},
+		{"{'authorization': 'Basic " + basic + "'}", "{'[REDACTED]'}"},
+		{"map[Accept:[*/*] Authorization:[Bearer " + token + "] Host:[x]]", "map[Accept:[*/*] [REDACTED]] Host:[x]]"},
+		{`http.Header{"Authorization":[]string{"Basic ` + basic + `"}}`, `http.Header{"[REDACTED]"}}`},
+		{"-  \"Authorization\": ([]string) (len=1) {\n-  (string) (len=18) \"Basic " + basic + "\"\n- }", "-  \"[REDACTED]\"\n- }"},
+		{"\"Authorization\": [\n  \"Basic " + basic + "\"\n]", "\"[REDACTED]\"\n]"},
+		{"Authorization: token 0123456789abcdef0123456789abcdef01234567", "[REDACTED]"},
+		{`got "Bearer ` + token + `", want ""`, `got "[REDACTED]", want ""`},
+		{"sent bearer abcdef1ghijk today", "sent [REDACTED] today"},
+		{"sent bearer abcdefghijklmnopqrstuvwxyz today", "sent [REDACTED] today"},
+	} {
+		if got := RedactSecrets(tt.in); got != tt.want {
+			t.Errorf("RedactSecrets(%q) = %q, want %q", tt.in, got, tt.want)
+		}
+	}
+}
+
+func TestRedactSecrets_KeepsAuthorizationProse(t *testing.T) {
+	for _, in := range []string{
+		"bearer token missing",
+		"Bearer authentication failed",
+		"bearer OAuth2 flow is disabled",
+		"Basic authentication failed",
+		"authorization: user is not allowed",
+		"missing Authorization header",
+		"expected a bearer\nauth_handler_test.go:12345: failed",
+	} {
+		if got := RedactSecrets(in); got != in {
+			t.Errorf("RedactSecrets(%q) = %q, want unchanged", in, got)
+		}
+	}
+}
+
 // TestFakeCredentialFixturesStillMatchRealShapes pins that fakeGitHubPAT and
 // fakeAWSKey, despite being built from split literals in source, still
 // reconstruct a full-length, unsplit credential-shaped value at runtime -

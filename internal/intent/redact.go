@@ -5,10 +5,26 @@ import (
 	"strings"
 )
 
+const (
+	// authorizationHeader matches an Authorization header name up to its value,
+	// as printed raw, quoted, in JSON, as a Go http.Header map, or in the typed
+	// dump (and its diff) that testify prints for one.
+	authorizationHeader = `authorization[\\'"]*\s*[:=](?:[\s>+\-\[\](){\\'"]|string|(?:len|cap)=\d+)*`
+	// credentialLike matches a value that does not read as an ordinary word:
+	// one with a digit and at least 6 characters on one side of it, which
+	// includes every such value of 12 or more, or a run of 20 or more letters.
+	credentialLike = `(?:[\w\-.~+/=]*[0-9][\w\-.~+/=]{6,}|[\w\-.~+/=]{6,}[0-9][\w\-.~+/=]*|[a-z]{20,}[\w\-.~+/=]*)`
+)
+
 // secretPatterns redacts common credential shapes before transcript text
 // reaches the summarizer. Matching is intentionally loose - we'd rather
 // redact a few innocent strings than leak a real key.
 var secretPatterns = []*regexp.Regexp{
+	// A Bearer or Basic header names its credential, so any length is redacted.
+	regexp.MustCompile(`(?i)` + authorizationHeader + `(?:bearer|basic)[ \t]+[\w\-.~+/=:|%]+`),
+	// Another scheme, or "Bearer" outside a header, can also be prose such as
+	// "bearer token missing", so the value itself must look like a credential.
+	regexp.MustCompile(`(?i)(?:` + authorizationHeader + `[a-z][\w\-]*|\bbearer)[ \t]+` + credentialLike),
 	regexp.MustCompile(`(?i)(api[_-]?key|access[_-]?token|secret[_-]?(?:key|token)?|password|passwd|bearer|authorization)\s*[:=]\s*['"]?([A-Za-z0-9_\-./+=]{12,})`),
 	regexp.MustCompile(`sk-[A-Za-z0-9]{20,}`),
 	regexp.MustCompile(`ghp_[A-Za-z0-9]{20,}`),

@@ -238,16 +238,19 @@ Previous test findings to address:
 		evidenceGuidance = fmt.Sprintf("- Write new evidence files into this evidence directory, never into the worktree; they are published to the repository's %s branch automatically and linked from the PR: %s", sctx.Config.Test.Evidence.Branch, evidenceDir)
 	}
 	configuredTestCommand := ""
+	failedOutputBudget := failedBaselinePromptMaxBytes / max(len(failedBaseline), 1)
 	for _, result := range baselineResults {
 		switch {
 		case result.Local && result.ExitCode == 0:
 			configuredTestCommand += fmt.Sprintf("\nMachine-local test check (the operator's addition, not the repository's command) already ran successfully as baseline: `%s`\n", result.Command)
 		case result.Local:
 			configuredTestCommand += fmt.Sprintf("\nMachine-local test check (the operator's addition, not the repository's command) failed with exit code %d: `%s`\n", result.ExitCode, result.Command)
+			configuredTestCommand += failedBaselineOutputSection(result.Output, failedOutputBudget, stepContextRunID(sctx))
 		case result.ExitCode == 0:
 			configuredTestCommand += fmt.Sprintf("\nConfigured test command already ran successfully as baseline: `%s`\n", result.Command)
 		default:
 			configuredTestCommand += fmt.Sprintf("\nConfigured test command failed with exit code %d: `%s`\n", result.ExitCode, result.Command)
+			configuredTestCommand += failedBaselineOutputSection(result.Output, failedOutputBudget, stepContextRunID(sctx))
 			if attributionSection != "" {
 				configuredTestCommand += sanitizePromptMultilineText(attributionSection) + "\n"
 			}
