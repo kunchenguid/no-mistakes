@@ -10,7 +10,9 @@ import (
 	"unicode"
 
 	"github.com/charmbracelet/x/ansi"
+	"github.com/kunchenguid/no-mistakes/internal/intent"
 	"github.com/kunchenguid/no-mistakes/internal/pipeline"
+	"github.com/kunchenguid/no-mistakes/internal/safeurl"
 	"github.com/kunchenguid/no-mistakes/internal/scm"
 )
 
@@ -160,8 +162,9 @@ func firstCIErrorLine(log string, step scm.FailedStep) string {
 }
 
 // boundedCILogText makes untrusted provider text safe to place in a one-line
-// finding: no escape sequences or control characters, single spaces, bounded
-// length.
+// finding: no escape sequences or control characters, URL credentials and common
+// token formats redacted, single spaces, bounded length. Redaction precedes the
+// cut, which could otherwise leave part of a token behind.
 func boundedCILogText(text string) string {
 	text = strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) {
@@ -169,6 +172,7 @@ func boundedCILogText(text string) string {
 		}
 		return r
 	}, ansi.Strip(strings.ToValidUTF8(text, "")))
+	text = intent.RedactSecrets(safeurl.RedactText(text))
 	runes := []rune(sanitizePromptText(text))
 	if len(runes) > ciFailureDetailMaxRunes {
 		return string(runes[:ciFailureDetailMaxRunes-3]) + "..."
