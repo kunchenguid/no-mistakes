@@ -948,6 +948,9 @@ func triggerRunWithPRText(ctx context.Context, env *axiEnv, branch string, skipS
 	if _, err := verificationplan.Resolve(env.p.RunInputsDir(), planID, env.repo.ID, branch, submissionHead); err != nil {
 		return "", err
 	}
+	if err := gate.CheckPushTarget(ctx, ".", env.p.RepoDir(env.repo.ID)); err != nil {
+		return "", err
+	}
 	resolveUpstream := func() gate.ReconciliationUpstream {
 		return submissionReconciliationUpstream(ctx, env, submissionHead, baseBranch)
 	}
@@ -1146,6 +1149,9 @@ func triggerProofRun(ctx context.Context, env *axiEnv, branch, headSHA string, s
 	}
 	if state := freshRunBranchOwnershipState(ctx, env); state != nil {
 		return nil, &branchOwnershipError{state: *state}
+	}
+	if err := gate.CheckPushTarget(ctx, ".", env.p.RepoDir(env.repo.ID)); err != nil {
+		return nil, err
 	}
 	pushErr := git.PushCommitWithOptionsSkippingHooks(ctx, ".", gate.RemoteName, headSHA, "refs/heads/"+branch, "", false, pushOptions)
 	if pushErr != nil {

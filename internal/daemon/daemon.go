@@ -22,6 +22,7 @@ import (
 	"github.com/kunchenguid/no-mistakes/internal/config"
 	"github.com/kunchenguid/no-mistakes/internal/custody"
 	"github.com/kunchenguid/no-mistakes/internal/db"
+	"github.com/kunchenguid/no-mistakes/internal/gate"
 	"github.com/kunchenguid/no-mistakes/internal/gatecontext"
 	"github.com/kunchenguid/no-mistakes/internal/git"
 	"github.com/kunchenguid/no-mistakes/internal/integration"
@@ -1375,6 +1376,17 @@ func registerHandlers(srv *ipc.Server, mgr *RunManager, d *db.DB, shutdown func(
 			return nil, err
 		}
 		admission := &ipc.AdmitPushResult{Context: gateContextResult(result)}
+		if !result.Nested {
+			repo, err := d.GetRepo(repoID)
+			if err != nil {
+				return nil, fmt.Errorf("get repo: %w", err)
+			}
+			if repo != nil {
+				if err := gate.CheckRecordedCheckout(ctx, repo, mgr.paths.RepoDir(repoID)); err != nil {
+					return nil, err
+				}
+			}
+		}
 		if !result.Nested && p.ReviewerProfile != nil {
 			// Trusted project-instruction suppression can make an installed
 			// reviewer unrunnable, so admission needs the same fresh-policy

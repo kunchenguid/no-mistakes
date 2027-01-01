@@ -45,6 +45,7 @@ For an already-initialized repo, see the [`init` reference](/no-mistakes/referen
 If the working repo was renamed or moved and the old path no longer exists, `init` reattaches the existing gate from the leftover `no-mistakes` remote, updates the stored working path, and preserves the repo ID plus run history.
 A checkout is one repository however its path is spelled: when no stored working path matches exactly, lookup falls back to filesystem identity (`os.SameFile`), so a case variant on a case-insensitive volume or a symlinked spelling resolves to the registered repository from the main checkout and from any linked worktree, and `init` refreshes it instead of registering a second one. The stored path keeps the spelling it was first recorded with. Directories that differ only in case on a case-sensitive volume stay separate repositories.
 If the working repo was copied and the original path still exists, `init` treats the copy as a new repo and repoints the copied `no-mistakes` remote to a fresh gate.
+A linked worktree of a bare repository (`git clone --bare`, then `git worktree add`) has its own gate, so `init` stores its `no-mistakes` remote in that worktree's own Git config; the [`init` reference](/no-mistakes/reference/cli/#no-mistakes-init) lists the config changes and what happens when such a worktree moves.
 If daemon startup fails during a refresh, `init` reports the error but does not eject the pre-existing gate.
 
 After init, your original `origin` still points at the real upstream remote.
