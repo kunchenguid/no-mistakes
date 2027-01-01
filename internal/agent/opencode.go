@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/kunchenguid/no-mistakes/internal/agentcfg"
 )
@@ -184,15 +185,46 @@ func (a *opencodeAgent) runOnce(ctx context.Context, opts RunOpts) (*Result, err
 		nativeUsage = result.Usage
 	}
 	result, fallbackErr := a.runOnceWithFormat(ctx, opts, false)
-	if result == nil {
-		result = resultFromUsage(nativeUsage)
-	} else {
-		result.Usage.Add(nativeUsage)
-		result.UsageReported = result.Usage.Reported
-		result.CacheCreationReported = result.Usage.CacheCreationReported
-	}
+	result = addOpencodeUsage(result, nativeUsage)
 	if fallbackErr != nil {
 		return result, fmt.Errorf("opencode prompt-only structured output fallback: %w", fallbackErr)
+	}
+	return result, nil
+}
+
+func addOpencodeUsage(result *Result, prior TokenUsage) *Result {
+	if result == nil {
+		return resultFromUsage(prior)
+	}
+	result.Usage.Add(prior)
+	result.UsageReported = result.Usage.Reported
+	result.CacheCreationReported = result.Usage.CacheCreationReported
+	return result
+}
+
+// Both turns share the caller's still-open session. Only the parser's prose
+// sentinel qualifies, never a provider error or text quoted in a diagnostic.
+func runOpencodeSession(ctx context.Context, opts RunOpts, turn func(context.Context, RunOpts, bool) (*Result, error)) (*Result, error) {
+	if len(opts.JSONSchema) > 0 {
+		opts.Prompt = buildOpencodePrompt(opts.Prompt, opts.JSONSchema)
+	}
+	first, firstErr := turn(ctx, opts, false)
+	if !errors.Is(firstErr, errProseFinal) || !errors.Is(firstErr, errOpencodeToolsAlreadyRan) || ctx.Err() != nil {
+		return first, firstErr
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	const correction = "Return the required JSON result now using only evidence already gathered. Do not use tools, repeat work, or invent results."
+	opts.Prompt = buildOpencodePrompt(correction, opts.JSONSchema)
+	result, err := turn(ctx, opts, true)
+	if first != nil {
+		result = addOpencodeUsage(result, first.Usage)
+	}
+	if err != nil {
+		// Callers still need the original rejection and tool evidence. The
+		// recovery's own deadline or provider failure is diagnostic only.
+		return result, fmt.Errorf("%w; opencode result recovery failed: %v", firstErr, err)
 	}
 	return result, nil
 }
@@ -217,12 +249,12 @@ func (a *opencodeAgent) runOnceWithFormat(ctx context.Context, opts RunOpts, nat
 	}
 	defer a.deleteSession(baseURL, sessionID)
 
-	// Build prompt with schema instructions if provided
-	prompt := opts.Prompt
-	if len(opts.JSONSchema) > 0 {
-		prompt = buildOpencodePrompt(prompt, opts.JSONSchema)
-	}
+	return runOpencodeSession(ctx, opts, func(ctx context.Context, opts RunOpts, recovery bool) (*Result, error) {
+		return a.runV1Turn(ctx, opts, baseURL, sessionID, nativeFormat && !recovery, recovery)
+	})
+}
 
+func (a *opencodeAgent) runV1Turn(ctx context.Context, opts RunOpts, baseURL, sessionID string, nativeFormat, recovery bool) (*Result, error) {
 	// Connect to SSE event stream
 	streamCtx, streamCancel := context.WithCancel(ctx)
 	defer streamCancel()
@@ -242,7 +274,13 @@ func (a *opencodeAgent) runOnceWithFormat(ctx context.Context, opts RunOpts, nat
 		if !nativeFormat {
 			schema = nil
 		}
-		resp, err := a.sendMessage(msgCtx, baseURL, sessionID, prompt, schema)
+		body := a.messageBody(opts.Prompt, schema)
+		if recovery {
+			// V1 converts this map to session permissions. Omit native
+			// format too: it would force a StructuredOutput tool call.
+			body["tools"] = map[string]bool{"*": false}
+		}
+		resp, err := a.sendMessage(msgCtx, baseURL, sessionID, body)
 		msgCh <- opencodeMessageResult{resp: resp, err: err, settled: true}
 	}()
 
@@ -365,6 +403,20 @@ func (a *opencodeAgent) runOnceWithFormat(ctx context.Context, opts RunOpts, nat
 		}
 	}
 
+	if recovery {
+		// The synchronous response includes only the last provider step.
+		// A lost stream could hide an earlier tool call in this turn.
+		if evidence == opencodeToolsRan {
+			return resultFromUsage(state.usage), fmt.Errorf("recovery ran a tool")
+		}
+		if !state.sawIdle {
+			return resultFromUsage(state.usage), fmt.Errorf("incomplete event stream, cannot rule out tool use")
+		}
+		if mr.resp == nil || mr.resp.Info == nil || mr.resp.Info.Role != "assistant" || mr.resp.Info.Structured != nil {
+			return resultFromUsage(state.usage), fmt.Errorf("expected an assistant text response")
+		}
+	}
+
 	// Prefer structured output from response
 	if mr.resp != nil && mr.resp.Info != nil && mr.resp.Info.Structured != nil {
 		return &Result{
@@ -406,6 +458,9 @@ func (a *opencodeAgent) runOnceWithFormat(ctx context.Context, opts RunOpts, nat
 	outputText := state.lastFinalText
 	if outputText == "" {
 		outputText = state.lastText
+	}
+	if recovery {
+		outputText = responseText
 	}
 	result, err := finalizeTextResult("opencode", outputText, opts.JSONSchema, state.usage)
 	if err != nil {

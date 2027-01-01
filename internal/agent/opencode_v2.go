@@ -22,7 +22,7 @@ import (
 // adapter remains separate because its synchronous message contract differs.
 func (a *opencodeAgent) runV2(ctx context.Context, opts RunOpts, baseURL string) (*Result, error) {
 	a.mu.Lock()
-	client := opencodeV2Client{authorization: a.v2Auth}
+	client := opencodeV2Client{baseURL: baseURL, authorization: a.v2Auth}
 	a.mu.Unlock()
 	body := map[string]any{
 		"location":    map[string]string{"directory": opts.CWD},
@@ -57,7 +57,7 @@ func (a *opencodeAgent) runV2(ctx context.Context, opts RunOpts, baseURL string)
 	if created.Data == nil || !strings.HasPrefix(created.Data.ID, "ses_") {
 		return nil, fmt.Errorf("opencode create session: missing session identity")
 	}
-	sessionURL := baseURL + "/api/session/" + url.PathEscape(created.Data.ID)
+	sessionURL := client.sessionURL(created.Data.ID)
 	defer func() {
 		cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -67,9 +67,33 @@ func (a *opencodeAgent) runV2(ctx context.Context, opts RunOpts, baseURL string)
 		_ = client.json(cleanup, http.MethodDelete, sessionURL, nil, nil)
 	}()
 
+	return runOpencodeSession(ctx, opts, func(ctx context.Context, opts RunOpts, recovery bool) (*Result, error) {
+		return client.turn(ctx, opts, created.Data.ID, recovery)
+	})
+}
+
+func (client opencodeV2Client) turn(ctx context.Context, opts RunOpts, sessionID string, recovery bool) (*Result, error) {
+	sessionURL := client.sessionURL(sessionID)
+	waitURL := client.baseURL + "/api/experimental/session/" + url.PathEscape(sessionID) + "/wait"
+	// V2 permissions belong to the session. This is its last prompt, so
+	// replace the allow rule and leave it denied until deletion.
+	var admitted struct {
+		Data struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	var receipt any
+	if recovery {
+		deny := map[string]any{"permissions": []map[string]string{{"action": "*", "resource": "*", "effect": "deny"}}}
+		if err := client.json(ctx, http.MethodPatch, sessionURL, deny, nil); err != nil {
+			return nil, fmt.Errorf("deny opencode tools: %w", err)
+		}
+		receipt = &admitted
+	}
+
 	streamCtx, streamCancel := context.WithCancel(ctx)
 	defer streamCancel()
-	req, err := http.NewRequestWithContext(streamCtx, http.MethodGet, baseURL+"/api/event", nil)
+	req, err := http.NewRequestWithContext(streamCtx, http.MethodGet, client.baseURL+"/api/event", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -83,7 +107,7 @@ func (a *opencodeAgent) runV2(ctx context.Context, opts RunOpts, baseURL string)
 	if response.StatusCode != http.StatusOK || !strings.HasPrefix(response.Header.Get("Content-Type"), "text/event-stream") {
 		return nil, fmt.Errorf("opencode event stream: expected SSE response, got HTTP %d", response.StatusCode)
 	}
-	state := opencodeV2Stream{sessionID: created.Data.ID, parts: make(map[string]string), emitted: make(map[string]string), flushed: make(map[string]bool), usage: make(map[string]TokenUsage)}
+	state := opencodeV2Stream{sessionID: sessionID, parts: make(map[string]string), emitted: make(map[string]string), flushed: make(map[string]bool), usage: make(map[string]TokenUsage)}
 	streamDone := make(chan struct{})
 	go func() {
 		defer close(streamDone)
@@ -92,13 +116,7 @@ func (a *opencodeAgent) runV2(ctx context.Context, opts RunOpts, baseURL string)
 	stopStream := func() { streamCancel(); _ = response.Body.Close(); <-streamDone }
 	defer stopStream()
 
-	prompt := opts.Prompt
-	if len(opts.JSONSchema) > 0 {
-		// V2's tool-using session API has no native JSON-schema format field.
-		// Keep tools available, instruct the model, then validate its final text.
-		prompt = buildOpencodePrompt(prompt, opts.JSONSchema)
-	}
-	err = client.json(ctx, http.MethodPost, sessionURL+"/prompt", map[string]string{"text": prompt}, nil)
+	err = client.json(ctx, http.MethodPost, sessionURL+"/prompt", map[string]string{"text": opts.Prompt}, receipt)
 	if err != nil {
 		stopStream()
 		evidence := opencodeToolsUnknown
@@ -107,7 +125,7 @@ func (a *opencodeAgent) runV2(ctx context.Context, opts RunOpts, baseURL string)
 		}
 		return resultFromUsage(accumulateUsage(state.usage)), opencodeTurnFailure(evidence, fmt.Errorf("opencode admit prompt: %w", err))
 	}
-	if err := client.json(ctx, http.MethodPost, baseURL+"/api/experimental/session/"+url.PathEscape(created.Data.ID)+"/wait", nil, nil); err != nil {
+	if err := client.json(ctx, http.MethodPost, waitURL, nil, nil); err != nil {
 		stopStream()
 		return resultFromUsage(accumulateUsage(state.usage)), opencodeTurnFailure(opencodeToolsUnknown, fmt.Errorf("opencode wait: %w", err))
 	}
@@ -118,7 +136,7 @@ func (a *opencodeAgent) runV2(ctx context.Context, opts RunOpts, baseURL string)
 		stopStream()
 		return resultFromUsage(accumulateUsage(state.usage)), opencodeTurnFailure(opencodeToolsUnknown, fmt.Errorf("opencode session outcome: %w", err))
 	}
-	if session.Data == nil || session.Data.ID != created.Data.ID {
+	if session.Data == nil || session.Data.ID != sessionID {
 		stopStream()
 		return resultFromUsage(accumulateUsage(state.usage)), opencodeTurnFailure(opencodeToolsUnknown, fmt.Errorf("opencode session outcome: missing or mismatched session identity"))
 	}
@@ -126,6 +144,17 @@ func (a *opencodeAgent) runV2(ctx context.Context, opts RunOpts, baseURL string)
 	stopStream()
 	if err != nil {
 		return resultFromUsage(accumulateUsage(state.usage)), opencodeTurnFailure(opencodeToolsUnknown, err)
+	}
+	if recovery {
+		// The projection is cumulative. Anchor at our admitted user message
+		// to exclude the original tools, tokens and answer from this turn.
+		i := slices.IndexFunc(messages, func(m opencodeV2Message) bool {
+			return m.Type == "user" && m.ID == admitted.Data.ID
+		})
+		if i < 0 {
+			return resultFromUsage(accumulateUsage(state.usage)), fmt.Errorf("opencode projection: missing recovery prompt")
+		}
+		messages = messages[i+1:]
 	}
 	usage := make(map[string]TokenUsage)
 	evidence := opencodeToolsNone
@@ -164,7 +193,10 @@ func (a *opencodeAgent) runV2(ctx context.Context, opts RunOpts, baseURL string)
 		finalParts = parts
 	}
 	total := accumulateUsage(usage)
-	if session.Data.Outcome != "succeeded" {
+	if recovery && evidence != opencodeToolsNone {
+		return resultFromUsage(total), fmt.Errorf("recovery ran a tool")
+	}
+	if session.Data.Outcome != "succeeded" || (recovery && failure != nil) {
 		if failure != nil {
 			// V2 no longer exposes V1's isRetryable verdict. An admitted V2
 			// execution is not replayed on provider prose or guessed retryability.
@@ -228,7 +260,14 @@ func ordinalOf(key string) int {
 // never followed through a redirect or interpolated into an error URL.
 var opencodeV2HTTP = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
-type opencodeV2Client struct{ authorization string }
+type opencodeV2Client struct {
+	baseURL       string
+	authorization string
+}
+
+func (c opencodeV2Client) sessionURL(id string) string {
+	return c.baseURL + "/api/session/" + url.PathEscape(id)
+}
 
 func (c opencodeV2Client) authenticate(request *http.Request) {
 	if c.authorization != "" {
