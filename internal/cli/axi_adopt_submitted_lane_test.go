@@ -50,7 +50,8 @@ func TestAxiSyncAdoptPublishedOverSubmittedLaneStartsFreshRun(t *testing.T) {
 	}
 	cliGit(t, f.local, "commit", "-am", "resolved replacement")
 	rewritten := cliGit(t, f.local, "rev-parse", "HEAD")
-	cliGit(t, f.local, "push", f.remote, "HEAD:"+branchRef)
+	cliGit(t, f.local, "remote", "add", "origin", f.remote)
+	cliGit(t, f.local, "push", "origin", "HEAD:"+branchRef)
 
 	out, err := executeCmd("axi", "sync", "--check")
 	if err != nil || !strings.Contains(out, "code: adopt_published") {
@@ -215,6 +216,78 @@ func TestAxiSyncCheckSendsAnUnrecordedLaneToAFreshRun(t *testing.T) {
 				t.Errorf("recovered head anchor = %s, want %s", got, f.preserved)
 			}
 		})
+	}
+}
+
+// TestAxiSyncCheckSendsAnUnpublishedRebaseToAFreshRun drives issue #1959: the
+// recovered branch was rebased but never published, so adoption can only
+// refuse. Status must name the fresh run, and that run must be admitted with
+// both the replaced lane and the recovered head preserved.
+func TestAxiSyncCheckSendsAnUnpublishedRebaseToAFreshRun(t *testing.T) {
+	f := newCLIRecoverFixture(t)
+	p, err := paths.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := db.Open(p.DB())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	if err := d.UpdateRunStatusWithVerifiedHead(f.runID, types.RunCompleted, f.preserved); err != nil {
+		t.Fatal(err)
+	}
+	branchRef := "refs/heads/feature/recover"
+	// A completed run that skipped push leaves its lane at the submitted head.
+	cliGit(t, f.gate, "update-ref", "refs/no-mistakes/recover/"+f.runID, f.preserved)
+	cliGit(t, f.gate, "update-ref", branchRef, f.submitted)
+	if out, err := executeCmd("axi", "sync", "--recover"); err != nil {
+		t.Fatalf("return custody: %v\n%s", err, out)
+	}
+	cliGit(t, f.local, "checkout", "main")
+	if err := os.WriteFile(filepath.Join(f.local, "upstream.txt"), []byte("newer main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cliGit(t, f.local, "add", "upstream.txt")
+	cliGit(t, f.local, "commit", "-m", "advance main")
+	cliGit(t, f.local, "checkout", "feature/recover")
+	cliGit(t, f.local, "rebase", "main")
+	head := cliGit(t, f.local, "rev-parse", "HEAD")
+	if got := cliGit(t, f.gate, "rev-parse", branchRef); got != f.submitted {
+		t.Fatalf("gate lane = %s, want submitted %s", got, f.submitted)
+	}
+
+	out, err := executeCmd("axi", "sync", "--check")
+	if err != nil {
+		t.Fatalf("check: %v\n%s", err, out)
+	}
+	for _, want := range []string{"relation: diverged", "safety: gate_lane_run_reconciles", "code: run_pipeline"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("check missing %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "code: adopt_published") {
+		t.Errorf("check offers an adoption that can only refuse:\n%s", out)
+	}
+
+	env, fresh, reruns := newFreshRunEnv(t, f, p, d, head)
+	// Report the run as already active, as a gate hook would, so the trigger
+	// does not wait out its timeout. The lane checks below prove the push.
+	*reruns = 1
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	runID, err := triggerRun(ctx, env, "feature/recover", nil, "validate rebase", "", false, "", nil)
+	if err != nil || runID != fresh.ID {
+		t.Fatalf("fresh run = %q, err=%v", runID, err)
+	}
+	for ref, want := range map[string]string{
+		branchRef: head,
+		"refs/tags/no-mistakes-abandoned/feature/recover/" + f.submitted: f.submitted,
+		"refs/no-mistakes/recover/" + f.runID:                            f.preserved,
+	} {
+		if got := cliGit(t, f.gate, "rev-parse", ref); got != want {
+			t.Errorf("gate %s = %s, want %s", ref, got, want)
+		}
 	}
 }
 
