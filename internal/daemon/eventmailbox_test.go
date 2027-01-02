@@ -3,11 +3,13 @@ package daemon
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/kunchenguid/no-mistakes/internal/db"
 	"github.com/kunchenguid/no-mistakes/internal/ipc"
 	"github.com/kunchenguid/no-mistakes/internal/types"
 )
@@ -128,6 +130,83 @@ func TestMailbox_LifecycleSurvivesFullActivityBuffer(t *testing.T) {
 		}
 	}
 	t.Fatal("expected the state event to be delivered by evicting activity, not folded")
+}
+
+func TestMailbox_ProgressSurvivesOverflow(t *testing.T) {
+	for _, stateOnly := range []bool{false, true} {
+		t.Run(fmt.Sprintf("state_only=%v", stateOnly), func(t *testing.T) {
+			database, err := db.Open(filepath.Join(t.TempDir(), "test.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer database.Close()
+			repo, err := database.InsertRepoWithID("repo-1", t.TempDir(), "", "main")
+			if err != nil {
+				t.Fatal(err)
+			}
+			run, err := database.InsertRun(repo.ID, "feature", "abc", "def")
+			if err != nil {
+				t.Fatal(err)
+			}
+			step := types.StepReview
+			row, err := database.InsertStepResult(run.ID, step)
+			if err != nil {
+				t.Fatal(err)
+			}
+			m := NewRunManager(database, nil, nil)
+			runID := run.ID
+			sub := subscribeDrained(t, m, runID)
+			defer sub.Close()
+
+			if stateOnly {
+				for i := 0; i < mailboxMaxEvents; i++ {
+					m.broadcast(stepEvent(runID, ipc.EventStepStarted, types.StepReview, string(types.StepStatusRunning)))
+				}
+			} else {
+				fillActivity(m, runID)
+			}
+			wantRev := m.StateRev(runID)
+			const progress = "review producing output"
+			at, err := database.TouchStepActivity(row.ID, progress)
+			if err != nil {
+				t.Fatal(err)
+			}
+			m.broadcast(ipc.Event{Type: ipc.EventStepActivity, RunID: runID, StepName: &step, LastActivityAt: &at})
+			if got := m.StateRev(runID); got != wantRev {
+				t.Fatalf("progress changed state revision: got %d, want %d", got, wantRev)
+			}
+			for _, e := range drainReady(t, sub) {
+				if stateOnly && e.Type == ipc.EventStreamGap {
+					if e.StateRev != 0 {
+						t.Fatalf("progress-only gap has state revision %d", e.StateRev)
+					}
+					info, err := runSnapshot(m, runID, func(id string) (*ipc.RunInfo, error) {
+						steps, err := database.GetStepsByRun(id)
+						if err != nil {
+							return nil, err
+						}
+						return runToInfo(database, run, steps), nil
+					})
+					if err != nil {
+						t.Fatal(err)
+					}
+					if info.StateRev != wantRev || len(info.Steps) != 1 ||
+						info.Steps[0].LastActivityAt == nil || *info.Steps[0].LastActivityAt != at ||
+						info.Steps[0].LastActivity == nil || *info.Steps[0].LastActivity != progress {
+						t.Fatalf("gap revision %d did not recover persisted progress: %#v", e.StateRev, info)
+					}
+					return
+				}
+				if !stateOnly && e.Type == ipc.EventStepActivity && e.LastActivityAt != nil && *e.LastActivityAt == at {
+					if e.StateRev != 0 {
+						t.Fatalf("delivered progress has state revision %d", e.StateRev)
+					}
+					return
+				}
+			}
+			t.Fatal("the final heartbeat was neither delivered nor covered by reconciliation")
+		})
+	}
 }
 
 // A3: state pressure never evicts state. When the queue holds nothing

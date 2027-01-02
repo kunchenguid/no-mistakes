@@ -596,6 +596,7 @@ type ShutdownResult struct {
 
 // RunInfo is the IPC representation of a pipeline run.
 type RunInfo struct {
+	SupportsStepActivity     bool                       `json:"supports_step_activity,omitempty"`
 	CallerRestrictionsDigest string                     `json:"caller_restrictions_digest,omitempty"`
 	ReviewerProfile          *agentcfg.ReviewerProfile  `json:"reviewer_profile,omitempty"`
 	VerificationPlan         *verificationplan.Snapshot `json:"verification_plan"`
@@ -726,10 +727,11 @@ const (
 	EventCIReadinessChanged EventType = "ci_readiness_changed"
 	EventStepStarted        EventType = "step_started"
 	EventStepCompleted      EventType = "step_completed"
+	EventStepActivity       EventType = "step_activity"
 	EventLogChunk           EventType = "log_chunk"
 	// EventStreamGap tells a subscriber that the daemon coalesced at least
-	// one state transition away under buffer pressure. StateRev is the
-	// highest revision folded into it. The subscriber must read authoritative
+	// one state or progress frame away under buffer pressure. StateRev is the
+	// highest state revision folded into it. The subscriber must read authoritative
 	// state once; the frame carries no payload of its own.
 	EventStreamGap EventType = "stream_gap"
 )
@@ -751,8 +753,12 @@ type Event struct {
 	DurationMS       *int64          `json:"duration_ms,omitempty"` // execution-only duration for step events
 	WorkScope        string          `json:"work_scope,omitempty"`  // shared work attributed to this step
 	PRURL            *string         `json:"pr_url,omitempty"`      // PR URL for run_updated/run_completed events
+	StepResultID     string          `json:"step_result_id,omitempty"`
+	RoundStartedAt   *int64          `json:"round_started_at,omitempty"`
+	RoundCount       *int            `json:"round_count,omitempty"`
+	LastActivityAt   *int64          `json:"last_activity_at,omitempty"`
 	// StateRev is the daemon-assigned monotonic revision of the run state
-	// this event reflects, or zero for activity. A consumer applies a state
+	// this event reflects, or zero for activity and progress. A consumer applies a state
 	// delta only when StateRev exceeds the revision it has already applied,
 	// which makes a delta queued before an authoritative snapshot an
 	// idempotent no-op after it.

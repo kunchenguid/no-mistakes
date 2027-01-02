@@ -232,8 +232,8 @@ func TestRootYesFailsWhenWizardPushProducesNoRun(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected -y to fail when no active run appears after push")
 	}
-	if !strings.Contains(err.Error(), "no active run") {
-		t.Fatalf("error should mention missing active run, got %v", err)
+	if !strings.Contains(err.Error(), "no active pipeline run was observed") {
+		t.Fatalf("error should mention that no active run was observed, got %v", err)
 	}
 }
 

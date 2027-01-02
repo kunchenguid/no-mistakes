@@ -1577,6 +1577,14 @@ func (e *Executor) executeStep(ctx context.Context, step Step, sr *db.StepResult
 			userIntentSource = *run.IntentSource
 		}
 	}
+	publishActivity := e.stepActivityPublisher(run, repo, stepName)
+	recordActivity := func(text string) {
+		if at, dbErr := e.db.TouchStepActivity(sr.ID, text); dbErr != nil {
+			slog.Warn("failed to touch step activity in db", "step", stepName, "error", dbErr)
+		} else {
+			publishActivity(at)
+		}
+	}
 	lastLogActivityAt := time.Time{}
 	touchLogActivity := func(text string, force bool) {
 		if activity := stepActivityFromLog(text); activity != "" {
@@ -1585,9 +1593,7 @@ func (e *Executor) executeStep(ctx context.Context, step Step, sr *db.StepResult
 				return
 			}
 			lastLogActivityAt = now
-			if dbErr := e.db.TouchStepActivity(sr.ID, activity); dbErr != nil {
-				slog.Warn("failed to touch step activity in db", "step", stepName, "error", dbErr)
-			}
+			recordActivity(activity)
 		}
 	}
 	writeLog := func(text string) {
@@ -1619,21 +1625,23 @@ func (e *Executor) executeStep(ctx context.Context, step Step, sr *db.StepResult
 		switch event.Phase {
 		case agent.LifecyclePhaseStart:
 			pid := event.PID
-			if dbErr := e.db.SetStepAgentActivity(sr.ID, text, &pid); dbErr != nil {
+			if at, dbErr := e.db.SetStepAgentActivity(sr.ID, text, &pid); dbErr != nil {
 				slog.Warn("failed to set step agent activity in db", "step", stepName, "error", dbErr)
+			} else {
+				publishActivity(at)
 			}
 		case agent.LifecyclePhaseExit:
-			if dbErr := e.db.SetStepAgentActivity(sr.ID, text, nil); dbErr != nil {
+			if at, dbErr := e.db.SetStepAgentActivity(sr.ID, text, nil); dbErr != nil {
 				slog.Warn("failed to set step agent activity in db", "step", stepName, "error", dbErr)
+			} else {
+				publishActivity(at)
 			}
 		case agent.LifecyclePhaseActivity:
 			// Subprocess liveness, not narrative: record that the agent is still
 			// producing bytes so `axi status` can distinguish a working fix round
 			// from a wedged one, but never write it to the step log. A long turn
 			// emits these every few seconds and the log is what an operator reads.
-			if dbErr := e.db.TouchStepActivity(sr.ID, text); dbErr != nil {
-				slog.Warn("failed to touch step activity in db", "step", stepName, "error", dbErr)
-			}
+			recordActivity(text)
 			return
 		case agent.LifecyclePhaseQuotaSwitch:
 			// The quota-aware mid-run switch already happened in the agent
@@ -1647,9 +1655,7 @@ func (e *Executor) executeStep(ctx context.Context, step Step, sr *db.StepResult
 				At:     time.Now(),
 			})
 		default:
-			if dbErr := e.db.TouchStepActivity(sr.ID, text); dbErr != nil {
-				slog.Warn("failed to touch step activity in db", "step", stepName, "error", dbErr)
-			}
+			recordActivity(text)
 		}
 		writeLog(text)
 	}
@@ -3254,7 +3260,17 @@ func (e *Executor) emitStepEventWithFindingsAndError(eventType ipc.EventType, ru
 			event.WorkScope = ipc.WorkScopeDocumentLintHousekeeping
 		}
 	}
-	stats := e.findingStatsForStep(run.ID, stepName)
+	stats, step := e.stepEventDetails(run.ID, stepName)
+	if step != nil {
+		event.LastActivityAt = step.LastActivityAt
+		if step.Status == types.StepStatusRunning || step.Status == types.StepStatusFixing {
+			event.StepResultID = step.ID
+			event.RoundStartedAt = step.RoundStartedAt
+			if rounds, err := e.db.StepRoundStats(step.RoundsStepID()); err == nil {
+				event.RoundCount = &rounds.TotalRounds
+			}
+		}
+	}
 	if stats.ReportedFindings > 0 || stats.FixedFindings > 0 {
 		reported := stats.ReportedFindings
 		fixed := stats.FixedFindings
@@ -3289,10 +3305,10 @@ func (e *Executor) emitStepEventWithFindingsAndError(eventType ipc.EventType, ru
 	telemetry.Track("step", fields)
 }
 
-func (e *Executor) findingStatsForStep(runID string, stepName types.StepName) db.StepStats {
+func (e *Executor) stepEventDetails(runID string, stepName types.StepName) (db.StepStats, *db.StepResult) {
 	steps, err := e.db.GetStepsByRun(runID)
 	if err != nil {
-		return db.StepStats{StepName: stepName}
+		return db.StepStats{StepName: stepName}, nil
 	}
 	for _, step := range steps {
 		if step.StepName != stepName {
@@ -3300,11 +3316,11 @@ func (e *Executor) findingStatsForStep(runID string, stepName types.StepName) db
 		}
 		stats, err := e.db.StepFindingStats(step)
 		if err != nil {
-			return db.StepStats{StepName: stepName}
+			return db.StepStats{StepName: stepName}, step
 		}
-		return stats
+		return stats, step
 	}
-	return db.StepStats{StepName: stepName}
+	return db.StepStats{StepName: stepName}, nil
 }
 
 func shouldTrackStepTelemetry(eventType ipc.EventType, status string) bool {
@@ -3327,6 +3343,29 @@ func (e *Executor) emitLogChunk(run *db.Run, repo *db.Repo, stepName types.StepN
 		StepName: &stepName,
 		Content:  &content,
 	})
+}
+
+func (e *Executor) stepActivityPublisher(run *db.Run, repo *db.Repo, stepName types.StepName) func(int64) {
+	if stepName == types.StepCI {
+		return func(int64) {}
+	}
+	var mu sync.Mutex
+	var last int64
+	return func(at int64) {
+		mu.Lock()
+		defer mu.Unlock()
+		if at <= last {
+			return
+		}
+		last = at
+		e.onEvent(ipc.Event{
+			Type:           ipc.EventStepActivity,
+			RunID:          run.ID,
+			RepoID:         repo.ID,
+			StepName:       &stepName,
+			LastActivityAt: &at,
+		})
+	}
 }
 
 func (e *Executor) telemetryAgentName() string {

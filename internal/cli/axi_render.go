@@ -11,6 +11,7 @@ import (
 
 	"github.com/kunchenguid/no-mistakes/internal/agentcfg"
 	"github.com/kunchenguid/no-mistakes/internal/db"
+	"github.com/kunchenguid/no-mistakes/internal/display"
 	"github.com/kunchenguid/no-mistakes/internal/ipc"
 	"github.com/kunchenguid/no-mistakes/internal/pipeline"
 	"github.com/kunchenguid/no-mistakes/internal/pipeline/steps"
@@ -378,16 +379,23 @@ func (rv runView) fixRows() []fixRow {
 
 func (rv runView) activeRows() []activeStepRow {
 	var rows []activeStepRow
+	now := nowUnix()
 	for _, s := range rv.Steps {
 		if s.Status != string(types.StepStatusRunning) && s.Status != string(types.StepStatusFixing) {
 			continue
 		}
+		status := s.Status
+		stalled := s.LastActivityAt != nil &&
+			display.StepStalled(types.StepName(s.Name), elapsedSince(*s.LastActivityAt, now), s.QuietWarning)
+		if stalled {
+			status = "stalled"
+		}
 		rows = append(rows, activeStepRow{
 			Step:           s.Name,
-			Status:         s.Status,
-			ActiveFor:      s.activeFor(),
-			RoundActiveFor: s.roundActiveFor(),
-			LastActivity:   s.lastActivitySummary(),
+			Status:         status,
+			ActiveFor:      s.activeFor(now),
+			RoundActiveFor: s.roundActiveFor(now),
+			LastActivity:   s.lastActivitySummary(now, stalled),
 			AgentPID:       s.agentPIDString(),
 			Round:          s.roundSummary(),
 		})
@@ -395,30 +403,26 @@ func (rv runView) activeRows() []activeStepRow {
 	return rows
 }
 
-func (s stepView) activeFor() string {
+func (s stepView) activeFor(now int64) string {
 	if s.StartedAt == nil {
 		return ""
 	}
-	return formatDurationSince(*s.StartedAt)
+	return display.CompactDuration(elapsedSince(*s.StartedAt, now))
 }
 
-func (s stepView) roundActiveFor() string {
+func (s stepView) roundActiveFor(now int64) string {
 	if s.RoundStartedAt == nil {
 		return ""
 	}
-	return formatDurationSince(*s.RoundStartedAt)
+	return display.CompactDuration(elapsedSince(*s.RoundStartedAt, now))
 }
 
-func (s stepView) lastActivitySummary() string {
+func (s stepView) lastActivitySummary(now int64, stalled bool) string {
 	if s.LastActivityAt == nil {
 		return "unknown"
 	}
-	prefix := formatDurationSince(*s.LastActivityAt) + " ago"
-	secs := nowUnix() - *s.LastActivityAt
-	if secs < 0 {
-		secs = 0
-	}
-	if s.QuietWarning > 0 && time.Duration(secs)*time.Second >= s.QuietWarning {
+	prefix := display.CompactDuration(elapsedSince(*s.LastActivityAt, now)) + " ago"
+	if stalled {
 		prefix = "quiet " + prefix
 	}
 	if s.LastActivity == "" {
@@ -461,24 +465,11 @@ func (s stepView) roundSummary() string {
 }
 
 func formatDurationSince(sinceUnix int64) string {
-	secs := nowUnix() - sinceUnix
-	if secs < 0 {
-		secs = 0
-	}
-	return formatCompactDuration(time.Duration(secs) * time.Second)
+	return display.CompactDuration(elapsedSince(sinceUnix, nowUnix()))
 }
 
-func formatCompactDuration(d time.Duration) string {
-	switch {
-	case d < time.Minute:
-		return fmt.Sprintf("%ds", int(d.Seconds()))
-	case d < time.Hour:
-		return fmt.Sprintf("%dm%ds", int(d.Minutes()), int(d.Seconds())%60)
-	case d < 24*time.Hour:
-		return fmt.Sprintf("%dh%dm", int(d.Hours()), int(d.Minutes())%60)
-	default:
-		return fmt.Sprintf("%dd%dh", int(d.Hours())/24, int(d.Hours())%24)
-	}
+func elapsedSince(since, now int64) time.Duration {
+	return time.Duration(max(0, now-since)) * time.Second
 }
 
 func joinComma(parts []string) string {

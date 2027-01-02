@@ -232,12 +232,76 @@ func TestRunObjectRendersActiveStepDiagnostics(t *testing.T) {
 
 	for _, want := range []string{
 		"active_steps[1]{step,status,active_for,round_active_for,last_activity,agent_pid,round}:\n",
-		"review,fixing,20m0s,30s",
+		"review,stalled,20m0s,30s",
 		"quiet 11m0s ago: codex started pid=4242",
 		`,"4242",auto-fix 1/3`,
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("active diagnostics missing %q in:\n%s", want, out)
+		}
+	}
+}
+
+func TestRunObjectKeepsWorkingActiveStepStatus(t *testing.T) {
+	restore := nowUnix
+	nowUnix = func() int64 { return 1_000_000 }
+	defer func() { nowUnix = restore }()
+
+	started := int64(1_000_000 - 20*60)
+	last := int64(1_000_000 - 30)
+	rv := runView{
+		ID:      "run-1",
+		Branch:  "feature/x",
+		Status:  string(types.RunRunning),
+		HeadSHA: "abcdef1234567890",
+		Steps: []stepView{{
+			Name:           "review",
+			Status:         string(types.StepStatusRunning),
+			StartedAt:      &started,
+			LastActivityAt: &last,
+			QuietWarning:   10 * time.Minute,
+		}},
+	}
+	out := axiDoc(runObjectField(rv))
+	if !strings.Contains(out, "review,running,20m0s") {
+		t.Fatalf("fresh active step should retain its working status:\n%s", out)
+	}
+	if strings.Contains(out, "review,stalled,") {
+		t.Fatalf("fresh active step must not be labeled stalled:\n%s", out)
+	}
+}
+
+func TestActiveRowsUseOneClockAtQuietBoundary(t *testing.T) {
+	restore := nowUnix
+	defer func() { nowUnix = restore }()
+	last, now := int64(1000), int64(1599)
+	nowUnix = func() int64 {
+		defer func() { now++ }()
+		return now
+	}
+	rv := runView{Steps: []stepView{{
+		Name: "review", Status: "fixing", LastActivityAt: &last, QuietWarning: 10 * time.Minute,
+	}}}
+	row := rv.activeRows()[0]
+	if row.Status != "fixing" || row.LastActivity != "9m59s ago" {
+		t.Fatalf("before threshold: got %#v", row)
+	}
+	row = rv.activeRows()[0]
+	if row.Status != "stalled" || row.LastActivity != "quiet 10m0s ago" {
+		t.Fatalf("at threshold: got %#v", row)
+	}
+}
+
+func TestActiveRowsNeverMarkCIMonitorStalled(t *testing.T) {
+	last := time.Now().Add(-time.Hour).Unix()
+	for _, status := range []string{"running", "fixing"} {
+		for _, ready := range []bool{false, true} {
+			rv := runView{CIReady: ready, Steps: []stepView{{
+				Name: "ci", Status: status, LastActivityAt: &last, QuietWarning: 90 * time.Second,
+			}}}
+			if row := rv.activeRows()[0]; row.Status != status || strings.HasPrefix(row.LastActivity, "quiet ") {
+				t.Fatalf("CI ready=%v must keep %q, got %#v", ready, status, row)
+			}
 		}
 	}
 }

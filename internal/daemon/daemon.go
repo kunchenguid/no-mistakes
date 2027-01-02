@@ -1733,6 +1733,7 @@ func gateContextResult(result gatecontext.Result) ipc.GateContextResult {
 
 func runToInfo(d *db.DB, r *db.Run, steps []*db.StepResult) *ipc.RunInfo {
 	info := &ipc.RunInfo{
+		SupportsStepActivity:     true,
 		CallerRestrictionsDigest: r.CallerRestrictions.Digest(),
 		ID:                       r.ID,
 		RepoID:                   r.RepoID,

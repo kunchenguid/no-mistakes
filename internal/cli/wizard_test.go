@@ -582,7 +582,7 @@ func TestAwaitDaemonRunRegistration_ErrorsWhenNoRunAppears(t *testing.T) {
 
 	// Use a short timeout - no run will ever register because nothing
 	// triggers one.
-	err = awaitDaemonRunRegistration(context.Background(), client, "no-such-repo", "feat/missing", 200*time.Millisecond)
+	err = awaitDaemonRunRegistration(context.Background(), client, p, "no-such-repo", "feat/missing", 200*time.Millisecond)
 	if err == nil {
 		t.Fatal("expected error when no run registers within the timeout")
 	}
@@ -591,7 +591,7 @@ func TestAwaitDaemonRunRegistration_ErrorsWhenNoRunAppears(t *testing.T) {
 	}
 }
 
-func TestAwaitDaemonRunRegistration_UsesNMHomeInTimeoutError(t *testing.T) {
+func TestAwaitDaemonRunRegistration_ReportsObservationNotSharedHookFailure(t *testing.T) {
 	nmHome := makeSocketSafeTempDir(t)
 	t.Setenv("NM_HOME", nmHome)
 
@@ -614,16 +614,22 @@ func TestAwaitDaemonRunRegistration_UsesNMHomeInTimeoutError(t *testing.T) {
 	}
 	defer client.Close()
 
-	err = awaitDaemonRunRegistration(context.Background(), client, "repo123", "feat/missing", 200*time.Millisecond)
+	logPath := filepath.Join(nmHome, "repos", "repo123.git", "notify-push.log")
+	if err := os.MkdirAll(filepath.Dir(logPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const otherPushFailure = "no runnable agent found for configured agent copilot"
+	record := "[2026-12-28T08:00:00] notify-push failed for refs/heads/feat/missing (exit 1)\n" + otherPushFailure + "\n\n"
+	if err := os.WriteFile(logPath, []byte(record), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	err = awaitDaemonRunRegistration(context.Background(), client, p, "repo123", "feat/missing", 200*time.Millisecond)
 	if err == nil {
 		t.Fatal("expected timeout error")
 	}
-
-	wantLogPath := filepath.Join(nmHome, "repos", "repo123.git", "notify-push.log")
-	if !strings.Contains(err.Error(), wantLogPath) {
-		t.Fatalf("timeout error = %q, want log path %q", err.Error(), wantLogPath)
-	}
-	if strings.Contains(err.Error(), "<id>") {
-		t.Fatalf("timeout error should not contain placeholder repo id: %q", err.Error())
+	if !strings.Contains(err.Error(), `no active pipeline run was observed for "feat/missing" within 200ms`) ||
+		!strings.Contains(err.Error(), logPath) || strings.Contains(err.Error(), otherPushFailure) {
+		t.Fatalf("expected an observation timeout with log-path guidance but no shared hook failure, got %v", err)
 	}
 }

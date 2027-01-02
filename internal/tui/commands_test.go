@@ -366,7 +366,7 @@ func TestModel_Update_RerunStartedBackfillsMissingPipelineSteps(t *testing.T) {
 		t.Fatalf("review status = %s, want %s", model.steps[reviewIdx].Status, types.StepStatusPending)
 	}
 
-	plain := stripANSI(renderPipelineView(model.run, model.steps, 80, 0, 40))
+	plain := stripANSI(renderPipelineView(model.run, model.steps, 80, 0, 40, nil))
 	for _, label := range []string{"Intent", "Rebase", "Review", "Test", "Document", "Lint", "Push", "PR", "CI"} {
 		if !strings.Contains(plain, label) {
 			t.Fatalf("expected pipeline view to contain %q, got:\n%s", label, plain)

@@ -776,6 +776,41 @@ func TestRenderDriveResult_FailedHasNoSummarizeInstruction(t *testing.T) {
 	}
 }
 
+func TestRunReconciler_StepActivityDoesNotReadRun(t *testing.T) {
+	events := make(chan ipc.Event, 2)
+	source := &scriptedRunStateSource{
+		subscriptions: []scriptedSubscription{{events: events}},
+		runs: []*ipc.RunInfo{
+			{ID: "run-1", Status: types.RunRunning, StateRev: 3},
+			{ID: "run-1", Status: types.RunCompleted, StateRev: 5},
+		},
+	}
+	reconciler := newRunReconciler(source, "run-1")
+	defer reconciler.Close()
+	reconciler.heartbeatInterval = time.Hour
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	if _, err := reconciler.Next(ctx); err != nil {
+		t.Fatal(err)
+	}
+	at, step := int64(42), types.StepReview
+	events <- ipc.Event{Type: ipc.EventStepActivity, RunID: "run-1", StepName: &step, LastActivityAt: &at, StateRev: 4}
+	events <- ipc.Event{Type: ipc.EventLogChunk, RunID: "run-1"}
+	cached, err := reconciler.Next(ctx)
+	if err != nil || cached.Status != types.RunRunning {
+		t.Fatalf("heartbeat followed by log should reuse the running snapshot, got %#v, %v", cached, err)
+	}
+	events <- ipc.Event{Type: ipc.EventRunCompleted, RunID: "run-1", StateRev: 5}
+	after, err := reconciler.Next(ctx)
+	if err != nil || after.Status != types.RunCompleted {
+		t.Fatalf("real transition should refresh the snapshot, got %#v, %v", after, err)
+	}
+	if got := strings.Join(source.operations, ","); got != "subscribe,reconcile,reconcile" {
+		t.Fatalf("operations = %s, want exactly one extra read for the transition", got)
+	}
+}
+
 // A stream gap is state-bearing for the reconciler: it forces exactly one
 // authoritative read, which is how a transition the daemon had to coalesce
 // away reaches AXI. Subscribe-first behaviour and the single-read budget are

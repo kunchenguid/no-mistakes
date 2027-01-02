@@ -220,7 +220,7 @@ func TestStepActivity(t *testing.T) {
 		t.Fatalf("start step: %v", err)
 	}
 	pid := 12345
-	if err := d.SetStepAgentActivity(step.ID, "codex started pid=12345", &pid); err != nil {
+	if _, err := d.SetStepAgentActivity(step.ID, "codex started pid=12345", &pid); err != nil {
 		t.Fatalf("set agent activity: %v", err)
 	}
 	got, _ := d.GetStepResult(step.ID)
@@ -231,7 +231,7 @@ func TestStepActivity(t *testing.T) {
 		t.Fatalf("last_activity = %v, want codex start", got.LastActivity)
 	}
 
-	if err := d.TouchStepActivity(step.ID, "log: still working"); err != nil {
+	if _, err := d.TouchStepActivity(step.ID, "log: still working"); err != nil {
 		t.Fatalf("touch activity: %v", err)
 	}
 	got, _ = d.GetStepResult(step.ID)
@@ -242,7 +242,7 @@ func TestStepActivity(t *testing.T) {
 		t.Fatalf("last_activity = %v, want log activity", got.LastActivity)
 	}
 
-	if err := d.SetStepAgentActivity(step.ID, "codex exited pid=12345 status=success", nil); err != nil {
+	if _, err := d.SetStepAgentActivity(step.ID, "codex exited pid=12345 status=success", nil); err != nil {
 		t.Fatalf("clear agent activity: %v", err)
 	}
 	got, _ = d.GetStepResult(step.ID)

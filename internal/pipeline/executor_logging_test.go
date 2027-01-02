@@ -222,6 +222,130 @@ func TestExecutor_AgentLifecycleLoggedAndClearsPID(t *testing.T) {
 	}
 }
 
+type activityLifecycleTestAgent struct{}
+
+func (activityLifecycleTestAgent) Name() string { return "codex" }
+
+func (activityLifecycleTestAgent) Run(_ context.Context, opts agent.RunOpts) (*agent.Result, error) {
+	if opts.OnLifecycle != nil {
+		opts.OnLifecycle(agent.LifecycleEvent{Agent: "codex", Phase: agent.LifecyclePhaseStart, PID: 4242, Message: "codex started pid=4242"})
+		opts.OnLifecycle(agent.LifecycleEvent{Agent: "codex", Phase: agent.LifecyclePhaseActivity, Message: "codex producing output"})
+		opts.OnLifecycle(agent.LifecycleEvent{Agent: "codex", Phase: agent.LifecyclePhaseExit, PID: 4242, Message: "codex exited pid=4242 status=success"})
+	}
+	return &agent.Result{Text: "ok"}, nil
+}
+
+func (activityLifecycleTestAgent) Close() error { return nil }
+
+func TestExecutor_EmitsPersistedStepActivityEvents(t *testing.T) {
+	database, p, run, repo := setupTest(t)
+	workDir := t.TempDir()
+
+	step := &adaptiveCallStep{
+		name: types.StepReview,
+		fn: func(sctx *StepContext) (*StepOutcome, error) {
+			if _, err := sctx.Agent.Run(sctx.Ctx, agent.RunOpts{Prompt: "work", CWD: sctx.WorkDir}); err != nil {
+				t.Fatalf("agent run: %v", err)
+			}
+			sctx.LogChunk("first chunk\n")
+			sctx.LogChunk("second chunk\n")
+			return &StepOutcome{ExitCode: 0}, nil
+		},
+	}
+
+	var sawStart bool
+	activity := make(map[int64]bool)
+	onEvent := func(e ipc.Event) {
+		if e.Type != ipc.EventStepActivity && e.Type != ipc.EventStepStarted {
+			return
+		}
+		if e.StepName == nil || *e.StepName != types.StepReview || e.RunID != run.ID || e.LastActivityAt == nil {
+			t.Fatalf("missing Review activity in published event: %#v", e)
+		}
+		steps, err := database.GetStepsByRun(run.ID)
+		if err != nil || len(steps) != 1 || steps[0].LastActivityAt == nil || *steps[0].LastActivityAt != *e.LastActivityAt {
+			t.Fatalf("activity event does not reflect persisted Review time: %#v, steps %v, err %v", e, steps, err)
+		}
+		if e.Type == ipc.EventStepStarted {
+			sawStart = true
+		} else {
+			at := *e.LastActivityAt
+			if activity[at] {
+				t.Fatalf("multiple activity events for persisted second %d", at)
+			}
+			activity[at] = true
+		}
+	}
+
+	exec := NewExecutor(database, p, nil, activityLifecycleTestAgent{}, []Step{step}, onEvent)
+	if err := exec.Execute(context.Background(), run, repo, workDir); err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+	if !sawStart || len(activity) == 0 {
+		t.Fatalf("expected a step start and live activity; start=%v, timestamps=%v", sawStart, activity)
+	}
+}
+
+func TestExecutor_CIRecordsActivityWithoutPublishingHeartbeats(t *testing.T) {
+	database, p, run, repo := setupTest(t)
+	step := &adaptiveCallStep{
+		name: types.StepCI,
+		fn: func(sctx *StepContext) (*StepOutcome, error) {
+			if _, err := sctx.Agent.Run(sctx.Ctx, agent.RunOpts{Prompt: "repair", CWD: sctx.WorkDir}); err != nil {
+				t.Fatalf("agent run: %v", err)
+			}
+			steps, err := database.GetStepsByRun(run.ID)
+			if err != nil || len(steps) != 1 || steps[0].LastActivityAt == nil || steps[0].LastActivity == nil ||
+				!strings.Contains(*steps[0].LastActivity, "codex exited pid=4242") || steps[0].AgentPID != nil {
+				t.Fatalf("CI agent exit activity was not persisted: %v, err=%v", steps, err)
+			}
+			sctx.LogChunk("repair finished\n")
+			steps, err = database.GetStepsByRun(run.ID)
+			if err != nil || len(steps) != 1 || steps[0].LastActivityAt == nil || steps[0].LastActivity == nil ||
+				*steps[0].LastActivity != "log: repair finished" {
+				t.Fatalf("CI log activity was not persisted: %v, err=%v", steps, err)
+			}
+			return &StepOutcome{ExitCode: 0}, nil
+		},
+	}
+	var transitions []ipc.EventType
+	exec := NewExecutor(database, p, nil, activityLifecycleTestAgent{}, []Step{step}, func(e ipc.Event) {
+		if e.Type == ipc.EventStepActivity {
+			t.Fatalf("CI must not publish heartbeat-only events: %#v", e)
+		}
+		if e.Type == ipc.EventStepStarted || e.Type == ipc.EventStepCompleted {
+			if e.StepName == nil || *e.StepName != types.StepCI || e.LastActivityAt == nil {
+				t.Fatalf("expected timestamped CI transition: %#v", e)
+			}
+			transitions = append(transitions, e.Type)
+		}
+	})
+	if err := exec.Execute(context.Background(), run, repo, t.TempDir()); err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+	if len(transitions) != 2 || transitions[0] != ipc.EventStepStarted || transitions[1] != ipc.EventStepCompleted {
+		t.Fatalf("expected CI start and completion, got %v", transitions)
+	}
+}
+
+func TestExecutor_ActivityPublisherDeliversEachNewSecond(t *testing.T) {
+	database, p, run, repo := setupTest(t)
+	var emitted []int64
+	exec := NewExecutor(database, p, nil, nil, nil, func(e ipc.Event) {
+		if e.Type != ipc.EventStepActivity || e.LastActivityAt == nil {
+			t.Fatalf("invalid activity event: %#v", e)
+		}
+		emitted = append(emitted, *e.LastActivityAt)
+	})
+	publish := exec.stepActivityPublisher(run, repo, types.StepReview)
+	for _, at := range []int64{10, 10, 11, 10, 11, 12} {
+		publish(at)
+	}
+	if fmt.Sprint(emitted) != "[10 11 12]" {
+		t.Fatalf("want one event for each new second, got %v", emitted)
+	}
+}
+
 func TestExecutor_LogVsLogChunk(t *testing.T) {
 	database, p, run, repo := setupTest(t)
 	workDir := t.TempDir()

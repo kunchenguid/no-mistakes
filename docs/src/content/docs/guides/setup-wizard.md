@@ -5,13 +5,12 @@ description: What bare `no-mistakes` does when there's no active run on the curr
 
 When you run `no-mistakes` with no arguments and there is no active run on the
 current branch, `no-mistakes` can walk you through creating a branch,
-committing local changes, and pushing through the gate, then attach if the
-daemon registers the new run. This is the setup wizard.
+committing local changes, and pushing through the gate before looking for an
+active run to attach to. This is the setup wizard.
 
 The point of the wizard is to make bare `no-mistakes` a useful starting
 command, not just an attach command. If you have local work but no run yet, the
-wizard helps turn that state into branch -> commit -> push -> attach when the
-daemon registers the new run.
+wizard helps turn that state into branch -> commit -> push -> attach.
 
 The wizard kicks in when:
 
@@ -39,9 +38,9 @@ flowchart TD
   interactive -- "yes" --> branch["Branch step if needed"]
   branch --> commit["Commit step if needed"]
   commit --> push["Push step"]
-  push --> registered{"Run registered?"}
-  registered -- "yes" --> tui["Attach to new run"]
-  registered -- "no" --> error["Show notify-push error"]
+  push -- "success" --> observed{"Active run observed?"}
+  observed -- "yes" --> tui["Continue to attach"]
+  observed -- "no" --> error["Report observation timeout"]
 ```
 
 ## Steps
@@ -72,7 +71,7 @@ Always shown. Asks whether to push the current branch to the `no-mistakes` gate.
 - Press `y` to push.
 - Press `n` to stop.
 
-If the push succeeds, the interactive wizard stays visible in a brief `waiting for run…` state while the daemon registers the new run, then hands off to the main TUI and attaches. If no run appears in time, the wizard exits with an error instead of silently falling through, and points you at the gate's `notify-push.log` for hook diagnostics.
+After a successful push, the visible wizard shows `waiting for run…` while it looks for an active run on the target branch; the headless path looks for one after the wizard returns. A timeout reports that no active run was observed, not that the push or registration failed. It points to the gate's [`notify-push.log`](/no-mistakes/guides/troubleshooting/#check-the-receive-hooks) for manual inspection and does not quote or attribute entries from that shared log to the current push.
 
 The goal is to keep the setup path short. If you already have a branch, it does
 not ask for one. If everything is already committed, it skips straight to push.

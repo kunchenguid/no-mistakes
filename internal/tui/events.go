@@ -11,7 +11,7 @@ import (
 // applyEvent applies one stream frame and reports whether the model must read
 // authoritative state.
 //
-// A stream gap means the daemon coalesced at least one state transition away
+// A stream gap means the daemon coalesced at least one state or progress frame
 // under buffer pressure; the only correct response is one authoritative read,
 // because the lost payload is unknowable from the stream.
 //
@@ -94,8 +94,13 @@ func (m *Model) applyEvent(event ipc.Event) bool {
 		m.err = nil
 		m.syntheticSteps = false
 		if event.StepName != nil {
-			m.updateStepStatus(*event.StepName, types.StepStatusRunning)
+			m.updateStepStatus(event, types.StepStatusRunning)
 			m.stepStartTimes[*event.StepName] = time.Now()
+		}
+
+	case ipc.EventStepActivity:
+		if event.RunID == m.runID && event.StepName != nil && event.LastActivityAt != nil {
+			m.noteStepActivity(*event.StepName, *event.LastActivityAt)
 		}
 
 	case ipc.EventStepCompleted:
@@ -103,7 +108,7 @@ func (m *Model) applyEvent(event ipc.Event) bool {
 		m.syntheticSteps = false
 		m.flushPartialLog()
 		if event.StepName != nil && event.Status != nil {
-			m.updateStepStatus(*event.StepName, types.StepStatus(*event.Status))
+			m.updateStepStatus(event, types.StepStatus(*event.Status))
 		}
 		if event.StepName != nil && event.Error != nil {
 			m.setStepError(*event.StepName, event.Error)
@@ -214,8 +219,28 @@ func (m *Model) applySnapshot(run *ipc.RunInfo) bool {
 		return false
 	}
 	m.err = nil
-	m.stateRev = run.StateRev
+	sameRun := m.run != nil && run.ID == m.run.ID
+	if !sameRun {
+		m.observedActivity = make(map[types.StepName]int64)
+	}
 	steps := normalizePipelineSteps(run.ID, run.Status, run.Steps)
+	if sameRun && !run.Status.Terminal() {
+		for i := range steps {
+			for _, old := range m.steps {
+				preserveStepActivity(&steps[i], old)
+			}
+			if activeStepStatus(steps[i].Status) {
+				if at, ok := m.observedActivity[steps[i].StepName]; ok && (steps[i].LastActivityAt == nil || at > *steps[i].LastActivityAt) {
+					t := at
+					steps[i].LastActivityAt = &t
+				}
+			}
+		}
+	}
+	if run.Status.Terminal() {
+		m.observedActivity = make(map[types.StepName]int64)
+	}
+	m.stateRev = run.StateRev
 	findings := make(map[types.StepName]string, len(steps))
 	for _, step := range steps {
 		if step.FindingsJSON != nil && *step.FindingsJSON != "" {
@@ -335,10 +360,36 @@ func (m Model) reviewRetryError() error {
 	return m.reviewDiffErr
 }
 
-func (m *Model) updateStepStatus(name types.StepName, status types.StepStatus) {
+func preserveStepActivity(step *ipc.StepResultInfo, old ipc.StepResultInfo) {
+	if activeStepStatus(step.Status) && step.ID != "" && step.ID == old.ID && step.StepName == old.StepName &&
+		step.Status == old.Status && step.RoundCount == old.RoundCount &&
+		step.RoundStartedAt != nil && old.RoundStartedAt != nil && *step.RoundStartedAt == *old.RoundStartedAt &&
+		old.LastActivityAt != nil && (step.LastActivityAt == nil || *old.LastActivityAt > *step.LastActivityAt) {
+		step.LastActivityAt = old.LastActivityAt
+	}
+}
+
+func (m *Model) updateStepStatus(event ipc.Event, status types.StepStatus) {
+	name := *event.StepName
 	for i := range m.steps {
 		if m.steps[i].StepName == name {
-			m.steps[i].Status = status
+			step := &m.steps[i]
+			old := *step
+			step.Status = status
+			step.LastActivityAt = event.LastActivityAt
+			if activeStepStatus(status) {
+				if at, ok := m.observedActivity[name]; ok && (step.LastActivityAt == nil || at > *step.LastActivityAt) {
+					t := at
+					step.LastActivityAt = &t
+				}
+				step.RoundStartedAt = nil
+				if event.StepResultID != "" && event.RoundCount != nil {
+					step.ID = event.StepResultID
+					step.RoundCount = *event.RoundCount
+					step.RoundStartedAt = event.RoundStartedAt
+					preserveStepActivity(step, old)
+				}
+			}
 			if status != types.StepStatusAwaitingApproval && status != types.StepStatusFixReview {
 				delete(m.yoloAnswered, name)
 			}
@@ -348,6 +399,34 @@ func (m *Model) updateStepStatus(name types.StepName, status types.StepStatus) {
 			return
 		}
 	}
+}
+
+func (m *Model) setStepActivity(name types.StepName, at int64) {
+	for i := range m.steps {
+		if m.steps[i].StepName != name {
+			continue
+		}
+		if !activeStepStatus(m.steps[i].Status) || (m.steps[i].LastActivityAt != nil && *m.steps[i].LastActivityAt > at) {
+			return
+		}
+		m.steps[i].LastActivityAt = &at
+		return
+	}
+}
+
+// noteStepActivity records progress even before the matching active step row
+// reaches the model. A stream gap can hide a transition (or introduce a gate
+// row) while a heartbeat for the new execution is already arriving; retaining
+// the newest clock lets the following snapshot or transition consume it
+// instead of losing it.
+func (m *Model) noteStepActivity(name types.StepName, at int64) {
+	if m.observedActivity == nil {
+		m.observedActivity = make(map[types.StepName]int64)
+	}
+	if at > m.observedActivity[name] {
+		m.observedActivity[name] = at
+	}
+	m.setStepActivity(name, at)
 }
 
 func (m Model) hasStep(name types.StepName) bool {

@@ -309,7 +309,7 @@ func TestPipelineView_LongErrorTruncated(t *testing.T) {
 	run.Steps[1].Error = &longError
 
 	boxWidth := 80
-	result := renderPipelineView(run, run.Steps, boxWidth, 0, 40)
+	result := renderPipelineView(run, run.Steps, boxWidth, 0, 40, nil)
 	plain := stripANSI(result)
 
 	// No line in the pipeline box should exceed the box width.
@@ -336,7 +336,7 @@ func TestPipelineView_LongBranchTruncated(t *testing.T) {
 	run.Branch = longBranch
 
 	boxWidth := 80
-	result := renderPipelineView(run, run.Steps, boxWidth, 0, 40)
+	result := renderPipelineView(run, run.Steps, boxWidth, 0, 40, nil)
 	plain := stripANSI(result)
 
 	// No line should exceed the box width.
@@ -363,7 +363,7 @@ func TestPipelineView_ShortErrorNotTruncated(t *testing.T) {
 	run.Steps[1].Status = types.StepStatusFailed
 	run.Steps[1].Error = &shortError
 
-	result := renderPipelineView(run, run.Steps, 80, 0, 40)
+	result := renderPipelineView(run, run.Steps, 80, 0, 40, nil)
 	plain := stripANSI(result)
 
 	// Short error should appear in full.
@@ -504,7 +504,7 @@ func TestRenderPipelineView_RunStatusColoredBlue(t *testing.T) {
 		{StepName: types.StepReview, Status: types.StepStatusRunning},
 		{StepName: types.StepTest, Status: types.StepStatusPending},
 	}
-	view := renderPipelineView(run, steps, 80, 0, 40)
+	view := renderPipelineView(run, steps, 80, 0, 40, nil)
 
 	// The run status should stand out as the primary signal in the header.
 	blueStyle := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(ansiBlue))
@@ -521,7 +521,7 @@ func TestRenderPipelineView_RunStatusColoredGreen(t *testing.T) {
 		{StepName: types.StepReview, Status: types.StepStatusCompleted},
 		{StepName: types.StepTest, Status: types.StepStatusCompleted},
 	}
-	view := renderPipelineView(run, steps, 80, 0, 40)
+	view := renderPipelineView(run, steps, 80, 0, 40, nil)
 
 	greenStyle := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(ansiGreen))
 	greenCompleted := greenStyle.Render("completed")
@@ -532,7 +532,7 @@ func TestRenderPipelineView_RunStatusColoredGreen(t *testing.T) {
 
 func TestRenderPipelineView_BranchStyledDim(t *testing.T) {
 	run := testRun()
-	view := renderPipelineView(run, run.Steps, 80, 0, 40)
+	view := renderPipelineView(run, run.Steps, 80, 0, 40, nil)
 
 	dimStyle := lipgloss.NewStyle().Foreground(lipgloss.Color(ansiBrightBlack))
 	dimBranch := dimStyle.Render(run.Branch)
@@ -551,7 +551,7 @@ func TestRenderPipelineView_HidesStepProgress(t *testing.T) {
 		{StepName: types.StepPush, Status: types.StepStatusPending},
 		{StepName: types.StepPR, Status: types.StepStatusPending},
 	}
-	view := renderPipelineView(run, steps, 80, 0, 40)
+	view := renderPipelineView(run, steps, 80, 0, 40, nil)
 	plain := stripANSI(view)
 
 	if strings.Contains(plain, "2/5") {
@@ -565,7 +565,7 @@ func TestPipelineView_LongBranchKeepsStatusVisible(t *testing.T) {
 	run := testRun()
 	run.Branch = longBranch
 
-	result := stripANSI(renderPipelineView(run, run.Steps, 40, 0, 40))
+	result := stripANSI(renderPipelineView(run, run.Steps, 40, 0, 40, nil))
 	if !strings.Contains(result, "running") {
 		t.Fatalf("expected running status to remain visible when branch is truncated, got:\n%s", result)
 	}

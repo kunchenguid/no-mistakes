@@ -17,7 +17,7 @@ func TestRenderPipelineView_WrappedInBox(t *testing.T) {
 	run.Steps[0].DurationMS = ptr(int64(1200))
 	run.Steps[1].Status = types.StepStatusRunning
 
-	out := stripANSI(renderPipelineView(run, run.Steps, 80, 0, 40))
+	out := stripANSI(renderPipelineView(run, run.Steps, 80, 0, 40, nil))
 	// Pipeline view should be wrapped in a box with rounded corners.
 	if !strings.Contains(out, "╭") || !strings.Contains(out, "╯") {
 		t.Error("expected pipeline view to be wrapped in a box with rounded corners")
@@ -516,7 +516,7 @@ func TestRenderPipelineView_StatusSuffixDim(t *testing.T) {
 	run := testRun()
 	run.Steps[1].Status = types.StepStatusAwaitingApproval
 
-	got := renderPipelineView(run, run.Steps, 80, 0, 40)
+	got := renderPipelineView(run, run.Steps, 80, 0, 40, nil)
 
 	// The suffix text "- awaiting approval" should be styled dim (contain ANSI codes).
 	// When stripped, the text should be present; in the raw output, it should be wrapped
@@ -536,7 +536,7 @@ func TestRenderPipelineView_FailedErrorDim(t *testing.T) {
 	run.Steps[2].Status = types.StepStatusFailed
 	run.Steps[2].Error = &errMsg
 
-	got := renderPipelineView(run, run.Steps, 80, 0, 40)
+	got := renderPipelineView(run, run.Steps, 80, 0, 40, nil)
 
 	dimStyle := lipgloss.NewStyle().Foreground(lipgloss.Color(ansiBrightBlack))
 	styledSuffix := dimStyle.Render("- " + errMsg)

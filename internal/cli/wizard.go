@@ -311,25 +311,20 @@ type discardWriter struct{}
 
 func (discardWriter) Write(p []byte) (int, error) { return len(p), nil }
 
-// awaitDaemonRunRegistration waits for the daemon to register a run for
-// the given branch. A missing run within the timeout is treated as a
-// failure: if the push completed but no run exists, the gate hook
-// probably didn't fire (e.g. core.hookspath poisoning from husky, see
-// issue #122) or the daemon isn't receiving events. Surfacing this as an
-// error prevents the wizard from silently declaring success.
-func awaitDaemonRunRegistration(ctx context.Context, client *ipc.Client, repoID, branch string, timeout time.Duration) error {
+func awaitDaemonRunRegistration(ctx context.Context, client *ipc.Client, p *paths.Paths, repoID, branch string, timeout time.Duration) error {
 	run, err := waitForActiveRun(ctx, client, repoID, branch, timeout)
 	if err != nil {
 		return err
 	}
 	if run == nil {
-		logPath := filepath.Join("~/.no-mistakes", "repos", repoID+".git", "notify-push.log")
-		if p, pathErr := paths.New(); pathErr == nil {
-			logPath = filepath.Join(p.RepoDir(repoID), "notify-push.log")
-		}
-		return fmt.Errorf("daemon did not register a pipeline run for %q within %s - the gate hook may not have fired (check %s and that the daemon is running)", branch, timeout, logPath)
+		return runObservationTimeout(p, repoID, branch, timeout)
 	}
 	return nil
+}
+
+func runObservationTimeout(p *paths.Paths, repoID, branch string, timeout time.Duration) error {
+	return fmt.Errorf("no active pipeline run was observed for %q within %s (check %s and that the daemon is running)",
+		branch, timeout, filepath.Join(p.RepoDir(repoID), "notify-push.log"))
 }
 
 // waitForActiveRun polls the daemon until an active run appears for the given

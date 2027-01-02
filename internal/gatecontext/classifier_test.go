@@ -119,7 +119,7 @@ func TestInspectorUsesAuthenticatedProcessAncestryAfterCWDChange(t *testing.T) {
 		t.Fatalf("start step: %v", err)
 	}
 	agentPID := 4100
-	if err := f.d.SetStepAgentActivity(step.ID, "started", &agentPID); err != nil {
+	if _, err := f.d.SetStepAgentActivity(step.ID, "started", &agentPID); err != nil {
 		t.Fatalf("set agent pid: %v", err)
 	}
 	parents := map[int]int{4300: 4200, 4200: agentPID, agentPID: 1}

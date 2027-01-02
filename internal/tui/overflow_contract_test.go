@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/kunchenguid/no-mistakes/internal/branchsync"
 	"github.com/kunchenguid/no-mistakes/internal/ipc"
 	"github.com/kunchenguid/no-mistakes/internal/types"
 )
@@ -76,8 +77,8 @@ func reconciledFrom(t *testing.T, cmd tea.Cmd) runReconciledMsg {
 func TestTUIOverflow_GreenTitleClearsFromAuthoritativeSnapshot(t *testing.T) {
 	m := ciRunningModel(true)
 	m.stateRev = 10
-	if !strings.Contains(m.terminalTitle(), "Checks passed") {
-		t.Fatalf("precondition: title = %q, want the green state", m.terminalTitle())
+	if !strings.Contains(m.terminalTitle(nil), "Checks passed") {
+		t.Fatalf("precondition: title = %q, want the green state", m.terminalTitle(nil))
 	}
 
 	m.reconcile = func(context.Context) (*ipc.RunInfo, error) {
@@ -94,7 +95,7 @@ func TestTUIOverflow_GreenTitleClearsFromAuthoritativeSnapshot(t *testing.T) {
 	updated, _ = m.Update(reconciledFrom(t, cmd))
 	m = updated.(Model)
 
-	if got := m.terminalTitle(); strings.Contains(got, "Checks passed") {
+	if got := m.terminalTitle(nil); strings.Contains(got, "Checks passed") {
 		t.Fatalf("title = %q, want the green state cleared by the snapshot", got)
 	}
 	if m.stateRev != 42 {
@@ -161,8 +162,8 @@ func TestTUIOverflow_StaleSnapshotSchedulesFollowUp(t *testing.T) {
 	if m.stateRev != 21 || m.run.CIReady {
 		t.Fatalf("authoritative state = rev %d, ready %t; want rev 21, ready false", m.stateRev, m.run.CIReady)
 	}
-	if strings.Contains(m.terminalTitle(), "Checks passed") {
-		t.Fatalf("stale success title survived follow-up: %q", m.terminalTitle())
+	if strings.Contains(m.terminalTitle(nil), "Checks passed") {
+		t.Fatalf("stale success title survived follow-up: %q", m.terminalTitle(nil))
 	}
 }
 
@@ -460,6 +461,34 @@ func TestTUIOverflow_ReconciliationRequestsCoalesce(t *testing.T) {
 	}
 	if follow == nil {
 		t.Fatal("the deferred follow-up reconciliation was never issued")
+	}
+}
+
+func TestTUICachedSyncIgnoresOutputFrames(t *testing.T) {
+	m := ciRunningModel(false)
+	m.syncService = &branchsync.Service{WorkDir: t.TempDir()}
+	m.branchSync = &branchsync.State{}
+	at, step, content := int64(42), types.StepCI, "agent output\n"
+	event := ipc.Event{Type: ipc.EventStepActivity, StepName: &step, LastActivityAt: &at, StateRev: 1}
+	updated, _ := m.Update(eventMsg{event: event, subscriptionID: m.subscriptionID})
+	m = updated.(Model)
+	if m.branchSync == nil {
+		t.Fatalf("%s must not invalidate the cached branch-sync state", event.Type)
+	}
+	updated, _ = m.Update(eventMsg{
+		event: ipc.Event{Type: ipc.EventLogChunk, StepName: &step, Content: &content}, subscriptionID: m.subscriptionID,
+	})
+	m = updated.(Model)
+	if m.branchSync != nil {
+		t.Fatal("a log frame must still refresh cached branch sync")
+	}
+	// Restore the cached state for the transition check below.
+	m.branchSync = &branchsync.State{}
+	updated, _ = m.Update(eventMsg{
+		event: ipc.Event{Type: ipc.EventRunUpdated, StateRev: 2}, subscriptionID: m.subscriptionID,
+	})
+	if updated.(Model).branchSync != nil {
+		t.Fatal("a run state transition should still refresh cached branch sync")
 	}
 }
 
@@ -1035,7 +1064,8 @@ func TestTUIOverflow_LateDiffFailureAfterGateLeavesIsIgnored(t *testing.T) {
 	m.drainDiffFetches()
 	requestID := m.stepDiffRequestID[types.StepReview]
 
-	m.updateStepStatus(types.StepReview, types.StepStatusCompleted)
+	name := types.StepReview
+	m.updateStepStatus(ipc.Event{StepName: &name}, types.StepStatusCompleted)
 	updated, _ := m.Update(stepDiffMsg{
 		step: types.StepReview, err: fmt.Errorf("daemon gone"),
 		requestID: requestID, subscriptionID: m.subscriptionID,

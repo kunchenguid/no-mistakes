@@ -542,22 +542,24 @@ func (d *DB) SetStepValidationStamp(id string, stamp *string) error {
 
 // TouchStepActivity records the latest meaningful activity for an active step
 // without changing its status or current agent pid.
-func (d *DB) TouchStepActivity(id string, text string) error {
-	_, err := d.sql.Exec(`UPDATE step_results SET last_activity_at = ?, last_activity = ? WHERE id = ?`, now(), text, id)
+func (d *DB) TouchStepActivity(id string, text string) (int64, error) {
+	at := now()
+	_, err := d.sql.Exec(`UPDATE step_results SET last_activity_at = ?, last_activity = ? WHERE id = ?`, at, text, id)
 	if err != nil {
-		return fmt.Errorf("touch step activity: %w", err)
+		return 0, fmt.Errorf("touch step activity: %w", err)
 	}
-	return nil
+	return at, nil
 }
 
 // SetStepAgentActivity records an agent lifecycle activity and replaces the
 // active agent pid. Passing nil clears the pid after the process exits.
-func (d *DB) SetStepAgentActivity(id string, text string, agentPID *int) error {
-	_, err := d.sql.Exec(`UPDATE step_results SET last_activity_at = ?, last_activity = ?, agent_pid = ? WHERE id = ?`, now(), text, agentPID, id)
+func (d *DB) SetStepAgentActivity(id string, text string, agentPID *int) (int64, error) {
+	at := now()
+	_, err := d.sql.Exec(`UPDATE step_results SET last_activity_at = ?, last_activity = ?, agent_pid = ? WHERE id = ?`, at, text, agentPID, id)
 	if err != nil {
-		return fmt.Errorf("set step agent activity: %w", err)
+		return 0, fmt.Errorf("set step agent activity: %w", err)
 	}
-	return nil
+	return at, nil
 }
 
 // SetStepDuration sets the execution-only duration on a step result.

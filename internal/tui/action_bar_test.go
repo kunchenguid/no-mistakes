@@ -86,7 +86,7 @@ func TestActionBar_IncludesAwaitingLabel(t *testing.T) {
 	}
 
 	// It should NOT be inside the pipeline box.
-	pipelineOut := stripANSI(renderPipelineView(run, run.Steps, 80, 0, 40))
+	pipelineOut := stripANSI(renderPipelineView(run, run.Steps, 80, 0, 40, nil))
 	if strings.Contains(pipelineOut, "a approve") {
 		t.Error("approve action should not be inside the pipeline box")
 	}

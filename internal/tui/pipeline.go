@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/charmbracelet/lipgloss"
+	"github.com/kunchenguid/no-mistakes/internal/display"
 	"github.com/kunchenguid/no-mistakes/internal/ipc"
 	"github.com/kunchenguid/no-mistakes/internal/types"
 )
@@ -117,7 +118,7 @@ func formatDuration(ms int64) string {
 
 // renderPipelineView renders the step list with status indicators inside a boxed section.
 // When height < 30, connector lines between steps are suppressed to save vertical space.
-func renderPipelineView(run *ipc.RunInfo, steps []ipc.StepResultInfo, width int, spinnerFrame int, height int) string {
+func renderPipelineView(run *ipc.RunInfo, steps []ipc.StepResultInfo, width int, spinnerFrame int, height int, stalls map[types.StepName]time.Duration) string {
 	if run == nil {
 		return "No active run."
 	}
@@ -150,16 +151,55 @@ func renderPipelineView(run *ipc.RunInfo, steps []ipc.StepResultInfo, width int,
 	for i, step := range steps {
 		icon := stepStatusIndicator(step.Status, spinnerFrame)
 		style := stepStatusStyle(step.Status)
+		age, stalled := stalls[step.StepName]
+		if stalled {
+			icon = "⚠"
+			style = lipgloss.NewStyle().Foreground(lipgloss.Color(ansiYellow))
+		}
 		label := stepLabel(step.StepName)
 		if step.WorkScope == ipc.WorkScopeDocumentLintHousekeeping {
 			label = "Document + Lint housekeeping"
 		}
 
 		line := style.Render(icon) + " " + label
-
-		// Add duration if completed.
+		fixedCount, fixedLabel := "", ""
+		if step.ReportedFindings > 0 && (step.FixedFindings > 0 || step.Status == types.StepStatusFixing) {
+			fixedCount = fmt.Sprintf("%d/%d", step.FixedFindings, step.ReportedFindings)
+			fixedLabel = fixedCount + " fixed"
+		}
+		duration := ""
 		if step.DurationMS != nil {
-			line += "  " + dimStyle.Render(formatDuration(*step.DurationMS))
+			duration = "  " + dimStyle.Render(formatDuration(*step.DurationMS))
+		}
+		if stalled {
+			const stallLabel = " - stalled"
+			leftWidth := contentWidth
+			if fixedLabel != "" {
+				if lipgloss.Width(line)+len(stallLabel)+1+len(fixedLabel) > contentWidth {
+					fixedLabel = fixedCount
+				}
+				minLineWidth := lipgloss.Width(icon) + 1 + min(2, lipgloss.Width(label))
+				if minLineWidth+len(stallLabel)+1+len(fixedLabel) <= contentWidth {
+					leftWidth -= len(fixedLabel) + 1
+				} else {
+					fixedLabel = ""
+				}
+			}
+			if lipgloss.Width(line)+len(stallLabel) > leftWidth {
+				label, _ = cutText(label, leftWidth-lipgloss.Width(icon)-1-len(stallLabel))
+				line = style.Render(icon) + " " + label
+			}
+			suffix := stallLabel
+			ageLabel := " " + display.CompactDuration(age)
+			if lipgloss.Width(line)+len(suffix)+len(ageLabel) <= leftWidth {
+				suffix += ageLabel
+			}
+			if lipgloss.Width(line)+len(suffix)+lipgloss.Width(duration) <= leftWidth {
+				line += duration
+			}
+			line += style.Render(suffix)
+		} else {
+			line += duration
 		}
 
 		// Add status suffix for non-obvious states (dim per Typography Scale "Meta").
@@ -177,9 +217,8 @@ func renderPipelineView(run *ipc.RunInfo, steps []ipc.StepResultInfo, width int,
 				line += " " + dimStyle.Render(errText)
 			}
 		}
-		if step.ReportedFindings > 0 && (step.FixedFindings > 0 || step.Status == types.StepStatusFixing) {
-			fixedLabel := dimStyle.Render(fmt.Sprintf("%d/%d fixed", step.FixedFindings, step.ReportedFindings))
-			line = appendRightLabel(line, fixedLabel, contentWidth)
+		if fixedLabel != "" {
+			line = appendRightLabel(line, dimStyle.Render(fixedLabel), contentWidth)
 		}
 
 		b.WriteString(line)

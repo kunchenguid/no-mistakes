@@ -717,7 +717,7 @@ Legacy alias: `babysit_timeout`.
 
 ### step_quiet_warning
 
-How long a running or fixing step can go without recorded step-log or native-agent lifecycle activity before AXI status marks the step as quiet.
+How long a running or fixing step can go without recorded activity (step logs or native-agent lifecycle events) before status surfaces report it as stalled. This does not apply to the CI monitor, which can intentionally wait for checks or a merge.
 
 |         |                        |
 | ------- | ---------------------- |
@@ -727,10 +727,9 @@ How long a running or fixing step can go without recorded step-log or native-age
 Accepts any positive Go `time.ParseDuration` string: `30s`, `5m`, `1h`, etc.
 Non-positive values are ignored and keep the default.
 
-This is observability only.
-It does not cancel the step, change auto-fix behavior, or mark the run failed.
-AXI renders the quiet signal in the `active_steps` table as part of `last_activity`, for example `quiet 12m3s ago: codex started pid=4242`.
-For older active runs that do not yet have activity rows, AXI falls back to the step log file's modification time.
+This is an observability signal: it does not cancel the step, change auto-fix behavior, or mark the run failed.
+Fresh activity clears the warning.
+See how [`axi status`](/no-mistakes/reference/cli/#no-mistakes-axi-status) and the [TUI pipeline box](/no-mistakes/guides/tui/#pipeline-box) display it.
 
 ### agent_crash_retries
 

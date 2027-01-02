@@ -3,6 +3,7 @@ package tui
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/kunchenguid/no-mistakes/internal/ipc"
@@ -37,7 +38,8 @@ func (m Model) View() string {
 	if !useResponsiveLayout && (m.showHelp || hasCI) && (pipelineHeight == 0 || pipelineHeight >= 30) {
 		pipelineHeight = cappedPipelineHeight
 	}
-	pipelineView := renderPipelineView(m.run, pipelineSteps, leftWidth, m.spinnerFrame, pipelineHeight)
+	stalled := m.stalledSteps(time.Now().Unix())
+	pipelineView := renderPipelineView(m.run, pipelineSteps, leftWidth, m.spinnerFrame, pipelineHeight, stalled)
 	banner := renderOutcomeBanner(m.run, m.steps)
 	localBranch := renderLocalBranchStatus(m.branchSync, m.syncRefreshing, leftWidth)
 
@@ -268,7 +270,7 @@ func (m Model) View() string {
 		}
 		rightSections = append(rightSections, extraSections...)
 		columns := renderResponsiveColumns(joinSections(leftSections, sectionGap), joinSections(rightSections, sectionGap), leftWidth, rightWidth, responsiveLayoutGap)
-		return setTerminalTitle(m.terminalTitle()) + joinSections([]string{columns, footer}, sectionGap)
+		return setTerminalTitle(m.terminalTitle(stalled)) + joinSections([]string{columns, footer}, sectionGap)
 	}
 
 	sections := []string{pipelineView}
@@ -283,7 +285,7 @@ func (m Model) View() string {
 	}
 	sections = append(sections, extraSections...)
 	sections = append(sections, footer)
-	return setTerminalTitle(m.terminalTitle()) + joinSections(sections, sectionGap)
+	return setTerminalTitle(m.terminalTitle(stalled)) + joinSections(sections, sectionGap)
 }
 
 func renderFindingsBoxForHeight(raw string, width int, cursor int, selected map[string]bool, boxHeight int) string {

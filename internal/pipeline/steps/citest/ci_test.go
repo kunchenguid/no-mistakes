@@ -42,7 +42,6 @@ func TestCIStep_PendingChecksUseAdaptivePollIntervals(t *testing.T) {
 	started := time.Date(2026, time.January, 1, 12, 0, 0, 0, time.UTC)
 	current := started
 	var waits []time.Duration
-
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	sctx.Ctx = ctx

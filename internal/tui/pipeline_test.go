@@ -59,14 +59,14 @@ func TestRenderPipelineView_LabelsCombinedHousekeepingDuration(t *testing.T) {
 		WorkScope:  ipc.WorkScopeDocumentLintHousekeeping,
 	}}
 
-	out := stripANSI(renderPipelineView(run, run.Steps, 80, 0, 40))
+	out := stripANSI(renderPipelineView(run, run.Steps, 80, 0, 40, nil))
 	if !strings.Contains(out, "Document + Lint housekeeping  173.0s") {
 		t.Fatalf("combined housekeeping duration was not explicit:\n%s", out)
 	}
 }
 
 func TestRenderPipelineView_NilRun(t *testing.T) {
-	out := renderPipelineView(nil, nil, 80, 0, 40)
+	out := renderPipelineView(nil, nil, 80, 0, 40, nil)
 	if out != "No active run." {
 		t.Errorf("expected 'No active run.', got %q", out)
 	}
@@ -80,7 +80,7 @@ func TestRenderPipelineView_ShowsSteps(t *testing.T) {
 	run.Steps[2].Status = types.StepStatusCompleted
 	run.Steps[2].DurationMS = ptr(int64(500))
 
-	out := stripANSI(renderPipelineView(run, run.Steps, 80, 0, 40))
+	out := stripANSI(renderPipelineView(run, run.Steps, 80, 0, 40, nil))
 	if !strings.Contains(out, "feature/foo") {
 		t.Error("expected branch name in output")
 	}
@@ -114,7 +114,7 @@ func TestRenderPipelineView_HeaderHasSpacerBeforeSteps(t *testing.T) {
 	run := testRun()
 	run.Steps[0].Status = types.StepStatusRunning
 
-	plain := stripANSI(renderPipelineView(run, run.Steps, 80, 0, 40))
+	plain := stripANSI(renderPipelineView(run, run.Steps, 80, 0, 40, nil))
 	var contentLines []string
 	for _, line := range strings.Split(plain, "\n") {
 		trimmed := strings.TrimSpace(line)
@@ -142,7 +142,7 @@ func TestRenderPipelineView_ConnectorsBetweenSteps(t *testing.T) {
 	run.Steps[0].DurationMS = ptr(int64(1200))
 	run.Steps[1].Status = types.StepStatusRunning
 
-	out := stripANSI(renderPipelineView(run, run.Steps, 80, 0, 40))
+	out := stripANSI(renderPipelineView(run, run.Steps, 80, 0, 40, nil))
 	lines := strings.Split(out, "\n")
 
 	// Find step lines by looking for step label keywords (inside box borders).
@@ -186,7 +186,7 @@ func TestRenderPipelineView_ConnectorsBetweenSteps(t *testing.T) {
 func TestRenderPipelineView_Error(t *testing.T) {
 	run := testRun()
 	run.Error = ptr("something broke")
-	out := renderPipelineView(run, run.Steps, 80, 0, 40)
+	out := renderPipelineView(run, run.Steps, 80, 0, 40, nil)
 	if !strings.Contains(out, "something broke") {
 		t.Error("expected error message in output")
 	}
@@ -197,7 +197,7 @@ func TestRenderPipelineView_StepError(t *testing.T) {
 	run.Steps[1].Status = types.StepStatusFailed
 	run.Steps[1].Error = ptr("tests failed")
 
-	out := renderPipelineView(run, run.Steps, 80, 0, 40)
+	out := renderPipelineView(run, run.Steps, 80, 0, 40, nil)
 	if !strings.Contains(out, "tests failed") {
 		t.Error("expected step error in output")
 	}
@@ -211,7 +211,7 @@ func TestRenderPipelineView_ShowsFixedFindingsAtRightEdge(t *testing.T) {
 	run.Steps[1].Status = types.StepStatusCompleted
 	run.Steps[1].ReportedFindings = 4
 
-	out := stripANSI(renderPipelineView(run, run.Steps, 80, 0, 40))
+	out := stripANSI(renderPipelineView(run, run.Steps, 80, 0, 40, nil))
 	var reviewLine string
 	var testLine string
 	for _, line := range strings.Split(out, "\n") {
@@ -239,7 +239,7 @@ func TestRenderPipelineView_ShowsZeroFixedFindingsWhileFixing(t *testing.T) {
 	run.Steps[0].FixedFindings = 0
 	run.Steps[0].ReportedFindings = 3
 
-	out := stripANSI(renderPipelineView(run, run.Steps, 80, 0, 40))
+	out := stripANSI(renderPipelineView(run, run.Steps, 80, 0, 40, nil))
 	var reviewLine string
 	for _, line := range strings.Split(out, "\n") {
 		if strings.Contains(line, "Review") {
@@ -259,7 +259,7 @@ func TestRenderPipelineView_FixReviewRowFitsWithFixedCount(t *testing.T) {
 	run.Steps[0].ReportedFindings = 66
 
 	boxWidth := 40
-	out := stripANSI(renderPipelineView(run, run.Steps, boxWidth, 0, 40))
+	out := stripANSI(renderPipelineView(run, run.Steps, boxWidth, 0, 40, nil))
 	var reviewLine string
 	for _, line := range strings.Split(out, "\n") {
 		if strings.Contains(line, "Review") {
@@ -282,7 +282,7 @@ func TestRenderPipelineView_FixingStatusOmitsAgentFixingLabel(t *testing.T) {
 	run.Steps[1].Status = types.StepStatusFixing
 	run.Steps[1].DurationMS = ptr(int64(146000))
 
-	out := stripANSI(renderPipelineView(run, run.Steps, 80, 0, 40))
+	out := stripANSI(renderPipelineView(run, run.Steps, 80, 0, 40, nil))
 	if strings.Contains(out, "agent fixing") {
 		t.Fatalf("expected fixing status label to be hidden, got:\n%s", out)
 	}
@@ -333,7 +333,7 @@ func TestRenderPipelineView_HidesSelectionControlsWithoutFindings(t *testing.T) 
 	run := testRun()
 	run.Steps[0].Status = types.StepStatusAwaitingApproval
 
-	out := stripANSI(renderPipelineView(run, run.Steps, 80, 0, 40))
+	out := stripANSI(renderPipelineView(run, run.Steps, 80, 0, 40, nil))
 	if strings.Contains(out, "f fix") {
 		t.Fatal("expected fix action to be hidden without findings")
 	}
@@ -440,7 +440,7 @@ func TestModel_ApplyEvent_StepCompleted_FailedStoresError(t *testing.T) {
 	if m.steps[0].Error == nil || *m.steps[0].Error != errMsg {
 		t.Fatalf("expected step error %q, got %v", errMsg, m.steps[0].Error)
 	}
-	out := stripANSI(renderPipelineView(m.run, m.steps, 80, 0, 40))
+	out := stripANSI(renderPipelineView(m.run, m.steps, 80, 0, 40, nil))
 	if !strings.Contains(out, errMsg) {
 		t.Fatalf("expected pipeline view to contain step error, got:\n%s", out)
 	}
@@ -485,7 +485,7 @@ func TestModel_ApplyEvent_RunCompleted_FailedStoresError(t *testing.T) {
 	if m.run.Error == nil || *m.run.Error != errMsg {
 		t.Fatalf("expected run error %q, got %v", errMsg, m.run.Error)
 	}
-	out := stripANSI(renderPipelineView(m.run, m.steps, 80, 0, 40))
+	out := stripANSI(renderPipelineView(m.run, m.steps, 80, 0, 40, nil))
 	if !strings.Contains(out, "Error: step review failed: agent review: claude parse events") {
 		t.Fatalf("expected pipeline view to contain run error, got:\n%s", out)
 	}

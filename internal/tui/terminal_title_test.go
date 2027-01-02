@@ -32,7 +32,7 @@ func TestPipelineConnectors_NotSuppressedDuringCI(t *testing.T) {
 
 	// Render pipeline directly with height=50 as a baseline.
 	leftWidth, _ := responsiveColumnWidths(m.width)
-	baseline := stripANSI(renderPipelineView(run, run.Steps, leftWidth, 0, 50))
+	baseline := stripANSI(renderPipelineView(run, run.Steps, leftWidth, 0, 50, nil))
 	baselineConnectors := 0
 	for _, line := range strings.Split(baseline, "\n") {
 		if strings.Count(line, "│") >= 3 {
@@ -91,8 +91,8 @@ func TestPipelineConnectors_SuppressedDuringCIInStackedLayout(t *testing.T) {
 	m.height = 50
 
 	view := stripANSI(m.View())
-	expectedPipeline := stripANSI(renderPipelineView(run, m.stepsWithRunningElapsed(), m.width, 0, cappedPipelineHeight))
-	uncappedPipeline := stripANSI(renderPipelineView(run, m.stepsWithRunningElapsed(), m.width, 0, m.height))
+	expectedPipeline := stripANSI(renderPipelineView(run, m.stepsWithRunningElapsed(), m.width, 0, cappedPipelineHeight, nil))
+	uncappedPipeline := stripANSI(renderPipelineView(run, m.stepsWithRunningElapsed(), m.width, 0, m.height, nil))
 
 	if !strings.Contains(view, expectedPipeline) {
 		t.Fatalf("expected stacked CI layout to use capped pipeline height %d\nview:\n%s\nexpected pipeline:\n%s", cappedPipelineHeight, view, expectedPipeline)
@@ -104,7 +104,7 @@ func TestPipelineConnectors_SuppressedDuringCIInStackedLayout(t *testing.T) {
 
 func TestTerminalTitle_AllPending(t *testing.T) {
 	m := NewModel("/tmp/sock", nil, testRun())
-	title := m.terminalTitle()
+	title := m.terminalTitle(nil)
 	if title != "○ Pending - feature/foo" {
 		t.Errorf("expected '○ Pending - feature/foo', got %q", title)
 	}
@@ -114,7 +114,7 @@ func TestTerminalTitle_RunningStep(t *testing.T) {
 	run := testRun()
 	run.Steps[0].Status = types.StepStatusRunning
 	m := NewModel("/tmp/sock", nil, run)
-	title := m.terminalTitle()
+	title := m.terminalTitle(nil)
 	// Should use the current spinner frame and include the step label and branch.
 	if title != "⠋ Review - feature/foo" {
 		t.Errorf("expected '⠋ Review - feature/foo', got %q", title)
@@ -131,7 +131,7 @@ func TestTerminalTitle_CIChecksPassed(t *testing.T) {
 		"monitoring CI for PR #42 (timeout: 4h)...",
 		"all CI checks passed - still monitoring until merged or closed",
 	}
-	title := m.terminalTitle()
+	title := m.terminalTitle(nil)
 	if title != "✓ Checks passed - feature/foo" {
 		t.Errorf("expected '✓ Checks passed - feature/foo', got %q", title)
 	}
@@ -143,7 +143,7 @@ func TestTerminalTitle_CIMonitoringNotReady(t *testing.T) {
 	m := NewModel("/tmp/sock", nil, run)
 	m.steps = run.Steps
 	m.logs = []string{"monitoring CI for PR #42 (timeout: 4h)..."}
-	title := m.terminalTitle()
+	title := m.terminalTitle(nil)
 	if strings.Contains(title, "Checks passed") {
 		t.Errorf("expected non-passed CI title while monitoring, got %q", title)
 	}
@@ -154,7 +154,7 @@ func TestTerminalTitle_RunningStepSpinnerAdvances(t *testing.T) {
 	run.Steps[0].Status = types.StepStatusRunning
 	m := NewModel("/tmp/sock", nil, run)
 	m.spinnerFrame = 3
-	title := m.terminalTitle()
+	title := m.terminalTitle(nil)
 	// Frame 3 is "⠸".
 	if title != "⠸ Review - feature/foo" {
 		t.Errorf("expected '⠸ Review - feature/foo', got %q", title)
@@ -165,7 +165,7 @@ func TestTerminalTitle_AwaitingApproval(t *testing.T) {
 	run := testRun()
 	run.Steps[0].Status = types.StepStatusAwaitingApproval
 	m := NewModel("/tmp/sock", nil, run)
-	title := m.terminalTitle()
+	title := m.terminalTitle(nil)
 	if title != "⏸ Review - feature/foo" {
 		t.Errorf("expected '⏸ Review - feature/foo', got %q", title)
 	}
@@ -176,7 +176,7 @@ func TestTerminalTitle_Completed(t *testing.T) {
 	run.Status = types.RunCompleted
 	m := NewModel("/tmp/sock", nil, run)
 	m.done = true
-	title := m.terminalTitle()
+	title := m.terminalTitle(nil)
 	if title != "✓ Completed - feature/foo" {
 		t.Errorf("expected '✓ Completed - feature/foo', got %q", title)
 	}
@@ -186,7 +186,7 @@ func TestTerminalTitle_ReattachCompletedRun(t *testing.T) {
 	run := testRun()
 	run.Status = types.RunCompleted
 	m := NewModel("/tmp/sock", nil, run)
-	title := m.terminalTitle()
+	title := m.terminalTitle(nil)
 	if title != "✓ Completed - feature/foo" {
 		t.Errorf("expected '✓ Completed - feature/foo', got %q", title)
 	}
@@ -197,7 +197,7 @@ func TestTerminalTitle_Failed(t *testing.T) {
 	run.Status = types.RunFailed
 	m := NewModel("/tmp/sock", nil, run)
 	m.done = true
-	title := m.terminalTitle()
+	title := m.terminalTitle(nil)
 	if title != "✗ Failed - feature/foo" {
 		t.Errorf("expected '✗ Failed - feature/foo', got %q", title)
 	}
@@ -208,7 +208,7 @@ func TestTerminalTitle_Cancelled(t *testing.T) {
 	run.Status = types.RunCancelled
 	m := NewModel("/tmp/sock", nil, run)
 	m.done = true
-	title := m.terminalTitle()
+	title := m.terminalTitle(nil)
 	if title != "✗ Cancelled - feature/foo" {
 		t.Errorf("expected '✗ Cancelled - feature/foo', got %q", title)
 	}
@@ -218,7 +218,7 @@ func TestTerminalTitle_CIMonitorInterrupted(t *testing.T) {
 	run := testRun()
 	run.Status = types.RunCIMonitorInterrupted
 	m := NewModel("/tmp/sock", nil, run)
-	title := m.terminalTitle()
+	title := m.terminalTitle(nil)
 	if title != "CI monitor interrupted - feature/foo" {
 		t.Errorf("expected 'CI monitor interrupted - feature/foo', got %q", title)
 	}
@@ -260,7 +260,7 @@ func TestTerminalTitle_FixingStep(t *testing.T) {
 	run.Steps[0].Status = types.StepStatusCompleted
 	run.Steps[1].Status = types.StepStatusFixing
 	m := NewModel("/tmp/sock", nil, run)
-	title := m.terminalTitle()
+	title := m.terminalTitle(nil)
 	if title != "⠋ Test - feature/foo" {
 		t.Errorf("expected '⠋ Test - feature/foo', got %q", title)
 	}

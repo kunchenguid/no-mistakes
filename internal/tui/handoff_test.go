@@ -14,8 +14,8 @@ func TestHandoffRendering(t *testing.T) {
 	if !m.done {
 		t.Fatal("handed-off run is not done")
 	}
-	if !strings.Contains(m.terminalTitle(), "Handed off") {
-		t.Fatalf("title = %s", m.terminalTitle())
+	if !strings.Contains(m.terminalTitle(nil), "Handed off") {
+		t.Fatalf("title = %s", m.terminalTitle(nil))
 	}
 	banner := renderOutcomeBanner(run, nil)
 	if !strings.Contains(banner, "handed off for human review") || strings.Contains(banner, "cancelled") {

@@ -21,6 +21,7 @@ func TestClassOfPartitionsEventsByLossTolerance(t *testing.T) {
 		{ipc.EventRunCompleted, ipc.ClassState},
 		{ipc.EventStepStarted, ipc.ClassState},
 		{ipc.EventStepCompleted, ipc.ClassState},
+		{ipc.EventStepActivity, ipc.ClassProgress},
 	}
 	for _, tt := range tests {
 		if got := ipc.ClassOf(tt.event); got != tt.want {

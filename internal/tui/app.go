@@ -7,7 +7,6 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/kunchenguid/no-mistakes/internal/branchsync"
-	"github.com/kunchenguid/no-mistakes/internal/cimonitor"
 	"github.com/kunchenguid/no-mistakes/internal/ipc"
 	"github.com/kunchenguid/no-mistakes/internal/types"
 )
@@ -69,7 +68,9 @@ type Model struct {
 	logPartial          string // buffered partial line (no trailing newline yet)
 
 	// Timing.
-	stepStartTimes map[types.StepName]time.Time // when each step started running
+	stepStartTimes   map[types.StepName]time.Time // when each step started running
+	observedActivity map[types.StepName]int64     // newest progress clock seen in this run, even before the step row is active
+	quietWarning     time.Duration                // quiet threshold for the derived stalled presentation
 
 	// UI.
 	width            int
@@ -132,6 +133,8 @@ func NewModel(socketPath string, client *ipc.Client, run *ipc.RunInfo) Model {
 		findingInstructions: make(map[types.StepName]map[string]string),
 		addedFindings:       make(map[types.StepName][]types.Finding),
 		stepStartTimes:      make(map[types.StepName]time.Time),
+		observedActivity:    make(map[types.StepName]int64),
+		quietWarning:        defaultQuietWarning(),
 		syntheticSteps:      syntheticSteps,
 		yoloApproved:        make(map[types.StepName]bool),
 		yoloFixed:           make(map[types.StepName]bool),
@@ -272,10 +275,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		gapped := m.applyEvent(msg.event)
-		m.refreshCachedSync()
+		if ipc.ClassOf(msg.event.Type) != ipc.ClassProgress {
+			m.refreshCachedSync()
+		}
 		cmds := m.drainDiffFetches()
 		if gapped {
-			// The daemon coalesced at least one state transition away.
+			// The daemon coalesced at least one state or progress frame.
 			// Read authoritative state once instead of guessing.
 			cmds = append(cmds, m.reconcileCmd())
 		}
@@ -305,6 +310,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.resubscribeTries = 0
 		}
 		cmds := m.drainDiffFetches()
+		if msg.err == nil {
+			cmds = append(cmds, m.startSpinnerIfNeeded())
+		}
 		// A gate only the snapshot carries gets no event to answer it.
 		if msg.err == nil && !m.done && !m.reconcileAgain {
 			cmds = append(cmds, m.maybeAutoApproveCmd())
@@ -449,7 +457,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 // terminalTitle returns the current terminal title string based on run state.
 // Format: "<symbol> <status> - <branch_name>"
-func (m Model) terminalTitle() string {
+func (m Model) terminalTitle(stalled map[types.StepName]time.Duration) string {
 	branch := ""
 	if m.run != nil {
 		branch = m.run.Branch
@@ -484,9 +492,11 @@ func (m Model) terminalTitle() string {
 		icon := stepStatusIndicator(s.Status, m.spinnerFrame)
 		switch s.Status {
 		case types.StepStatusRunning, types.StepStatusFixing:
-			activity := cimonitor.FromAuthoritative(m.run != nil && m.run.CIReady, m.run != nil && m.run.CIReadyNoCI, m.logs)
-			if s.StepName == types.StepCI && activity.Ready {
+			if s.StepName == types.StepCI && m.run != nil && m.run.CIReady {
 				return "✓ Checks passed" + suffix
+			}
+			if _, quiet := stalled[s.StepName]; quiet {
+				return "⚠ " + stepLabel(s.StepName) + " stalled" + suffix
 			}
 			return icon + " " + stepLabel(s.StepName) + suffix
 		case types.StepStatusAwaitingApproval, types.StepStatusFixReview:
@@ -512,6 +522,7 @@ func (m *Model) resetForRun(run *ipc.RunInfo) {
 	fresh.subscriptionID = nextSubscriptionID
 	fresh.rerunRequestID = m.rerunRequestID
 	fresh.latestVersion = latestVersion
+	fresh.quietWarning = m.quietWarning
 	*m = fresh
 }
 
@@ -534,6 +545,7 @@ func (m *Model) refreshCachedSync() {
 func Run(socketPath string, client *ipc.Client, run *ipc.RunInfo, latestVersion string) error {
 	model := NewModel(socketPath, client, run)
 	model.latestVersion = latestVersion
+	model.quietWarning = configuredQuietWarning()
 	if service, closeFn, err := branchsync.OpenCurrent(); err == nil {
 		defer closeFn()
 		model.syncService = service
