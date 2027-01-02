@@ -111,6 +111,22 @@ func changedPathList(changedFiles string) []string {
 	return paths
 }
 
+// changedPathStatusList splits a NUL-delimited `git diff --name-status -z
+// --no-renames` payload into the same complete, ordered path set
+// changedPathList returns, plus the paths the diff deletes whole.
+func changedPathStatusList(changedFiles string) ([]string, map[string]bool) {
+	fields := changedPathList(changedFiles)
+	var paths []string
+	deleted := make(map[string]bool)
+	for i := 0; i+1 < len(fields); i += 2 {
+		paths = append(paths, fields[i+1])
+		if fields[i] == "D" {
+			deleted[fields[i+1]] = true
+		}
+	}
+	return paths, deleted
+}
+
 // reviewablePaths filters changed paths by the supplied ignore patterns. It
 // must never decide which trusted configuration applies to a run. Review's
 // final scope is owned by reviewPathsAndInstructions, which combines pushed

@@ -136,3 +136,18 @@ func TestReviewCoverageUsesPipelineChecklist(t *testing.T) {
 		}
 	}
 }
+
+func TestReviewCoverageStripsTheDeletedFileAnnotation(t *testing.T) {
+	dir, base := setupCoverageRepo(t)
+	prompt := reviewPromptFor(base, "none") +
+		"\nChanged files this review is held to (computed by the pipeline):\n" +
+		"- old.txt (deleted, 3 lines)\n- one.txt (deleted, 1 line)\n- logo.png (deleted, binary)\n- notes (draft).txt\n" +
+		"- A complete review pass examines every listed file and reports each one it actually read and judged in reviewed_paths.\n"
+	paths, err := reviewCoverageForPrompt(dir, prompt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"old.txt", "one.txt", "logo.png", "notes (draft).txt"}; !reflect.DeepEqual(paths, want) {
+		t.Fatalf("coverage=%q, want %q", paths, want)
+	}
+}
