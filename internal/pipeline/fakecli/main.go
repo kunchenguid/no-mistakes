@@ -95,6 +95,17 @@ func handleFakeCLI(mode string) {
 		fakeGitCommitErrorHandler(args)
 	case "git-remote-error":
 		fakeGitRemoteErrorHandler(args)
+	case "git-branch-query-error":
+		if command := fakeGitSubcommand(args); command == "fetch" || command == "ls-remote" {
+			for _, arg := range args {
+				ref, _, _ := strings.Cut(strings.TrimPrefix(arg, "+"), ":")
+				if ref == "refs/heads/feature" {
+					fmt.Fprintln(os.Stderr, "branch lookup connection failed")
+					os.Exit(1)
+				}
+			}
+		}
+		fakeGitPassthroughHandler(args)
 	case "ci-gh":
 		fakeCIGHHandler(args)
 	case "ci-gh-seq":
