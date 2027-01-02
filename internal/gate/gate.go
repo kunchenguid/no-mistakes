@@ -86,6 +86,20 @@ func InitWithFork(ctx context.Context, d *db.DB, p *paths.Paths, workDir, forkUR
 		}
 	}
 
+	id := repoID(absRoot)
+	if existing != nil {
+		id = existing.ID
+	} else if owner, err := d.GetRepo(id); err != nil {
+		return nil, false, fmt.Errorf("check gate owner: %w", err)
+	} else if owner != nil {
+		// A checkout that was moved keeps the ID derived from its old path.
+		// Recreating that path derives the same ID, and repos/<id>.git is the
+		// moved checkout's live gate: refuse before provisioning anything.
+		return nil, false, fmt.Errorf(
+			"repository ID %s for %s already belongs to checkout %s; refusing to reuse its gate",
+			id, absRoot, owner.WorkingPath)
+	}
+
 	// Read origin URL. Keep the historical rewritten value for non-fork repos,
 	// but preserve the literal parent URL when fork routing is configured.
 	getOriginURL := git.GetRemoteURL
@@ -126,17 +140,28 @@ func InitWithFork(ctx context.Context, d *db.DB, p *paths.Paths, workDir, forkUR
 	// from the worktree at run time instead of trusting the DB copy.
 	redactedUpstreamURL := safeurl.Redact(upstreamURL)
 
-	id := repoID(absRoot)
-	if existing != nil {
-		id = existing.ID
-	}
 	bareDir := p.RepoDir(id)
+
+	// Claim the gate directory before provisioning. The rollback may remove
+	// only a directory this invocation created; a pre-existing gate can still
+	// hold work even when it has no registration row.
+	gateCreated := false
+	if existing == nil {
+		if err := os.MkdirAll(p.ReposDir(), 0o755); err != nil {
+			return nil, false, fmt.Errorf("claim gate directory: %w", err)
+		}
+		if err := os.Mkdir(bareDir, 0o755); err == nil {
+			gateCreated = true
+		} else if !os.IsExist(err) {
+			return nil, false, fmt.Errorf("claim gate directory: %w", err)
+		}
+	}
 
 	// Provision (or repair) the on-disk gate. This is idempotent.
 	if err := provisionGate(ctx, bareDir, absRoot, upstreamURL, p.ReposDir()); err != nil {
 		// Only tear down a gate we created in this call; never destroy an
 		// already-initialized gate when a repair pass fails.
-		if existing == nil {
+		if gateCreated {
 			if urls, err := git.GetConfiguredRemoteURLs(ctx, absRoot, RemoteName); err == nil && len(urls) == 1 && urls[0] == bareDir {
 				_ = git.RemoveRemote(ctx, absRoot, RemoteName)
 			}
@@ -165,9 +190,11 @@ func InitWithFork(ctx context.Context, d *db.DB, p *paths.Paths, workDir, forkUR
 	// Insert repo record with deterministic ID.
 	repo, err := d.InsertRepoWithIDAndFork(id, absRoot, redactedUpstreamURL, forkURL, branch)
 	if err != nil {
-		// Rollback: remove remote and bare repo.
+		// Rollback: remove the remote and only the bare repo this init created.
 		removeOwnWorkingRemote(ctx, absRoot, p.ReposDir())
-		os.RemoveAll(bareDir)
+		if gateCreated {
+			os.RemoveAll(bareDir)
+		}
 		return nil, false, fmt.Errorf("insert repo: %w", err)
 	}
 
