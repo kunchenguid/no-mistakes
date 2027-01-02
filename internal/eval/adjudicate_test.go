@@ -196,7 +196,7 @@ func TestGoldProvenanceBackwardCompatibility(t *testing.T) {
 		goldSourceUserFix: "recorded-human", goldSourceUserAdded: "recorded-human", goldSourcePostPRMiss: "recorded-human",
 		"": "unknown", "old-curator": "unknown",
 	} {
-		g := FindingGold{ID: "f", Kind: GoldFalsePositive, Source: source}
+		g := FindingGold{ID: "f", File: "a.go", Line: 10, Kind: GoldFalsePositive, Source: source}
 		if got := g.GoldProvenance(); got != want {
 			t.Fatalf("%q provenance %q", source, got)
 		}
@@ -204,7 +204,7 @@ func TestGoldProvenanceBackwardCompatibility(t *testing.T) {
 		if err := validateLabels(labels); err != nil {
 			t.Fatal(err)
 		}
-		if score := ScoreCandidate(labels, `{"findings":[{"id":"f"}]}`); score.FalsePositive != 1 {
+		if score := ScoreCandidate(labels, `{"findings":[{"id":"f","file":"a.go","line":10}]}`); score.FalsePositive != 1 {
 			t.Fatalf("legacy scoring changed: %#v", score)
 		}
 	}
